@@ -24,6 +24,7 @@
 #include "telemetry.h"
 
 #define HOST_CFG FDSI_DIR "/host.cfg"
+#define WIFI_CFG FDSI_DIR "/wifi.cfg"
 #define RETRY_MS 3000
 
 typedef enum {
@@ -38,6 +39,7 @@ static char cfg_pass[65] = "";
 static int sock = -1;
 static uint32_t next_try_ms;
 static uint32_t scan_start_ms;
+static int scan_fails;
 static char rxbuf[600];
 static int rxlen;
 static char status_text[64] = "off";
@@ -57,11 +59,11 @@ static void trim(char *s)
         s[--n] = 0;
 }
 
-static bool load_cfg(void)
+static void load_file(const char *path)
 {
-    FILE *f = fopen(HOST_CFG, "r");
+    FILE *f = fopen(path, "r");
     if (!f)
-        return false;
+        return;
     char line[128];
     while (fgets(line, sizeof(line), f)) {
         trim(line);
@@ -76,6 +78,13 @@ static bool load_cfg(void)
         else if (!strcmp(k, "pass")) snprintf(cfg_pass, sizeof(cfg_pass), "%s", v);
     }
     fclose(f);
+}
+
+// host.cfg: host=, port=   wifi.cfg: ssid=, pass= (empty ssid = DSi saved settings)
+static bool load_cfg(void)
+{
+    load_file(HOST_CFG);
+    load_file(WIFI_CFG);
     return cfg_host[0] != 0;
 }
 
@@ -327,19 +336,15 @@ void net_start(net_run_cb_t cb)
         st = NS_FAILED;
         return;
     }
-    if (cfg_ssid[0]) {
-        // Scan first. The connect call needs the full AP record.
-        Wifi_ScanMode();
-        scan_start_ms = tm_ms();
-        st = NS_SCAN;
-        set_status("wifi scan");
-        BOOTLOG("NET", "state=scan mode=%s ssid=%s init_ms=%lu",
-                isDSiMode() ? "dsi" : "ds", cfg_ssid, (unsigned long)(tm_ms() - t0));
-        return;
-    }
-    Wifi_AutoConnect();
-    BOOTLOG("NET", "state=assoc mode=%s ssid=wfc_saved init_ms=%lu",
-            isDSiMode() ? "dsi" : "ds", (unsigned long)(tm_ms() - t0));
+    // Scan first for 6 s. Log every AP. Then connect.
+    Wifi_ScanMode();
+    scan_start_ms = tm_ms();
+    st = NS_SCAN;
+    set_status("wifi scan");
+    BOOTLOG("NET", "state=scan mode=%s ssid=%s init_ms=%lu",
+            isDSiMode() ? "dsi" : "ds", cfg_ssid[0] ? cfg_ssid : "wfc_saved",
+            (unsigned long)(tm_ms() - t0));
+    return;
     st = NS_ASSOC;
     set_status("wifi connect");
 }
@@ -361,6 +366,10 @@ static void try_connect(void)
     int rc = connect(sock, (struct sockaddr *)&a, sizeof(a));
     crash_wd_pause = false;
     if (rc != 0) {
+        static int fails;
+        if (++fails <= 3 || fails % 20 == 0)
+            BOOTLOG("NET", "state=connect_failed host=%s port=%d errno=%d try=%d",
+                    cfg_host, cfg_port, errno, fails);
         closesocket(sock);
         sock = -1;
         set_status("host not reachable, retry");
@@ -383,38 +392,76 @@ void net_poll(void)
 {
     switch (st) {
     case NS_SCAN: {
+        // Scan until the SSID shows (max 20 s), or 6 s for saved settings.
+        uint32_t el = tm_ms() - scan_start_ms;
         int n = Wifi_GetNumAP();
+        bool found = false;
+        Wifi_AccessPoint match;
+        if (cfg_ssid[0]) {
+            for (int i = 0; i < n && !found; i++) {
+                Wifi_AccessPoint ap;
+                if (Wifi_GetAPData(i, &ap) == WIFI_RETURN_OK &&
+                    ap.ssid_len == strlen(cfg_ssid) && !memcmp(ap.ssid, cfg_ssid, ap.ssid_len)) {
+                    match = ap;
+                    found = true;
+                }
+            }
+        }
+        bool done = found || el > (cfg_ssid[0] ? 20000u : 6000u);
+        if (!done) {
+            snprintf(status_text, sizeof(status_text), "scan: %d networks %lus", n,
+                     (unsigned long)(el / 1000));
+            break;
+        }
         for (int i = 0; i < n; i++) {
             Wifi_AccessPoint ap;
             if (Wifi_GetAPData(i, &ap) != WIFI_RETURN_OK)
                 continue;
-            if (ap.ssid_len == strlen(cfg_ssid) && !memcmp(ap.ssid, cfg_ssid, ap.ssid_len)) {
-                Wifi_ConnectSecureAP(&ap, cfg_pass, strlen(cfg_pass));
-                BOOTLOG("NET", "state=assoc ssid=%s channel=%d rssi=%d security=%d aps_seen=%d "
-                        "scan_ms=%lu", cfg_ssid, ap.channel, ap.rssi, ap.security_type, n,
-                        (unsigned long)(tm_ms() - scan_start_ms));
-                st = NS_ASSOC;
-                set_status("wifi connect");
-                return;
+            BOOTLOG("NET_AP", "ssid=\"%.32s\" len=%d channel=%d rssi=%d security=%d group=%d "
+                    "pair=%d auth=%d", ap.ssid, ap.ssid_len, ap.channel, ap.rssi,
+                    ap.security_type, ap.group_crypt_type, ap.pair_crypt_type, ap.auth_type);
+        }
+        if (cfg_ssid[0]) {
+            if (!found) {
+                scan_fails++;
+                BOOTLOG("NET", "state=retry reason=ssid_not_found aps_seen=%d try=%d", n,
+                        scan_fails);
+                snprintf(status_text, sizeof(status_text), "name not found, retry %d", scan_fails);
+                Wifi_ScanMode();
+                scan_start_ms = tm_ms();
+                break;
             }
+            Wifi_ConnectSecureAP(&match, cfg_pass, strlen(cfg_pass));
+            BOOTLOG("NET", "state=assoc ssid=%s channel=%d security=%d scan_ms=%lu", cfg_ssid,
+                    match.channel, match.security_type, (unsigned long)el);
+        } else {
+            Wifi_AutoConnect();
+            BOOTLOG("NET", "state=assoc ssid=wfc_saved aps_seen=%d", n);
         }
-        snprintf(status_text, sizeof(status_text), "wifi scan: %d APs", n);
-        if (tm_ms() - scan_start_ms > 20000) {
-            BOOTLOG("NET", "state=failed reason=ssid_not_found aps_seen=%d", n);
-            set_status("Wi-Fi: SSID not found");
-            st = NS_FAILED;
-        }
+        scan_start_ms = tm_ms();
+        st = NS_ASSOC;
+        set_status("wifi connect");
         break;
     }
     case NS_ASSOC: {
         int s = Wifi_AssocStatus();
         if (s == ASSOCSTATUS_ASSOCIATED) {
-            BOOTLOG("NET", "state=associated");
+            struct in_addr gw, mask, d1, d2;
+            struct in_addr ip = Wifi_GetIPInfo(&gw, &mask, &d1, &d2);
+            char sip[20], sgw[20];
+            snprintf(sip, sizeof(sip), "%s", inet_ntoa(ip));
+            snprintf(sgw, sizeof(sgw), "%s", inet_ntoa(gw));
+            BOOTLOG("NET", "state=associated ip=%s gateway=%s assoc_ms=%lu", sip, sgw,
+                    (unsigned long)(tm_ms() - scan_start_ms));
             st = NS_CONNECT;
             next_try_ms = 0;
         } else if (s == ASSOCSTATUS_CANNOTCONNECT) {
             set_status("AP: cannot connect");
             BOOTLOG("NET", "state=failed reason=cannot_connect");
+            st = NS_FAILED;
+        } else if (tm_ms() - scan_start_ms > 40000) {
+            BOOTLOG("NET", "state=failed reason=assoc_timeout last=%s", ASSOCSTATUS_STRINGS[s]);
+            snprintf(status_text, sizeof(status_text), "Wi-Fi: timeout (%s)", ASSOCSTATUS_STRINGS[s]);
             st = NS_FAILED;
         } else {
             snprintf(status_text, sizeof(status_text), "wifi: %s",

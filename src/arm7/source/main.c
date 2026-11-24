@@ -31,6 +31,9 @@ static void power_button_cb(void)
 static void vblank_handler(void)
 {
     inputGetAndSend();
+    // DSWiFi needs this each frame: it moves data between ARM7 and ARM9.
+    // Without it a scan reports 0 networks (found by bisect, 2026-11-25).
+    Wifi_Update();
     fdsi_mbox_t *m = FDSI_MBOX;
     m->arm7_heartbeat++;
 }
@@ -98,6 +101,8 @@ int main(void)
     installWifiFIFO();
     installSoundFIFO();
     installSystemFIFO();
+    if (isDSiMode())
+        installCameraFIFO();
 
     setExceptionHandler(arm7_exception_handler);
 

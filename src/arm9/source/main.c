@@ -185,7 +185,7 @@ static void tools_menu(void)
         for (int i = 0; i < n; i++)
             printf("%c %s\n", i == sel ? '>' : ' ', items[i]);
         printf("\nA: select   B: close\n");
-        swiWaitForVBlank();
+        cothread_yield_irq(IRQ_VBLANK);   // lets the Wi-Fi thread run
         scanKeys();
         net_poll();
         crash_poll();
@@ -253,6 +253,17 @@ static void autorun(void)
     remove(p);
     for (int i = 0; i < n; i++) {
         crash_main_beat++;
+        // RUN and CRASH do not return. Keep the rest for the next boot.
+        if (!strncmp(lines[i], "RUN ", 4) || !strncmp(lines[i], "CRASH ", 6)) {
+            if (i + 1 < n) {
+                FILE *q = fopen(p, "w");
+                if (q) {
+                    for (int k = i + 1; k < n; k++)
+                        fprintf(q, "%s\n", lines[k]);
+                    fclose(q);
+                }
+            }
+        }
         autorun_one(lines[i]);
     }
 }
@@ -305,7 +316,7 @@ int main(int argc, char **argv)
     redraw();
     uint32_t last_top = 0;
     while (1) {
-        swiWaitForVBlank();
+        cothread_yield_irq(IRQ_VBLANK);   // lets the Wi-Fi thread run
         crash_poll();
         net_poll();
         if (pending_run[0]) {

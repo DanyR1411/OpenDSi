@@ -1,0 +1,341 @@
+// FastDSi crash handler and watchdog. Clean-room code.
+//
+// ARM9 exceptions: libnds enterException() saves R0-R15 in
+// exceptionRegisters[]. The ARM9 BIOS saves the crash-time CPSR (our "SPSR")
+// at 0x02FFFD90 and the return address at 0x02FFFD98.
+// ARM7 exceptions: the ARM7 handler writes a record into the mailbox.
+// The watchdog (timer 2 IRQ, 4 Hz) checks the main-loop heartbeat and the
+// ARM7 heartbeat and record.
+#include <nds.h>
+#include <nds/arm9/exceptions.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../../common/fdsi_shared.h"
+#include "crash.h"
+#include "telemetry.h"
+
+#define BIOS9_SPSR   (*(volatile uint32_t *)0x02FFFD90)
+#define BIOS9_RETADR (*(volatile uint32_t *)0x02FFFD98)
+
+#define WD_TIMER       2
+#define WD_HZ          4
+#define WD_HANG_TICKS  (3 * WD_HZ)   // 3 s without a main-loop beat
+
+volatile uint32_t crash_main_beat = 0;
+volatile const char *crash_stage = "init";
+volatile bool crash_wd_pause = false;
+
+static uint32_t wd_last_beat;
+static uint32_t wd_same_count;
+static uint32_t wd_last_arm7;
+static uint32_t wd_arm7_same;
+static bool wd_reported_hang;
+static bool wd_reported_arm7;
+static bool wd_enabled;
+
+
+extern char __sp_irq[];
+
+// SD access on DSi goes through the ARM7 FIFO. FIFO needs IRQs. Handlers
+// call this before they write logs. It allows nested IRQs.
+static void irqs_on_for_io(void)
+{
+    setCPSR(getCPSR() & ~0x80u);
+    REG_IME = 1;
+}
+
+static const char *mode_name(uint32_t m)
+{
+    switch (m & 0x1F) {
+    case 0x10: return "USR";
+    case 0x11: return "FIQ";
+    case 0x12: return "IRQ";
+    case 0x13: return "SVC";
+    case 0x17: return "ABT";
+    case 0x1B: return "UND";
+    case 0x1F: return "SYS";
+    default: return "???";
+    }
+}
+
+static void dump_stack(uint32_t sp, char *out, size_t outlen)
+{
+    size_t n = 0;
+    out[0] = 0;
+    // Only read the stack if SP points into RAM, DTCM, or WRAM.
+    bool ok = (sp >= 0x02000000 && sp < 0x03000000) ||
+              (sp >= 0x03000000 && sp < 0x03810000) ||
+              (sp >= 0x0B000000 && sp < 0x0B004000);
+    if (!ok || (sp & 3)) {
+        snprintf(out, outlen, "unreadable");
+        return;
+    }
+    for (int i = 0; i < 16 && n + 10 < outlen; i++)
+        n += snprintf(out + n, outlen - n, "%08lx ", (unsigned long)((uint32_t *)sp)[i]);
+}
+
+static void arm9_exception_handler(void)
+{
+    uint32_t cpsr = getCPSR();
+    uint32_t spsr = BIOS9_SPSR;
+    uint32_t r[16];
+    for (int i = 0; i < 16; i++)
+        r[i] = (uint32_t)exceptionRegisters[i];
+
+    const char *kind;
+    uint32_t fault_pc;
+    bool thumb = (spsr & 0x20) != 0;
+    if ((cpsr & 0x1F) == 0x1B) {
+        kind = "UNDEFINED_INSTRUCTION";
+        fault_pc = r[15] - (thumb ? 2 : 4);
+    } else if ((cpsr & 0x1F) == 0x17) {
+        // ARM946E-S has no fault address register. We cannot split data
+        // abort and prefetch abort with certainty. Use the MPU region of PC.
+        int region = mpuRegionGet(r[15] - 4);
+        if (region < 0 || !mpuRegionIsCode(region)) {
+            kind = "PREFETCH_ABORT";
+            fault_pc = r[15] - 4;
+        } else {
+            kind = "DATA_ABORT";
+            fault_pc = r[15] - 8;
+        }
+    } else {
+        kind = "UNKNOWN_EXCEPTION";
+        fault_pc = r[15];
+    }
+
+    char stack[200];
+    dump_stack(r[13], stack, sizeof(stack));
+
+    // Screen first: the SD card may be busy or broken.
+    consoleDemoInit();
+    BG_PALETTE_SUB[0] = RGB15(8, 0, 0);
+    printf("\x1b[2J*** FastDSi CRASH (ARM9) ***\n%s\n", kind);
+    printf("PC  %08lx  mode %s %s\n", (unsigned long)fault_pc, mode_name(spsr),
+           thumb ? "THUMB" : "ARM");
+    for (int i = 0; i < 16; i += 2)
+        printf("R%-2d %08lx  R%-2d %08lx\n", i, (unsigned long)r[i], i + 1,
+               (unsigned long)r[i + 1]);
+    printf("CPSR %08lx SPSR %08lx\nstage: %s\n", (unsigned long)cpsr,
+           (unsigned long)spsr, (const char *)crash_stage);
+
+    if (tm_sd_ok && !tm_fs_busy) {
+        irqs_on_for_io();
+        CRASHLOG("EXCEPTION", "cpu=ARM9 kind=%s pc=%08lx thumb=%d stage=%s",
+                 kind, (unsigned long)fault_pc, thumb, (const char *)crash_stage);
+        CRASHLOG("REGS", "cpu=ARM9 r0=%08lx r1=%08lx r2=%08lx r3=%08lx r4=%08lx r5=%08lx "
+                 "r6=%08lx r7=%08lx r8=%08lx r9=%08lx r10=%08lx r11=%08lx r12=%08lx "
+                 "sp=%08lx lr=%08lx r15=%08lx cpsr=%08lx spsr=%08lx",
+                 (unsigned long)r[0], (unsigned long)r[1], (unsigned long)r[2],
+                 (unsigned long)r[3], (unsigned long)r[4], (unsigned long)r[5],
+                 (unsigned long)r[6], (unsigned long)r[7], (unsigned long)r[8],
+                 (unsigned long)r[9], (unsigned long)r[10], (unsigned long)r[11],
+                 (unsigned long)r[12], (unsigned long)r[13], (unsigned long)r[14],
+                 (unsigned long)r[15], (unsigned long)cpsr, (unsigned long)spsr);
+        CRASHLOG("STACK", "cpu=ARM9 sp=%08lx words=%s", (unsigned long)r[13], stack);
+        CRASHLOG("MEMMAP", "cpu=ARM9 dsi_mode=%d pc_region=%d sp_region=%d lr_region=%d",
+                 isDSiMode(), mpuRegionGet(fault_pc), mpuRegionGet(r[13]),
+                 mpuRegionGet(r[14]));
+        tm_capture_screen_state("arm9_exception");
+        printf("CRASH.LOG written.\n");
+    } else {
+        printf("SD busy: no CRASH.LOG.\n");
+    }
+    printf("Push POWER to turn off.\n");
+    while (1)
+        swiWaitForVBlank();
+}
+
+static void write_arm7_crash(void)
+{
+    fdsi_mbox_t *m = FDSI_MBOX;
+    volatile uint32_t *r = m->arm7_regs;
+    CRASHLOG("EXCEPTION", "cpu=ARM7 kind=ARM7_EXCEPTION pc=%08lx stage=%s",
+             (unsigned long)r[15], (const char *)crash_stage);
+    CRASHLOG("REGS", "cpu=ARM7 r0=%08lx r1=%08lx r2=%08lx r3=%08lx r4=%08lx r5=%08lx "
+             "r6=%08lx r7=%08lx r8=%08lx r9=%08lx r10=%08lx r11=%08lx r12=%08lx "
+             "sp=%08lx lr=%08lx r15=%08lx cpsr=%08lx spsr=not_captured",
+             (unsigned long)r[0], (unsigned long)r[1], (unsigned long)r[2],
+             (unsigned long)r[3], (unsigned long)r[4], (unsigned long)r[5],
+             (unsigned long)r[6], (unsigned long)r[7], (unsigned long)r[8],
+             (unsigned long)r[9], (unsigned long)r[10], (unsigned long)r[11],
+             (unsigned long)r[12], (unsigned long)r[13], (unsigned long)r[14],
+             (unsigned long)r[15], (unsigned long)r[16]);
+}
+
+// ------------------------------------------------------------ watchdog --
+// Rule: BlocksDS forbids file I/O (errno = thread-local) inside an IRQ.
+// The watchdog IRQ only reads state. For a main-loop hang it redirects the
+// IRQ return into hang_entry_*, which runs hang_report() in normal context.
+
+extern void hang_entry_thumb(void);
+extern void hang_entry_arm(void);
+
+static volatile uint32_t hang_pc, hang_spsr;
+static volatile bool arm7_crash_flag, arm7_hang_flag;
+static volatile bool pending_hang;      // hang seen while the SD was busy
+
+static ARM_CODE __attribute__((noinline)) uint32_t read_spsr_irq(void)
+{
+    uint32_t v, old;
+    asm volatile(
+        "mrs %1, cpsr\n"
+        "msr cpsr_c, #0x92\n"      // IRQ mode, IRQ off
+        "mrs %0, spsr\n"
+        "msr cpsr_c, %1\n"
+        : "=r"(v), "=&r"(old));
+    return v;
+}
+
+static void watchdog_tick(void)
+{
+    if (!wd_enabled)
+        return;
+
+    if (crash_wd_pause) {
+        wd_same_count = 0;
+    } else if (crash_main_beat == wd_last_beat) {
+        wd_same_count++;
+        if (wd_same_count >= WD_HANG_TICKS && !wd_reported_hang) {
+            wd_reported_hang = true;
+            uint32_t spsr = read_spsr_irq();
+            uint32_t mode = spsr & 0x1F;
+            // BIOS IRQ frame at the IRQ stack top: {r0-r3, r12, lr}.
+            volatile uint32_t *ret = (volatile uint32_t *)((uintptr_t)__sp_irq - 4);
+            hang_pc = *ret - 4;
+            hang_spsr = spsr;
+            if (!tm_fs_busy && (mode == 0x1F || mode == 0x10)) {
+                uint32_t target = (spsr & 0x20) ? ((uint32_t)hang_entry_thumb & ~1u)
+                                                 : (uint32_t)hang_entry_arm;
+                *ret = target + 4;   // BIOS returns with "subs pc, lr, #4"
+            } else {
+                pending_hang = true;
+            }
+        }
+    } else {
+        wd_last_beat = crash_main_beat;
+        wd_same_count = 0;
+        wd_reported_hang = false;
+    }
+
+    fdsi_mbox_t *m = FDSI_MBOX;
+    DC_InvalidateRange(m, 128);
+    if (m->arm7_crash_valid == 0xC7A5C7A5u && !wd_reported_arm7) {
+        wd_reported_arm7 = true;
+        arm7_crash_flag = true;
+    }
+    if (m->arm7_heartbeat == wd_last_arm7) {
+        if (++wd_arm7_same == WD_HANG_TICKS)
+            arm7_hang_flag = true;
+    } else {
+        wd_last_arm7 = m->arm7_heartbeat;
+        wd_arm7_same = 0;
+    }
+}
+
+// Normal context. saved[0..12] = R0-R12, saved[13] = LR of the hung code.
+void hang_report(uint32_t *saved, uint32_t sp)
+{
+    wd_enabled = false;
+    uint32_t r[16];
+    for (int i = 0; i < 13; i++)
+        r[i] = saved[i];
+    r[13] = sp;
+    r[14] = saved[13];
+    r[15] = hang_pc;
+    bool thumb = (hang_spsr & 0x20) != 0;
+
+    char stack[200];
+    dump_stack(sp, stack, sizeof(stack));
+    if (tm_sd_ok) {
+        CRASHLOG("HANG", "cpu=ARM9 pc=%08lx thumb=%d mode=%s stage=%s beat=%lu timeout_ms=%d",
+                 (unsigned long)hang_pc, thumb, mode_name(hang_spsr),
+                 (const char *)crash_stage, (unsigned long)crash_main_beat,
+                 WD_HANG_TICKS * 1000 / WD_HZ);
+        CRASHLOG("REGS", "cpu=ARM9 r0=%08lx r1=%08lx r2=%08lx r3=%08lx r4=%08lx r5=%08lx "
+                 "r6=%08lx r7=%08lx r8=%08lx r9=%08lx r10=%08lx r11=%08lx r12=%08lx "
+                 "sp=%08lx lr=%08lx r15=%08lx cpsr=%08lx spsr=n/a",
+                 (unsigned long)r[0], (unsigned long)r[1], (unsigned long)r[2],
+                 (unsigned long)r[3], (unsigned long)r[4], (unsigned long)r[5],
+                 (unsigned long)r[6], (unsigned long)r[7], (unsigned long)r[8],
+                 (unsigned long)r[9], (unsigned long)r[10], (unsigned long)r[11],
+                 (unsigned long)r[12], (unsigned long)r[13], (unsigned long)r[14],
+                 (unsigned long)r[15], (unsigned long)hang_spsr);
+        CRASHLOG("STACK", "cpu=ARM9 sp=%08lx words=%s", (unsigned long)sp, stack);
+        CRASHLOG("MEMMAP", "cpu=ARM9 dsi_mode=%d pc_region=%d sp_region=%d",
+                 isDSiMode(), mpuRegionGet(hang_pc), mpuRegionGet(sp));
+        tm_capture_screen_state("arm9_hang");
+    }
+    consoleDemoInit();
+    BG_PALETTE_SUB[0] = RGB15(8, 4, 0);
+    printf("\x1b[2J*** FastDSi HANG (ARM9) ***\n");
+    printf("The main loop stopped for %d s.\n", WD_HANG_TICKS / WD_HZ);
+    printf("PC  %08lx  %s %s\n", (unsigned long)hang_pc, mode_name(hang_spsr),
+           thumb ? "THUMB" : "ARM");
+    for (int i = 0; i < 16; i += 2)
+        printf("R%-2d %08lx  R%-2d %08lx\n", i, (unsigned long)r[i], i + 1,
+               (unsigned long)r[i + 1]);
+    printf("stage: %s\n%s\n", (const char *)crash_stage,
+           tm_sd_ok ? "CRASH.LOG written." : "No SD card: no log.");
+    printf("Push POWER to turn off.\n");
+    while (1)
+        swiWaitForVBlank();
+}
+
+void crash_init(void)
+{
+    setExceptionHandler(arm9_exception_handler);
+    fdsi_mbox_t *m = FDSI_MBOX;
+    memset(m, 0, sizeof(*m));
+    m->magic = FDSI_MBOX_MAGIC;
+    DC_FlushRange(m, sizeof(*m));
+    timerStart(WD_TIMER, ClockDivider_1024, TIMER_FREQ_1024(WD_HZ), watchdog_tick);
+    wd_enabled = true;
+}
+
+void crash_stop(void)
+{
+    wd_enabled = false;
+    timerStop(WD_TIMER);
+}
+
+void crash_poll(void)
+{
+    crash_main_beat++;
+    if (tm_fs_busy || !tm_sd_ok)
+        return;
+    if (arm7_crash_flag) {
+        arm7_crash_flag = false;
+        write_arm7_crash();
+    }
+    if (arm7_hang_flag) {
+        arm7_hang_flag = false;
+        fdsi_mbox_t *m = FDSI_MBOX;
+        CRASHLOG("HANG", "cpu=ARM7 heartbeat=%lu stage=%s",
+                 (unsigned long)m->arm7_heartbeat, (const char *)crash_stage);
+    }
+    if (pending_hang) {
+        pending_hang = false;
+        CRASHLOG("HANG", "cpu=ARM9 pc=%08lx spsr=%08lx stage=%s note=recovered_or_fs_busy",
+                 (unsigned long)hang_pc, (unsigned long)hang_spsr, (const char *)crash_stage);
+    }
+}
+
+void crash_test_arm9(int kind)
+{
+    if (kind == 0) {
+        __builtin_trap();                       // undefined instruction
+    } else {
+        // 0x10000000 has no MPU region (0x00000000 is the ITCM mirror).
+        volatile uint32_t *bad = (volatile uint32_t *)0x10000000;
+        *bad = 0xDEADBEEF;                      // data abort
+    }
+}
+
+void crash_test_hang(void)
+{
+    crash_stage = "hang_test";
+    while (1)
+        ;
+}

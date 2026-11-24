@@ -1,0 +1,11 @@
+backup/
+TEST_ROMS/
+emu/
+*.nds
+!dist/sd/**/*.nds
+build/
+*.elf
+*.map
+*.dump
+.DS_Store
+device_logs/

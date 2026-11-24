@@ -1,0 +1,362 @@
+// FastDSi main program and console UI. Clean-room code.
+// UI rules: plain text, dark background, no animation, ASD-STE100 labels.
+#include <nds.h>
+#include <fat.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#include "../../common/fdsi_shared.h"
+#include "crash.h"
+#include "gba.h"
+#include "nds_loader.h"
+#include "net.h"
+#include "telemetry.h"
+
+#define MAX_ENTRIES 512
+#define LIST_ROWS   20
+
+typedef struct {
+    char name[96];
+    bool dir;
+} entry_t;
+
+static PrintConsole top, bot;
+static entry_t entries[MAX_ENTRIES];
+static int n_entries, cursor, scroll;
+static char cwd[256] = "/";
+static char message[160] = "";
+static char pending_run[256] = "";
+
+// ---------------------------------------------------------------- util --
+
+static bool has_ext(const char *n, const char *ext)
+{
+    size_t a = strlen(n), b = strlen(ext);
+    return a > b && !strcasecmp(n + a - b, ext);
+}
+
+static int entry_cmp(const void *a, const void *b)
+{
+    const entry_t *x = a, *y = b;
+    if (x->dir != y->dir)
+        return x->dir ? -1 : 1;
+    return strcasecmp(x->name, y->name);
+}
+
+static void join(char *out, size_t n, const char *dir, const char *name)
+{
+    snprintf(out, n, "%s%s%s", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", name);
+}
+
+static void set_msg(const char *s)
+{
+    snprintf(message, sizeof(message), "%s", s);
+}
+
+static void read_dir(void)
+{
+    n_entries = 0;
+    cursor = scroll = 0;
+    tm_fs_busy = true;
+    DIR *d = opendir(cwd);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) && n_entries < MAX_ENTRIES) {
+            if (e->d_name[0] == '.')
+                continue;
+            bool dir = e->d_type == DT_DIR;
+            if (!dir && !has_ext(e->d_name, ".nds") && !has_ext(e->d_name, ".gba") &&
+                !has_ext(e->d_name, ".dsi") && !has_ext(e->d_name, ".srl"))
+                continue;
+            snprintf(entries[n_entries].name, sizeof(entries[0].name), "%s", e->d_name);
+            entries[n_entries].dir = dir;
+            n_entries++;
+        }
+        closedir(d);
+    }
+    tm_fs_busy = false;
+    qsort(entries, n_entries, sizeof(entry_t), entry_cmp);
+}
+
+// ------------------------------------------------------------- drawing --
+
+static void draw_top(void)
+{
+    consoleSelect(&top);
+    consoleClear();
+    printf("FastDSi %s\n", FDSI_VERSION);
+    printf("--------------------------------\n");
+    printf("Mode:    %s\n", isDSiMode() ? "DSi" : "DS");
+    printf("SD card: %s\n", tm_sd_ok ? "ready" : "not found");
+    printf("Wi-Fi:   %.22s\n", net_status());
+    printf("Time:    %lu s\n", (unsigned long)(tm_ms() / 1000));
+    printf("\n");
+    printf("A      Start the file\n");
+    printf("B      Go up one folder\n");
+    printf("X      Examine the file\n");
+    printf("Y      Tools\n");
+    printf("L / R  Go up / down one page\n");
+    printf("\n");
+    printf("%.160s\n", message);
+}
+
+static void draw_list(void)
+{
+    consoleSelect(&bot);
+    consoleClear();
+    printf("\x1b[0;0H%.32s\n", cwd);
+    if (n_entries == 0)
+        printf("\nThis folder has no .nds or\n.gba files.\n");
+    if (cursor < scroll)
+        scroll = cursor;
+    if (cursor >= scroll + LIST_ROWS)
+        scroll = cursor - LIST_ROWS + 1;
+    for (int i = scroll; i < n_entries && i < scroll + LIST_ROWS; i++) {
+        printf("%c%c%.29s\n", i == cursor ? '>' : ' ', entries[i].dir ? '/' : ' ',
+               entries[i].name);
+    }
+    printf("\x1b[23;0H%d/%d", n_entries ? cursor + 1 : 0, n_entries);
+}
+
+static void redraw(void)
+{
+    draw_top();
+    draw_list();
+}
+
+// ------------------------------------------------------------- actions --
+
+static void run_file(const char *path, bool examine_only)
+{
+    if (has_ext(path, ".gba")) {
+        set_msg("Examine the GBA file. Wait.");
+        draw_top();
+        gba_result_t g;
+        gba_analyze(path, &g);
+        snprintf(message, sizeof(message),
+                 "GBA %.4s %luKB save=%s\nRAM fit=%s\nResult: STOP\nCause: %s",
+                 g.code, (unsigned long)(g.size / 1024), g.save_type,
+                 g.rom_fits ? "yes" : "no (paging)", g.reason);
+        return;
+    }
+    nds_result_t r;
+    set_msg(examine_only ? "Examine the file. Wait." : "Load the file. Wait.");
+    draw_top();
+    bool ok = nds_boot(path, examine_only, &r);
+    if (examine_only && ok) {
+        snprintf(message, sizeof(message),
+                 "%.4s unit=%02x %s\nRead %lu KB in %lu ms.\nThe file is ready to start.",
+                 r.gamecode, r.unitcode, r.retail ? "retail" : "homebrew",
+                 (unsigned long)(r.bytes / 1024), (unsigned long)r.stage_ms);
+        if (r.retail)
+            strncat(message, "\nRetail: no card patch.", sizeof(message) - strlen(message) - 1);
+    } else {
+        snprintf(message, sizeof(message), "Start failed.\nStage: %s\nCause: %s",
+                 r.stage, r.reason);
+    }
+}
+
+static void net_run_request(const char *path)
+{
+    // Called from the net handler. Run after the handler returns.
+    snprintf(pending_run, sizeof(pending_run), "%s", path);
+}
+
+static void tools_menu(void)
+{
+    static const char *items[] = {
+        "Capture screen state",
+        "Test: ARM9 undefined instr.",
+        "Test: ARM9 data abort",
+        "Test: ARM7 exception",
+        "Test: main loop hang",
+        "Close this menu",
+    };
+    const int n = sizeof(items) / sizeof(items[0]);
+    int sel = 0;
+    while (1) {
+        consoleSelect(&bot);
+        consoleClear();
+        printf("Tools\n\n");
+        for (int i = 0; i < n; i++)
+            printf("%c %s\n", i == sel ? '>' : ' ', items[i]);
+        printf("\nA: select   B: close\n");
+        swiWaitForVBlank();
+        scanKeys();
+        net_poll();
+        crash_poll();
+        int k = keysDown();
+        if (k & KEY_UP) sel = (sel + n - 1) % n;
+        if (k & KEY_DOWN) sel = (sel + 1) % n;
+        if (k & KEY_B) return;
+        if (k & KEY_A) {
+            switch (sel) {
+            case 0: tm_capture_screen_state("user"); set_msg("Screen state is in TRAP.LOG."); return;
+            case 1: crash_test_arm9(0); break;
+            case 2: crash_test_arm9(1); break;
+            case 3: fifoSendValue32(FDSI_FIFO, FDSI_CMD_CRASHTEST);
+                    set_msg("ARM7 test sent. See CRASH.LOG."); return;
+            case 4: crash_test_hang(); break;
+            default: return;
+            }
+        }
+    }
+}
+
+// One-shot command file for tests: /FastDSi/autorun.txt
+// One command per line, run in order. The file is deleted first, so a crash
+// or a RUN cannot repeat it on the next boot.
+//   RUN <path> | EXAMINE <path> | CRASH <arm9undef|arm9abort|arm7|hang>
+static void autorun_one(const char *line)
+{
+    BOOTLOG("AUTORUN", "cmd=\"%s\"", line);
+    if (!strncmp(line, "RUN ", 4))
+        run_file(line + 4, false);
+    else if (!strncmp(line, "EXAMINE ", 8))
+        run_file(line + 8, true);
+    else if (!strcmp(line, "CRASH arm9undef"))
+        crash_test_arm9(0);
+    else if (!strcmp(line, "CRASH arm9abort"))
+        crash_test_arm9(1);
+    else if (!strcmp(line, "CRASH arm7"))
+        fifoSendValue32(FDSI_FIFO, FDSI_CMD_CRASHTEST);
+    else if (!strcmp(line, "CRASH hang"))
+        crash_test_hang();
+    char flat[sizeof(message)];
+    snprintf(flat, sizeof(flat), "%s", message);
+    for (char *c = flat; *c; c++)
+        if (*c == '\n')
+            *c = '|';
+    BOOTLOG("AUTORUN_RESULT", "cmd=\"%s\" msg=\"%s\"", line, flat);
+}
+
+static void autorun(void)
+{
+    const char *p = FDSI_DIR "/autorun.txt";
+    FILE *f = fopen(p, "r");
+    if (!f)
+        return;
+    static char lines[16][256];
+    int n = 0;
+    while (n < 16 && fgets(lines[n], sizeof(lines[0]), f)) {
+        size_t k = strlen(lines[n]);
+        while (k && (lines[n][k - 1] == '\n' || lines[n][k - 1] == '\r'))
+            lines[n][--k] = 0;
+        if (k)
+            n++;
+    }
+    fclose(f);
+    remove(p);
+    for (int i = 0; i < n; i++) {
+        crash_main_beat++;
+        autorun_one(lines[i]);
+    }
+}
+
+// ---------------------------------------------------------------- main --
+
+int main(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    uint32_t t_boot0;
+
+    // Video: two text consoles. Dark background, light text.
+    videoSetMode(MODE_0_2D);
+    videoSetModeSub(MODE_0_2D);
+    vramSetBankA(VRAM_A_MAIN_BG);
+    vramSetBankC(VRAM_C_SUB_BG);
+    consoleInit(&top, 3, BgType_Text4bpp, BgSize_T_256x256, 31, 0, true, true);
+    consoleInit(&bot, 3, BgType_Text4bpp, BgSize_T_256x256, 31, 0, false, true);
+    BG_PALETTE[0] = RGB15(2, 2, 3);
+    BG_PALETTE_SUB[0] = RGB15(2, 2, 3);
+
+    consoleSelect(&top);
+    printf("FastDSi %s\nStart the SD card. Wait.\n", FDSI_VERSION);
+
+    bool sd = fatInitDefault();
+    tm_init(sd);
+    t_boot0 = tm_ms();
+    crash_init();
+    crash_stage = "boot";
+
+    BOOTLOG("BOOT", "version=%s mode=%s sd=%d arm9_scfg_ext=%08lx",
+            FDSI_VERSION, isDSiMode() ? "DSi" : "DS", sd,
+            (unsigned long)(isDSiMode() ? REG_SCFG_EXT : 0));
+    nds_check_last_session();
+
+    if (sd) {
+        struct stat s;
+        if (stat("/roms", &s) == 0)
+            snprintf(cwd, sizeof(cwd), "/roms");
+    }
+    read_dir();
+    keysSetRepeat(20, 4);
+
+    net_start(net_run_request);
+    BOOTLOG("BOOT_DONE", "boot_ms=%lu", (unsigned long)(tm_ms() - t_boot0));
+    tm_capture_screen_state("boot");
+    autorun();
+    crash_stage = "menu";
+
+    redraw();
+    uint32_t last_top = 0;
+    while (1) {
+        swiWaitForVBlank();
+        crash_poll();
+        net_poll();
+        if (pending_run[0]) {
+            char p[256];
+            snprintf(p, sizeof(p), "%s", pending_run);
+            pending_run[0] = 0;
+            bool examine = false;
+            run_file(p, examine);
+            redraw();
+        }
+
+        scanKeys();
+        uint32_t k = keysDownRepeat();
+        bool dirty = false;
+        if (k & KEY_UP && n_entries) { cursor = (cursor + n_entries - 1) % n_entries; dirty = true; }
+        if (k & KEY_DOWN && n_entries) { cursor = (cursor + 1) % n_entries; dirty = true; }
+        if (k & KEY_L) { cursor = cursor > LIST_ROWS ? cursor - LIST_ROWS : 0; dirty = true; }
+        if (k & KEY_R && n_entries) {
+            cursor = cursor + LIST_ROWS < n_entries ? cursor + LIST_ROWS : n_entries - 1;
+            dirty = true;
+        }
+        if (k & KEY_B && strcmp(cwd, "/")) {
+            char *s = strrchr(cwd, '/');
+            if (s == cwd) cwd[1] = 0; else *s = 0;
+            read_dir();
+            dirty = true;
+        }
+        if ((k & (KEY_A | KEY_X)) && n_entries) {
+            entry_t *e = &entries[cursor];
+            char path[256];
+            join(path, sizeof(path), cwd, e->name);
+            if (e->dir) {
+                if (k & KEY_A) {
+                    snprintf(cwd, sizeof(cwd), "%s", path);
+                    read_dir();
+                }
+            } else {
+                run_file(path, (k & KEY_X) != 0);
+            }
+            dirty = true;
+        }
+        if (k & KEY_Y) {
+            tools_menu();
+            dirty = true;
+        }
+        if (dirty) {
+            redraw();
+            last_top = tm_ms();
+        } else if (tm_ms() - last_top > 1000) {
+            draw_top();
+            last_top = tm_ms();
+        }
+    }
+}

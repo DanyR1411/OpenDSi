@@ -1,0 +1,4 @@
+EXAMINE /roms/nds/03. Mario Kart DS (USA) (En,Fr,De,Es,It).nds
+EXAMINE /roms/gba/Pokemon - FireRed Version (USA).gba
+EXAMINE /roms/gba/Pokemon Seaglass.gba
+RUN /FastDSi/test/testapp.nds

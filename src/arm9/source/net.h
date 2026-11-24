@@ -1,6 +1,6 @@
-// FastDSi Wi-Fi debug link. Clean-room code.
-#ifndef FDSI_NET_H
-#define FDSI_NET_H
+// OpenDSi Wi-Fi debug link. Clean-room code.
+#ifndef ODSI_NET_H
+#define ODSI_NET_H
 
 #include <stdbool.h>
 

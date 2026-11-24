@@ -13,7 +13,7 @@ ARM_NONE_EABI_PATH	?= $(WONDERFUL_TOOLCHAIN)/toolchain/gcc-arm-none-eabi/bin/
 
 NAME		?= testapp
 
-GAME_TITLE	?= FastDSi testapp
+GAME_TITLE	?= OpenDSi testapp
 GAME_SUBTITLE	?= Built with BlocksDS
 GAME_AUTHOR	?= blocksds.skylyrac.net
 GAME_ICON	?= $(BLOCKSDS)/sys/icon.gif

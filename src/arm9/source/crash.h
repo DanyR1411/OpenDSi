@@ -1,6 +1,6 @@
-// FastDSi crash handler and watchdog. Clean-room code.
-#ifndef FDSI_CRASH_H
-#define FDSI_CRASH_H
+// OpenDSi crash handler and watchdog. Clean-room code.
+#ifndef ODSI_CRASH_H
+#define ODSI_CRASH_H
 
 #include <stdbool.h>
 #include <stdint.h>

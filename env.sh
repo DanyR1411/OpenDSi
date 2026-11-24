@@ -1,4 +1,4 @@
-# FastDSi build environment (no sudo; toolchain lives in $HOME/wonderful)
+# OpenDSi build environment (no sudo; toolchain lives in $HOME/wonderful)
 export WONDERFUL_TOOLCHAIN="$HOME/wonderful"
 export BLOCKSDS="$WONDERFUL_TOOLCHAIN/thirdparty/blocksds/core"
 export BLOCKSDSEXT="$WONDERFUL_TOOLCHAIN/thirdparty/blocksds/external"

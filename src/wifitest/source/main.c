@@ -1,5 +1,5 @@
-// FastDSi Wi-Fi bisect test. Clean-room code.
-// Same ARM9 code, two ARM7 cores (VARIANT). Writes /FastDSi/logs/WIFITEST.LOG.
+// OpenDSi Wi-Fi bisect test. Clean-room code.
+// Same ARM9 code, two ARM7 cores (VARIANT). Writes /OpenDSi/logs/WIFITEST.LOG.
 #include <nds.h>
 #include <dswifi9.h>
 #include <fat.h>
@@ -32,7 +32,7 @@ static void logf_(const char *fmt, ...)
 
 static void load_cfg(void)
 {
-    FILE *f = fopen("/FastDSi/wifi.cfg", "r");
+    FILE *f = fopen("/OpenDSi/wifi.cfg", "r");
     if (!f)
         return;
     char line[128];
@@ -48,11 +48,11 @@ int main(void)
 {
     consoleDemoInit();
     cpuStartTiming(0);
-    printf("FastDSi wifitest (%s)\n", VARIANT);
+    printf("OpenDSi wifitest (%s)\n", VARIANT);
     if (fatInitDefault()) {
-        mkdir("/FastDSi", 0777);
-        mkdir("/FastDSi/logs", 0777);
-        lf = fopen("/FastDSi/logs/WIFITEST.LOG", "a");
+        mkdir("/OpenDSi", 0777);
+        mkdir("/OpenDSi/logs", 0777);
+        lf = fopen("/OpenDSi/logs/WIFITEST.LOG", "a");
     }
     load_cfg();
     logf_("START dsi_mode=%d scfg_ext=%08lx ssid=%s", isDSiMode(),

@@ -1,16 +1,16 @@
-// FastDSi telemetry. Clean-room code.
+// OpenDSi telemetry. Clean-room code.
 // Line format (all logs):  T=<ms> <TAG> key=value key=value ...
-#ifndef FDSI_TELEMETRY_H
-#define FDSI_TELEMETRY_H
+#ifndef ODSI_TELEMETRY_H
+#define ODSI_TELEMETRY_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#define FDSI_DIR        "/FastDSi"
-#define FDSI_LOG_DIR    "/FastDSi/logs"
-#define LOG_BOOT        "/FastDSi/logs/BOOT.LOG"
-#define LOG_TRAP        "/FastDSi/logs/TRAP.LOG"
-#define LOG_CRASH       "/FastDSi/logs/CRASH.LOG"
+#define ODSI_DIR        "/OpenDSi"
+#define ODSI_LOG_DIR    "/OpenDSi/logs"
+#define LOG_BOOT        "/OpenDSi/logs/BOOT.LOG"
+#define LOG_TRAP        "/OpenDSi/logs/TRAP.LOG"
+#define LOG_CRASH       "/OpenDSi/logs/CRASH.LOG"
 
 // Set when an SD/FAT call is in progress. The watchdog checks it.
 extern volatile bool tm_fs_busy;

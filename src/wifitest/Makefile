@@ -13,7 +13,7 @@ ARM_NONE_EABI_PATH	?= $(WONDERFUL_TOOLCHAIN)/toolchain/gcc-arm-none-eabi/bin/
 
 NAME		?= wifitest
 
-GAME_TITLE	?= FastDSi wifitest
+GAME_TITLE	?= OpenDSi wifitest
 GAME_SUBTITLE	?= Built with BlocksDS
 GAME_AUTHOR	?= blocksds.skylyrac.net
 GAME_ICON	?= $(BLOCKSDS)/sys/icon.gif

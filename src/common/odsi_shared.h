@@ -1,27 +1,27 @@
-// FastDSi - shared ARM9/ARM7 definitions. Clean-room code.
-#ifndef FDSI_SHARED_H
-#define FDSI_SHARED_H
+// OpenDSi - shared ARM9/ARM7 definitions. Clean-room code.
+#ifndef ODSI_SHARED_H
+#define ODSI_SHARED_H
 
 #include <stdint.h>
 
-#define FDSI_VERSION "0.1.2"
+#define ODSI_VERSION "0.2.0"
 
-// FIFO channel for FastDSi commands (ARM9 -> ARM7).
-#define FDSI_FIFO           FIFO_USER_01
-#define FDSI_CMD_PING       0x01  // ARM7 answers with heartbeat value
-#define FDSI_CMD_BOOT       0x02  // ARM7 moves to the VRAM stub and boots
-#define FDSI_CMD_CRASHTEST  0x03  // ARM7 executes an undefined instruction
+// FIFO channel for OpenDSi commands (ARM9 -> ARM7).
+#define ODSI_FIFO           FIFO_USER_01
+#define ODSI_CMD_PING       0x01  // ARM7 answers with heartbeat value
+#define ODSI_CMD_BOOT       0x02  // ARM7 moves to the VRAM stub and boots
+#define ODSI_CMD_CRASHTEST  0x03  // ARM7 executes an undefined instruction
 
 // Mailbox in main RAM. ARM7 has no cache. ARM9 must flush the range.
 // DSi mode (16 MB): above the ARM9 heap end (0x02E80000) and the ARM7 TWL
 //   area (0x02E80000-0x02EF0000), below DTCM (0x02FF4000).
 // DS mode (4 MB): the top 64 KB below the system area (0x023FF000).
-#define FDSI_MBOX_ADDR_DSI  0x02F80000u
-#define FDSI_MBOX_ADDR_DS   0x023F0000u
-#define FDSI_MBOX_ADDR      (isDSiMode() ? FDSI_MBOX_ADDR_DSI : FDSI_MBOX_ADDR_DS)
+#define ODSI_MBOX_ADDR_DSI  0x02F80000u
+#define ODSI_MBOX_ADDR_DS   0x023F0000u
+#define ODSI_MBOX_ADDR      (isDSiMode() ? ODSI_MBOX_ADDR_DSI : ODSI_MBOX_ADDR_DS)
 // The boot command line (argv) sits 1 KB above the mailbox.
-#define FDSI_ARGV_OFFSET    0x400u
-#define FDSI_MBOX_MAGIC     0x49534446u  // "FDSI"
+#define ODSI_ARGV_OFFSET    0x400u
+#define ODSI_MBOX_MAGIC     0x4953444Fu  // "ODSI"
 
 enum {
     BOOT7_IDLE = 0,
@@ -48,8 +48,8 @@ typedef struct {
     uint32_t mbk9;
     uint32_t apply_mbk;        // 1 = apply DSi MBK settings
     uint32_t stub7_errors;
-} fdsi_mbox_t;
+} odsi_mbox_t;
 
-#define FDSI_MBOX ((fdsi_mbox_t *)FDSI_MBOX_ADDR)
+#define ODSI_MBOX ((odsi_mbox_t *)ODSI_MBOX_ADDR)
 
 #endif

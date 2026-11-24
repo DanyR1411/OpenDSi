@@ -1,4 +1,4 @@
-// FastDSi .nds loader. Clean-room code.
+// OpenDSi .nds loader. Clean-room code.
 // Sources of facts: the public GBATEK hardware documentation.
 //
 // Flow: read header -> check -> classify -> stage binaries in a free RAM
@@ -9,7 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../../common/fdsi_shared.h"
+#include "../../common/odsi_shared.h"
 #include "crash.h"
 #include "nds_loader.h"
 #include "net.h"
@@ -88,7 +88,7 @@ static bool overlap(uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1)
 
 static uint32_t ram_end(void) { return isDSiMode() ? 0x03000000u : 0x02400000u; }
 
-// Staging window: free RAM that the FastDSi heap does not reach.
+// Staging window: free RAM that the OpenDSi heap does not reach.
 static void stage_window(uint32_t *lo, uint32_t *hi)
 {
     if (isDSiMode()) { *lo = 0x02A00000u; *hi = 0x02E80000u; }
@@ -101,9 +101,9 @@ static bool dest_ok(uint32_t ram, uint32_t size, bool arm7, const char **why)
     if (size == 0) { *why = "size_zero"; return false; }
     if (end < ram) { *why = "size_overflow"; return false; }
     if (ram >= 0x02000000u && end <= ram_end()) {
-        // DTCM of FastDSi overlays 0x02FF4000-0x02FF8000 on ARM9.
+        // DTCM of OpenDSi overlays 0x02FF4000-0x02FF8000 on ARM9.
         if (!arm7 && overlap(ram, end, 0x02FF4000u, 0x02FF8000u)) {
-            *why = "overlaps_fastdsi_dtcm"; return false;
+            *why = "overlaps_opendsi_dtcm"; return false;
         }
         return true;
     }
@@ -116,7 +116,7 @@ static bool dest_ok(uint32_t ram, uint32_t size, bool arm7, const char **why)
 }
 
 // -------------------------------------------------------------- DLDI --
-// DS mode only. The target app gets a copy of the FastDSi SD driver.
+// DS mode only. The target app gets a copy of the OpenDSi SD driver.
 // DLDI header (public spec): +0x00 magic 0xBF8DA5ED, +0x04 " Chishm\0",
 // +0x0D driver size log2, +0x0E fix flags, +0x0F allocated size log2,
 // +0x40..+0x5F section pointers, +0x60 io type, +0x64 features,
@@ -127,7 +127,7 @@ static const char *dldi_patch(uint8_t *bin, uint32_t ram, uint32_t size)
 {
     const uint8_t *drv = (const uint8_t *)io_dldi_data;
     if (!drv || rd32(drv) != 0xBF8DA5EDu)
-        return "no_driver_in_fastdsi";
+        return "no_driver_in_opendsi";
     uint32_t at = 0;
     bool found = false;
     for (uint32_t o = 0; o + 0x80 <= size; o += 4) {
@@ -301,7 +301,7 @@ bool nds_boot(const char *path, bool dry_run, nds_result_t *r)
     uint32_t heap_top = (uint32_t)sbrk(0);
     if (heap_top >= slo) {
         fclose(f);
-        fail(r, "stage", "fastdsi_heap_reaches_stage_window");
+        fail(r, "stage", "opendsi_heap_reaches_stage_window");
         return false;
     }
 
@@ -391,7 +391,7 @@ bool nds_boot(const char *path, bool dry_run, nds_result_t *r)
             fail(r, "stage", msg);
             return false;
         }
-        if (overlap(dst[k].lo, dst[k].hi, FDSI_MBOX_ADDR, FDSI_MBOX_ADDR + 0x1000)) {
+        if (overlap(dst[k].lo, dst[k].hi, ODSI_MBOX_ADDR, ODSI_MBOX_ADDR + 0x1000)) {
             fclose(f); fail(r, "stage", "binary_overlaps_mailbox"); return false;
         }
     }
@@ -429,7 +429,7 @@ bool nds_boot(const char *path, bool dry_run, nds_result_t *r)
     alen += 1;
 
     if (r->retail) {
-        // FastDSi does not patch card reads (yet). The game reads its own
+        // OpenDSi does not patch card reads (yet). The game reads its own
         // ROM through the slot-1 card bus. The slot is empty or another
         // card. Record this before the jump.
         BOOTLOG("NDS_WARN", "retail=1 card_read_patch=absent save_redirect=absent "
@@ -452,7 +452,7 @@ bool nds_boot(const char *path, bool dry_run, nds_result_t *r)
     crash_stage = "nds_handoff";
     crash_stop();
 
-    fdsi_mbox_t *m = FDSI_MBOX;
+    odsi_mbox_t *m = ODSI_MBOX;
     m->arm7_src = s7; m->arm7_dst = h.arm7_ram; m->arm7_len = h.arm7_size;
     m->arm7_entry = h.arm7_entry;
     m->arm7i_src = s7i; m->arm7i_dst = twl ? h.arm7i_ram : 0;
@@ -477,7 +477,7 @@ bool nds_boot(const char *path, bool dry_run, nds_result_t *r)
     // All shared WRAM to ARM7 (the DS boot state).
     *(volatile uint8_t *)0x04000247 = 3;   // WRAMCNT
 
-    fifoSendValue32(FDSI_FIFO, FDSI_CMD_BOOT);
+    fifoSendValue32(ODSI_FIFO, ODSI_CMD_BOOT);
     uint32_t t_wait = tm_ms();
     while (1) {
         DC_InvalidateRange(m, 128);

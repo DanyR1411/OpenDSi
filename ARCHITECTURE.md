@@ -1,4 +1,4 @@
-# FastDSi Architecture
+# OpenDSi Architecture
 
 Version: 0.1.0 (2026-11-24)
 Target: Nintendo DSi and DSi XL (ARM9 133 MHz, ARM7 33 MHz, 16 MB RAM).
@@ -7,10 +7,10 @@ Target: Nintendo DSi and DSi XL (ARM9 133 MHz, ARM7 33 MHz, 16 MB RAM).
 
 | Part | Origin |
 |---|---|
-| Loader, boot stubs, DLDI patcher, GBA module, UI, telemetry, crash handler, watchdog, link protocol, Mac tools | FastDSi clean-room code |
+| Loader, boot stubs, DLDI patcher, GBA module, UI, telemetry, crash handler, watchdog, link protocol, Mac tools | OpenDSi clean-room code |
 | SD driver, FAT, IRQ/FIFO core, Wi-Fi driver (DSWiFi + lwIP), crt0, ndstool | BlocksDS SDK 1.25.0 |
 
-FastDSi does not contain code from GBARunner2/3, TWiLight Menu++, nds-bootstrap, or hiyaCFW. The only hardware reference is the public GBATEK document and the public DLDI specification.
+OpenDSi does not contain code from GBARunner2/3, TWiLight Menu++, nds-bootstrap, or hiyaCFW. The only hardware reference is the public GBATEK document and the public DLDI specification.
 
 ## 2. System Map
 
@@ -23,7 +23,7 @@ FastDSi does not contain code from GBARunner2/3, TWiLight Menu++, nds-bootstrap,
  │ gba.c        GBA check + memory plan        │           │   copy + jump        │
  │ crash.c      exceptions, watchdog           │           └──────────────────────┘
  │ hang.s       hang reporter entry            │
- │ telemetry.c  logs + screen state            │──> SD: /FastDSi/logs/*.LOG
+ │ telemetry.c  logs + screen state            │──> SD: /OpenDSi/logs/*.LOG
  │ net.c        Wi-Fi debug link              │──> TCP to Mac:7777
  └─────────────────────────────────────────────┘
 ```
@@ -32,11 +32,11 @@ FastDSi does not contain code from GBARunner2/3, TWiLight Menu++, nds-bootstrap,
 
 ```
 DSi mode (16 MB main RAM)
-0x02000000 ┬ FastDSi ARM9 code + data
+0x02000000 ┬ OpenDSi ARM9 code + data
            │ heap (grows up, must stay below 0x02A00000)
 0x02A00000 ┼ STAGE WINDOW (4.5 MB): header 4K | argv 256 | arm9 | arm9i | arm7 | arm7i
 0x02E80000 ┼ ARM7 TWL area (BlocksDS)
-0x02F80000 ┼ MAILBOX (fdsi_mbox_t) + 0x400 argv area
+0x02F80000 ┼ MAILBOX (odsi_mbox_t) + 0x400 argv area
 0x02FF4000 ┼ ARM9 DTCM (stack)  -- loader refuses targets here
 0x02FFE000 ┼ DSi header copy (0x1000)
 0x02FFFD90 ┼ BIOS exception save area (SPSR, R12, LR)
@@ -71,11 +71,11 @@ The stub in ITCM makes no calls into main RAM (checked in the disassembly).
 | Secure area encrypted | `secure_area_encrypted_no_decryptor` |
 | DSi modcrypt flag | `modcrypt_area_not_supported` |
 | DSi-only ROM in DS mode | `dsi_only_rom_in_ds_mode` |
-| Destination outside RAM or in DTCM | `outside_ram`, `overlaps_fastdsi_dtcm` |
+| Destination outside RAM or in DTCM | `outside_ram`, `overlaps_opendsi_dtcm` |
 | Binaries overlap stage window or mailbox | `<bin>_overlaps_stage_window`, `binary_overlaps_mailbox` |
 | ARM7 does not answer in 2 s | `arm7_did_not_enter_stub` |
 
-Retail `.nds` files: FastDSi has **no** card-read patch and **no** save redirection. The game reads slot-1 and stops. BOOT.LOG records `NDS_WARN ... expect=hang_at_first_card_read` before the jump. On the next boot, `PREV_SESSION result=no_return_after_jump` records that the last jump did not come back.
+Retail `.nds` files: OpenDSi has **no** card-read patch and **no** save redirection. The game reads slot-1 and stops. BOOT.LOG records `NDS_WARN ... expect=hang_at_first_card_read` before the jump. On the next boot, `PREV_SESSION result=no_return_after_jump` records that the last jump did not come back.
 
 ## 6. GBA Module (stage 1)
 
@@ -118,12 +118,12 @@ Two rules from testing:
 ## 9. Wi-Fi Debug Link
 
 ```
- Mac (fastdsi.py, TCP :7777)  <──── DSi dials (host.cfg) ────  FastDSi net.c
+ Mac (opendsi.py, TCP :7777)  <──── DSi dials (host.cfg) ────  OpenDSi net.c
       PING / LS / GET / PUT(+CRC32) / RM / RUN / CRASH / SCREEN / REBOOT / BYE
       <──── LOG lines mirrored live ────
 ```
 
-`/FastDSi/host.cfg`:
+`/OpenDSi/host.cfg`:
 ```
 host=192.168.100.32
 port=7777
@@ -133,7 +133,7 @@ pass=
 
 Closed loop:
 ```
-make ─> fastdsi.py push:FastDSi.nds ─> run:/FastDSi.nds ─> reconnect ─> run:<test> ─> logs ─> fix
+make ─> opendsi.py push:OpenDSi.nds ─> run:/OpenDSi.nds ─> reconnect ─> run:<test> ─> logs ─> fix
 ```
 
 ## 10. UI
@@ -152,12 +152,12 @@ Bottom screen: folder path and a plain list (`/` marks folders, `>` marks the cu
 ## 11. Files
 
 ```
-src/common/fdsi_shared.h     mailbox, FIFO commands
+src/common/odsi_shared.h     mailbox, FIFO commands
 src/arm9/source/*.c, hang.s  ARM9 program
 src/arm7/source/main.c       ARM7 program
 src/arm7/source/boot7.s      ARM7 boot stub
 src/testapp/                 handoff test app
-src/tools/fastdsi.py         Mac link tool
+src/tools/opendsi.py         Mac link tool
 src/tools/fake_dsi.py        protocol test peer
 src/tools/emu_run.sh         melonDS run + log sync
 src/tools/emu_gdb.sh         melonDS + GDB register capture

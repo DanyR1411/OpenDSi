@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clean the DSi SD card down to FastDSi + test ROMs. Clean-room tool.
+"""Clean the DSi SD card down to OpenDSi + test ROMs. Clean-room tool.
 
 Safety: a file is deleted only if the backup holds a file with the same
 relative path and the same size. Other files are kept and reported.
@@ -10,13 +10,13 @@ import shutil
 import sys
 
 KEEP = {
-    "FastDSi.nds",
-    "boot.nds",                 # replaced with FastDSi after the clean
+    "OpenDSi.nds",
+    "boot.nds",                 # replaced with OpenDSi after the clean
     "roms/nds/03. Mario Kart DS (USA) (En,Fr,De,Es,It).nds",
     "roms/gba/Pokemon - FireRed Version (USA).gba",
     "roms/gba/Pokemon Seaglass.gba",
 }
-KEEP_DIRS = ("FastDSi/",)
+KEEP_DIRS = ("OpenDSi/",)
 SYSTEM = (".Spotlight-V100", ".fseventsd", ".Trashes")
 
 
@@ -49,11 +49,11 @@ def main():
         # Remove folders that are now empty (deepest first).
         for dirpath, dirnames, files in sorted(os.walk(sd), key=lambda x: -x[0].count(os.sep)):
             rel = os.path.relpath(dirpath, sd)
-            if rel == "." or rel.split(os.sep)[0] in SYSTEM or rel.startswith("FastDSi"):
+            if rel == "." or rel.split(os.sep)[0] in SYSTEM or rel.startswith("OpenDSi"):
                 continue
             if not os.listdir(dirpath):
                 os.rmdir(dirpath)
-        src = os.path.join(sd, "FastDSi.nds")
+        src = os.path.join(sd, "OpenDSi.nds")
         if os.path.exists(src):
             shutil.copyfile(src, os.path.join(sd, "boot.nds"))
     print(f"{'DELETED' if apply else 'WOULD DELETE'}: {len(deleted)} files")

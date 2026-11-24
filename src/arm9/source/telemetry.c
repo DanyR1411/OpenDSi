@@ -1,4 +1,4 @@
-// FastDSi telemetry. Clean-room code.
+// OpenDSi telemetry. Clean-room code.
 #include <nds.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -43,8 +43,8 @@ void tm_init(bool sd_ok)
     cpuStartTiming(0);
     tm_sd_ok = sd_ok;
     if (sd_ok) {
-        mkdir(FDSI_DIR, 0777);
-        mkdir(FDSI_LOG_DIR, 0777);
+        mkdir(ODSI_DIR, 0777);
+        mkdir(ODSI_LOG_DIR, 0777);
     }
 }
 

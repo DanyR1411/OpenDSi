@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Fake DSi for protocol tests of fastdsi.py. Serves a local folder as the SD."""
+"""Fake DSi for protocol tests of opendsi.py. Serves a local folder as the SD."""
 import os, socket, sys, zlib
 root, port = sys.argv[1], int(sys.argv[2])
 s = socket.create_connection(("127.0.0.1", port))
 f = s.makefile("rb")
 def tx(t): s.sendall((t + "\n").encode())
 P = lambda p: os.path.join(root, p.lstrip("/"))
-tx("HELLO FastDSi 0.1.0 mode=FAKE ip=127.0.0.1 ms=0")
+tx("HELLO OpenDSi 0.1.0 mode=FAKE ip=127.0.0.1 ms=0")
 tx("LOG BOOT.LOG T=1 BOOT version=fake")
 while (ln := f.readline()):
     c, _, a = ln.decode().strip().partition(" ")

@@ -1,4 +1,4 @@
-// FastDSi crash handler and watchdog. Clean-room code.
+// OpenDSi crash handler and watchdog. Clean-room code.
 //
 // ARM9 exceptions: libnds enterException() saves R0-R15 in
 // exceptionRegisters[]. The ARM9 BIOS saves the crash-time CPSR (our "SPSR")
@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../../common/fdsi_shared.h"
+#include "../../common/odsi_shared.h"
 #include "crash.h"
 #include "telemetry.h"
 
@@ -40,7 +40,7 @@ extern char __sp_irq[];
 // SD access on DSi goes through the ARM7 FIFO. FIFO needs IRQs. Handlers
 // call this before they write logs. It allows nested IRQs.
 // After a crash or hang screen: wait, then restart the console. Unlaunch
-// then starts boot.nds (FastDSi). This allows tests without hands.
+// then starts boot.nds (OpenDSi). This allows tests without hands.
 // The restart goes through ARM7 (I2C), so it needs a live ARM7 and IRQs.
 #define AUTO_REBOOT_S 10
 static void crash_auto_reboot(void)
@@ -132,7 +132,7 @@ static void arm9_exception_handler(void)
     // Screen first: the SD card may be busy or broken.
     consoleDemoInit();
     BG_PALETTE_SUB[0] = RGB15(8, 0, 0);
-    printf("\x1b[2J*** FastDSi CRASH (ARM9) ***\n%s\n", kind);
+    printf("\x1b[2J*** OpenDSi CRASH (ARM9) ***\n%s\n", kind);
     printf("PC  %08lx  mode %s %s\n", (unsigned long)fault_pc, mode_name(spsr),
            thumb ? "THUMB" : "ARM");
     for (int i = 0; i < 16; i += 2)
@@ -168,7 +168,7 @@ static void arm9_exception_handler(void)
 
 static void write_arm7_crash(void)
 {
-    fdsi_mbox_t *m = FDSI_MBOX;
+    odsi_mbox_t *m = ODSI_MBOX;
     volatile uint32_t *r = m->arm7_regs;
     CRASHLOG("EXCEPTION", "cpu=ARM7 kind=ARM7_EXCEPTION pc=%08lx stage=%s",
              (unsigned long)r[15], (const char *)crash_stage);
@@ -238,7 +238,7 @@ static void watchdog_tick(void)
         wd_reported_hang = false;
     }
 
-    fdsi_mbox_t *m = FDSI_MBOX;
+    odsi_mbox_t *m = ODSI_MBOX;
     DC_InvalidateRange(m, 128);
     if (m->arm7_crash_valid == 0xC7A5C7A5u && !wd_reported_arm7) {
         wd_reported_arm7 = true;
@@ -288,7 +288,7 @@ void hang_report(uint32_t *saved, uint32_t sp)
     }
     consoleDemoInit();
     BG_PALETTE_SUB[0] = RGB15(8, 4, 0);
-    printf("\x1b[2J*** FastDSi HANG (ARM9) ***\n");
+    printf("\x1b[2J*** OpenDSi HANG (ARM9) ***\n");
     printf("The main loop stopped for %d s.\n", WD_HANG_TICKS / WD_HZ);
     printf("PC  %08lx  %s %s\n", (unsigned long)hang_pc, mode_name(hang_spsr),
            thumb ? "THUMB" : "ARM");
@@ -303,9 +303,9 @@ void hang_report(uint32_t *saved, uint32_t sp)
 void crash_init(void)
 {
     setExceptionHandler(arm9_exception_handler);
-    fdsi_mbox_t *m = FDSI_MBOX;
+    odsi_mbox_t *m = ODSI_MBOX;
     memset(m, 0, sizeof(*m));
-    m->magic = FDSI_MBOX_MAGIC;
+    m->magic = ODSI_MBOX_MAGIC;
     DC_FlushRange(m, sizeof(*m));
     timerStart(WD_TIMER, ClockDivider_1024, TIMER_FREQ_1024(WD_HZ), watchdog_tick);
     wd_enabled = true;
@@ -328,7 +328,7 @@ void crash_poll(void)
     }
     if (arm7_hang_flag) {
         arm7_hang_flag = false;
-        fdsi_mbox_t *m = FDSI_MBOX;
+        odsi_mbox_t *m = ODSI_MBOX;
         CRASHLOG("HANG", "cpu=ARM7 heartbeat=%lu stage=%s",
                  (unsigned long)m->arm7_heartbeat, (const char *)crash_stage);
     }

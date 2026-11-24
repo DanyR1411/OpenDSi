@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""FastDSi Mac-side debug link. Clean-room code.
+"""OpenDSi Mac-side debug link. Clean-room code.
 
-The DSi dials this Mac (see /FastDSi/host.cfg on the SD card). This tool
+The DSi dials this Mac (see /OpenDSi/host.cfg on the SD card). This tool
 listens, waits for the DSi, runs the commands, and prints mirrored logs.
 
 Usage:
-  fastdsi.py [--port 7777] [--wait 120] CMD [CMD ...]
+  opendsi.py [--port 7777] [--wait 120] CMD [CMD ...]
 Commands (run in order on one connection):
   ping                       check the link
   ls:<path>                  list a folder
   push:<local>:<remote>      send a file (CRC32 is checked)
   pull:<remote>:<local>      get a file
   rm:<remote>                delete a file on the SD card
+  mkdir:<remote>             make a folder on the SD card
   logs:<local_dir>           get BOOT.LOG, TRAP.LOG, CRASH.LOG, TESTAPP.LOG
   screen                     log display registers to TRAP.LOG
   run:<path>                 start a file on the DSi (link closes)
@@ -130,7 +131,7 @@ def do(link, cmd):
         print(link.reply())
     elif op == "logs":
         for n in ("BOOT.LOG", "TRAP.LOG", "CRASH.LOG", "TESTAPP.LOG"):
-            do(link, f"pull:/FastDSi/logs/{n}:{os.path.join(arg, n)}")
+            do(link, f"pull:/OpenDSi/logs/{n}:{os.path.join(arg, n)}")
     elif op == "screen":
         link.send("SCREEN")
         print(link.reply())
@@ -139,6 +140,9 @@ def do(link, cmd):
         print(link.reply())
         link.sock.close()
         link.sock = None
+    elif op == "mkdir":
+        link.send(f"MKDIR {arg}")
+        print(link.reply())
     elif op == "reboot":
         link.send("REBOOT")
         print(link.reply())

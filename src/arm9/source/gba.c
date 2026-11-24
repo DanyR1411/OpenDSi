@@ -1,4 +1,4 @@
-// FastDSi GBA module. Clean-room code.
+// OpenDSi GBA module. Clean-room code.
 // Stage 1 (this file): header check, save-type scan, memory plan.
 // The execution core is not written yet. The module records that as the
 // exact failure cause. It never reports a run that did not happen.
@@ -126,7 +126,7 @@ bool gba_analyze(const char *path, gba_result_t *r)
 
     // Memory plan. GBA map vs DSi main RAM (16 MB).
     //   GBA EWRAM 256 KB, IWRAM 32 KB, VRAM 96 KB, ROM up to 32 MB.
-    //   FastDSi code + heap + buffers need about 3 MB. A ROM cache can use
+    //   OpenDSi code + heap + buffers need about 3 MB. A ROM cache can use
     //   at most about 12 MB.
     const uint32_t rom_cache_max = 12u * 1024 * 1024;
     r->rom_fits = r->size <= rom_cache_max;

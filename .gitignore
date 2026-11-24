@@ -9,3 +9,4 @@ build/
 *.dump
 .DS_Store
 device_logs/
+secrets/

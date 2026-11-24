@@ -1,6 +1,6 @@
-// FastDSi .nds loader. Clean-room code.
-#ifndef FDSI_NDS_LOADER_H
-#define FDSI_NDS_LOADER_H
+// OpenDSi .nds loader. Clean-room code.
+#ifndef ODSI_NDS_LOADER_H
+#define ODSI_NDS_LOADER_H
 
 #include <stdbool.h>
 #include <stdint.h>

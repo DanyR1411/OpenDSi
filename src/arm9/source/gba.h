@@ -1,6 +1,6 @@
-// FastDSi GBA module. Clean-room code.
-#ifndef FDSI_GBA_H
-#define FDSI_GBA_H
+// OpenDSi GBA module. Clean-room code.
+#ifndef ODSI_GBA_H
+#define ODSI_GBA_H
 
 #include <stdbool.h>
 #include <stdint.h>

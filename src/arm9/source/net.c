@@ -1,4 +1,4 @@
-// FastDSi Wi-Fi debug link. Clean-room code.
+// OpenDSi Wi-Fi debug link. Clean-room code.
 //
 // The DSi dials the Mac (host.cfg). The Mac tool sends one command per line.
 // Commands: PING, LS, GET, PUT, RM, RUN, CRASH, SCREEN, REBOOT, BYE.
@@ -18,13 +18,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "../../common/fdsi_shared.h"
+#include "../../common/odsi_shared.h"
 #include "crash.h"
 #include "net.h"
 #include "telemetry.h"
 
-#define HOST_CFG FDSI_DIR "/host.cfg"
-#define WIFI_CFG FDSI_DIR "/wifi.cfg"
+#define HOST_CFG ODSI_DIR "/host.cfg"
+#define WIFI_CFG ODSI_DIR "/wifi.cfg"
 #define RETRY_MS 3000
 
 typedef enum {
@@ -288,7 +288,7 @@ static void handle_line(char *line)
         sendf("OK crash %s", arg);
         if (!strcmp(arg, "arm9undef")) crash_test_arm9(0);
         else if (!strcmp(arg, "arm9abort")) crash_test_arm9(1);
-        else if (!strcmp(arg, "arm7")) fifoSendValue32(FDSI_FIFO, FDSI_CMD_CRASHTEST);
+        else if (!strcmp(arg, "arm7")) fifoSendValue32(ODSI_FIFO, ODSI_CMD_CRASHTEST);
         else if (!strcmp(arg, "hang")) crash_test_hang();
     } else if (!strcmp(line, "REBOOT")) {
         sendf("OK reboot");
@@ -325,7 +325,7 @@ void net_start(net_run_cb_t cb)
     if (st != NS_OFF)
         return;
     if (!load_cfg()) {
-        set_status("no /FastDSi/host.cfg");
+        set_status("no /OpenDSi/host.cfg");
         BOOTLOG("NET", "state=disabled reason=no_host_cfg");
         st = NS_FAILED;
         return;
@@ -385,7 +385,7 @@ static void try_connect(void)
     snprintf(me, sizeof(me), "%s", inet_ntoa(ip));
     snprintf(status_text, sizeof(status_text), "linked %s -> %s", me, cfg_host);
     tm_mirror = mirror_line;
-    sendf("HELLO FastDSi %s mode=%s ip=%s ms=%lu", FDSI_VERSION,
+    sendf("HELLO OpenDSi %s mode=%s ip=%s ms=%lu", ODSI_VERSION,
           isDSiMode() ? "DSi" : "DS", me, (unsigned long)tm_ms());
     BOOTLOG("NET", "state=linked ip=%s host=%s port=%d", me, cfg_host, cfg_port);
 }

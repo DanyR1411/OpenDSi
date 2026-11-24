@@ -9,9 +9,9 @@ WONDERFUL_TOOLCHAIN	?= /opt/wonderful
 # User config
 # ===========
 
-NAME		?= FastDSi
+NAME		?= OpenDSi
 
-GAME_TITLE	?= FastDSi
+GAME_TITLE	?= OpenDSi
 GAME_SUBTITLE	?= NDS and GBA loader
 GAME_AUTHOR	?= clean-room build
 GAME_ICON	?= $(BLOCKSDS)/sys/icon.gif

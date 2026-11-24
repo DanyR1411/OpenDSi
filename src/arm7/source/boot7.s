@@ -1,6 +1,6 @@
-@ FastDSi ARM7 boot stub. Clean-room code.
+@ OpenDSi ARM7 boot stub. Clean-room code.
 @ Position independent. ARM7 copies it to VRAM (0x06000000) and calls it.
-@ r0 = mailbox address (fdsi_mbox_t). Offsets match fdsi_shared.h.
+@ r0 = mailbox address (odsi_mbox_t). Offsets match odsi_shared.h.
     .syntax unified
     .arm
     .section .rodata.boot7, "a"

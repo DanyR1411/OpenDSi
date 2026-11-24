@@ -1,4 +1,4 @@
-// FastDSi main program and console UI. Clean-room code.
+// OpenDSi main program and console UI. Clean-room code.
 // UI rules: plain text, dark background, no animation, ASD-STE100 labels.
 #include <nds.h>
 #include <fat.h>
@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 
-#include "../../common/fdsi_shared.h"
+#include "../../common/odsi_shared.h"
 #include "crash.h"
 #include "gba.h"
 #include "nds_loader.h"
@@ -88,7 +88,7 @@ static void draw_top(void)
 {
     consoleSelect(&top);
     consoleClear();
-    printf("FastDSi %s\n", FDSI_VERSION);
+    printf("OpenDSi %s\n", ODSI_VERSION);
     printf("--------------------------------\n");
     printf("Mode:    %s\n", isDSiMode() ? "DSi" : "DS");
     printf("SD card: %s\n", tm_sd_ok ? "ready" : "not found");
@@ -198,7 +198,7 @@ static void tools_menu(void)
             case 0: tm_capture_screen_state("user"); set_msg("Screen state is in TRAP.LOG."); return;
             case 1: crash_test_arm9(0); break;
             case 2: crash_test_arm9(1); break;
-            case 3: fifoSendValue32(FDSI_FIFO, FDSI_CMD_CRASHTEST);
+            case 3: fifoSendValue32(ODSI_FIFO, ODSI_CMD_CRASHTEST);
                     set_msg("ARM7 test sent. See CRASH.LOG."); return;
             case 4: crash_test_hang(); break;
             default: return;
@@ -207,7 +207,7 @@ static void tools_menu(void)
     }
 }
 
-// One-shot command file for tests: /FastDSi/autorun.txt
+// One-shot command file for tests: /OpenDSi/autorun.txt
 // One command per line, run in order. The file is deleted first, so a crash
 // or a RUN cannot repeat it on the next boot.
 //   RUN <path> | EXAMINE <path> | CRASH <arm9undef|arm9abort|arm7|hang>
@@ -223,7 +223,7 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "CRASH arm9abort"))
         crash_test_arm9(1);
     else if (!strcmp(line, "CRASH arm7"))
-        fifoSendValue32(FDSI_FIFO, FDSI_CMD_CRASHTEST);
+        fifoSendValue32(ODSI_FIFO, ODSI_CMD_CRASHTEST);
     else if (!strcmp(line, "CRASH hang"))
         crash_test_hang();
     char flat[sizeof(message)];
@@ -236,7 +236,7 @@ static void autorun_one(const char *line)
 
 static void autorun(void)
 {
-    const char *p = FDSI_DIR "/autorun.txt";
+    const char *p = ODSI_DIR "/autorun.txt";
     FILE *f = fopen(p, "r");
     if (!f)
         return;
@@ -286,7 +286,7 @@ int main(int argc, char **argv)
     BG_PALETTE_SUB[0] = RGB15(2, 2, 3);
 
     consoleSelect(&top);
-    printf("FastDSi %s\nStart the SD card. Wait.\n", FDSI_VERSION);
+    printf("OpenDSi %s\nStart the SD card. Wait.\n", ODSI_VERSION);
 
     bool sd = fatInitDefault();
     tm_init(sd);
@@ -296,7 +296,7 @@ int main(int argc, char **argv)
 
     nds_check_last_session();   // must run before the new BOOT line
     BOOTLOG("BOOT", "version=%s mode=%s sd=%d arm9_scfg_ext=%08lx",
-            FDSI_VERSION, isDSiMode() ? "DSi" : "DS", sd,
+            ODSI_VERSION, isDSiMode() ? "DSi" : "DS", sd,
             (unsigned long)(isDSiMode() ? REG_SCFG_EXT : 0));
 
     if (sd) {

@@ -1,8 +1,8 @@
-# FastDSi SD Card Audit
+# OpenDSi SD Card Audit
 
 Date: 2026-11-24
 Volume: `/Volumes/DSI` (FAT32, 30 GB, 1.5 GB used)
-Backup: `~/Documents/FastDSi/backup/sd_2026-11-24/`
+Backup: `~/Documents/OpenDSi/backup/sd_2026-11-24/`
 Backup check: `rsync` copy. `diff -rq` found no differences. 956 files, 702 MB.
 
 The backup excludes `.Spotlight-V100`, `.fseventsd`, and `.Trashes`. macOS made these folders.
@@ -21,7 +21,7 @@ The backup excludes `.Spotlight-V100`, `.fseventsd`, and `.Trashes`. macOS made 
 │   ├── akmenunext/ ......... Menu themes, fonts, cheats, languages.
 │   └── nds-bootstrap/ ...... Third-party retail loader + pagefile.sys + patch cache.
 ├── _gba/
-│   ├── bios.bin ............ GBA BIOS dump (16 KB). FastDSi does not use it.
+│   ├── bios.bin ............ GBA BIOS dump (16 KB). OpenDSi does not use it.
 │   ├── gbarunner3.json
 │   ├── configs/ ............ 264 per-game JSON files (GBARunner3).
 │   ├── borders/, frames/ ... BMP image files.
@@ -65,7 +65,7 @@ The backup excludes `.Spotlight-V100`, `.fseventsd`, and `.Trashes`. macOS made 
    - GBA: "Pokemon - Sword & Shield" (32 MB FireRed hack). It is a modern large ROM hack, like Unbound.
 4. The 32 MB GBA ROM is **larger than the 16 MB DSi RAM**. A loader must stream ROM pages from the SD card.
 5. The card has no hiyaCFW `sys/` folder. The DSi uses Unlaunch from NAND. Unlaunch starts `boot.nds`.
-6. Third-party loaders (nds-bootstrap, GBARunner3, akmenu-next) are present. FastDSi treats them as reference data only. FastDSi does not read their code.
+6. Third-party loaders (nds-bootstrap, GBARunner3, akmenu-next) are present. OpenDSi treats them as reference data only. OpenDSi does not read their code.
 
 ## 4. Boot Chain (current)
 
@@ -75,4 +75,4 @@ The backup excludes `.Spotlight-V100`, `.fseventsd`, and `.Trashes`. macOS made 
                     +-- hold a button --> other .nds file (Unlaunch setting)
 ```
 
-FastDSi plan: install as `/FastDSi.nds`. Start it from akmenu-next or from an Unlaunch button slot. Do not replace `boot.nds`.
+OpenDSi plan: install as `/OpenDSi.nds`. Start it from akmenu-next or from an Unlaunch button slot. Do not replace `boot.nds`.

@@ -39,6 +39,27 @@ extern char __sp_irq[];
 
 // SD access on DSi goes through the ARM7 FIFO. FIFO needs IRQs. Handlers
 // call this before they write logs. It allows nested IRQs.
+// After a crash or hang screen: wait, then restart the console. Unlaunch
+// then starts boot.nds (FastDSi). This allows tests without hands.
+// The restart goes through ARM7 (I2C), so it needs a live ARM7 and IRQs.
+#define AUTO_REBOOT_S 10
+static void crash_auto_reboot(void)
+{
+    setCPSR(getCPSR() & ~0x80u);
+    REG_IME = 1;
+    if (tm_sd_ok)
+        CRASHLOG("AUTO_REBOOT", "after_s=%d", AUTO_REBOOT_S);
+    for (int s = AUTO_REBOOT_S; s > 0; s--) {
+        printf("\x1b[22;0HRestart in %2d s.       ", s);
+        for (int f = 0; f < 60; f++)
+            swiWaitForVBlank();
+    }
+    printf("\x1b[22;0HRestart now.          ");
+    systemReboot();
+    while (1)
+        swiWaitForVBlank();
+}
+
 static void irqs_on_for_io(void)
 {
     setCPSR(getCPSR() & ~0x80u);
@@ -142,9 +163,7 @@ static void arm9_exception_handler(void)
     } else {
         printf("SD busy: no CRASH.LOG.\n");
     }
-    printf("Push POWER to turn off.\n");
-    while (1)
-        swiWaitForVBlank();
+    crash_auto_reboot();
 }
 
 static void write_arm7_crash(void)
@@ -278,9 +297,7 @@ void hang_report(uint32_t *saved, uint32_t sp)
                (unsigned long)r[i + 1]);
     printf("stage: %s\n%s\n", (const char *)crash_stage,
            tm_sd_ok ? "CRASH.LOG written." : "No SD card: no log.");
-    printf("Push POWER to turn off.\n");
-    while (1)
-        swiWaitForVBlank();
+    crash_auto_reboot();
 }
 
 void crash_init(void)

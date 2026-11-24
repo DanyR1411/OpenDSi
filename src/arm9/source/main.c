@@ -294,10 +294,10 @@ int main(int argc, char **argv)
     crash_init();
     crash_stage = "boot";
 
+    nds_check_last_session();   // must run before the new BOOT line
     BOOTLOG("BOOT", "version=%s mode=%s sd=%d arm9_scfg_ext=%08lx",
             FDSI_VERSION, isDSiMode() ? "DSi" : "DS", sd,
             (unsigned long)(isDSiMode() ? REG_SCFG_EXT : 0));
-    nds_check_last_session();
 
     if (sd) {
         struct stat s;

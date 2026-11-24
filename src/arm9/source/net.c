@@ -292,6 +292,8 @@ static void handle_line(char *line)
         else if (!strcmp(arg, "hang")) crash_test_hang();
     } else if (!strcmp(line, "REBOOT")) {
         sendf("OK reboot");
+        BOOTLOG("NET", "state=reboot_request");
+        net_shutdown();
         systemReboot();
     } else if (!strcmp(line, "BYE")) {
         sendf("OK bye");
@@ -512,6 +514,9 @@ void net_shutdown(void)
 {
     net_close();
     st = NS_OFF;
-    if (Wifi_CheckInit())
+    if (Wifi_CheckInit()) {
         Wifi_DisableWifi();
+        Wifi_Deinit();
+        BOOTLOG("NET", "state=shutdown");
+    }
 }

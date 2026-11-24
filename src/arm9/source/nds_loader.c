@@ -12,6 +12,7 @@
 #include "../../common/fdsi_shared.h"
 #include "crash.h"
 #include "nds_loader.h"
+#include "net.h"
 #include "telemetry.h"
 
 // ------------------------------------------------------------ header --
@@ -442,6 +443,9 @@ bool nds_boot(const char *path, bool dry_run, nds_result_t *r)
     }
 
     // ---- point of no return ----
+    // Stop Wi-Fi: the next program must find the radio in a clean state.
+    // Before NDS_JUMP: that line must stay the last one (PREV_SESSION check).
+    net_shutdown();
     BOOTLOG("NDS_JUMP", "entry9=%08lx entry7=%08lx total_ms=%lu argv=%s",
             (unsigned long)h.arm9_entry, (unsigned long)h.arm7_entry,
             (unsigned long)r->total_ms, argv);

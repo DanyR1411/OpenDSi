@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#define FDSI_VERSION "0.1.0"
+#define FDSI_VERSION "0.1.2"
 
 // FIFO channel for FastDSi commands (ARM9 -> ARM7).
 #define FDSI_FIFO           FIFO_USER_01

@@ -15,6 +15,7 @@ Commands (run in order on one connection):
   logs:<local_dir>           get BOOT.LOG, TRAP.LOG, CRASH.LOG, TESTAPP.LOG
   screen                     log display registers to TRAP.LOG
   run:<path>                 start a file on the DSi (link closes)
+  reboot                     restart the console (Unlaunch starts boot.nds)
   crash:<arm9undef|arm9abort|arm7|hang>
   reconnect                  wait for the DSi to dial again
   wait:<seconds>             keep the link and print logs for N seconds
@@ -135,6 +136,11 @@ def do(link, cmd):
         print(link.reply())
     elif op == "run":
         link.send(f"RUN {arg}")
+        print(link.reply())
+        link.sock.close()
+        link.sock = None
+    elif op == "reboot":
+        link.send("REBOOT")
         print(link.reply())
         link.sock.close()
         link.sock = None

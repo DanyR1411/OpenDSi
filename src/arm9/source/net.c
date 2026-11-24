@@ -28,7 +28,7 @@
 #define RETRY_MS 3000
 
 typedef enum {
-    NS_OFF, NS_INIT, NS_SCAN, NS_ASSOC, NS_CONNECT, NS_LINKED, NS_FAILED
+    NS_OFF, NS_INIT, NS_SCAN, NS_RETRY, NS_ASSOC, NS_CONNECT, NS_LINKED, NS_FAILED
 } net_state_t;
 
 static net_state_t st = NS_OFF;
@@ -390,9 +390,31 @@ static void try_connect(void)
     BOOTLOG("NET", "state=linked ip=%s host=%s port=%d", me, cfg_host, cfg_port);
 }
 
+// Never give up: wait (5 s, 10 s, ... max 60 s), then scan again.
+static int assoc_fails;
+static uint32_t retry_at;
+static void net_retry(const char *why)
+{
+    assoc_fails++;
+    uint32_t wait = 5000u * (assoc_fails < 12 ? assoc_fails : 12);
+    BOOTLOG("NET", "state=retry reason=%s try=%d wait_ms=%lu", why, assoc_fails,
+            (unsigned long)wait);
+    snprintf(status_text, sizeof(status_text), "%s, retry %d", why, assoc_fails);
+    Wifi_DisconnectAP();
+    retry_at = tm_ms() + wait;
+    st = NS_RETRY;
+}
+
 void net_poll(void)
 {
     switch (st) {
+    case NS_RETRY:
+        if (tm_ms() >= retry_at) {
+            Wifi_ScanMode();
+            scan_start_ms = tm_ms();
+            st = NS_SCAN;
+        }
+        break;
     case NS_SCAN: {
         // Scan until the SSID shows (max 20 s), or 6 s for saved settings.
         uint32_t el = tm_ms() - scan_start_ms;
@@ -453,18 +475,16 @@ void net_poll(void)
             char sip[20], sgw[20];
             snprintf(sip, sizeof(sip), "%s", inet_ntoa(ip));
             snprintf(sgw, sizeof(sgw), "%s", inet_ntoa(gw));
+            assoc_fails = 0;
             BOOTLOG("NET", "state=associated ip=%s gateway=%s assoc_ms=%lu", sip, sgw,
                     (unsigned long)(tm_ms() - scan_start_ms));
             st = NS_CONNECT;
             next_try_ms = 0;
         } else if (s == ASSOCSTATUS_CANNOTCONNECT) {
-            set_status("AP: cannot connect");
-            BOOTLOG("NET", "state=failed reason=cannot_connect");
-            st = NS_FAILED;
+            net_retry("cannot_connect");
         } else if (tm_ms() - scan_start_ms > 40000) {
-            BOOTLOG("NET", "state=failed reason=assoc_timeout last=%s", ASSOCSTATUS_STRINGS[s]);
-            snprintf(status_text, sizeof(status_text), "Wi-Fi: timeout (%s)", ASSOCSTATUS_STRINGS[s]);
-            st = NS_FAILED;
+            BOOTLOG("NET", "state=assoc_timeout last=%s", ASSOCSTATUS_STRINGS[s]);
+            net_retry("assoc_timeout");
         } else {
             snprintf(status_text, sizeof(status_text), "wifi: %s",
                      ASSOCSTATUS_STRINGS[s]);
@@ -472,6 +492,10 @@ void net_poll(void)
         break;
     }
     case NS_CONNECT:
+        if (Wifi_AssocStatus() != ASSOCSTATUS_ASSOCIATED) {
+            net_retry("ap_lost");   // the AP dropped us: join again
+            break;
+        }
         if (tm_ms() >= next_try_ms)
             try_connect();
         break;

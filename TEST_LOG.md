@@ -1,0 +1,87 @@
+# OpenDSi Test Log
+
+Device: Nintendo DSi, Unlaunch, DSi mode (`SCFG_EXT9=8307b100`).
+Network: "<home network>", 2.4 GHz channel 3, WPA2 (security=3), RSSI -49 to -52 dBm.
+Mac: 192.168.100.32, link port 7777. DSi: 192.168.100.34.
+Emulator: melonDS 1.1, DS mode, DLDI folder sync, slirp (host 10.64.0.1).
+Raw logs: `device_logs/` (not in git).
+
+All results below come from logs. "Not tested" means not tested.
+
+## 1. Summary
+
+| # | Test | Emulator | DSi hardware |
+|---|---|---|---|
+| 1 | Boot to menu | 76 ms | 47-50 ms (typical), 82 ms (first boot with autorun) |
+| 2 | Homebrew handoff (testapp) | PASS, 36 ms, argv `fat:/...` | PASS, 70 ms, argv `sd:/...`, `TESTAPP OK dsi_mode=1` |
+| 3 | Retail examine: Mario Kart DS (AMCE) | PASS, 1087 KB staged in 258 ms | PASS, 1087 KB staged in 143 ms (7.8 MB/s) |
+| 4 | Retail start: Mario Kart DS | not tested | FAIL (expected): jump done, no return. Cause: no card-read patch |
+| 5 | GBA examine: FireRed (BPRE) | PASS, scan 4.8 s | PASS, scan 3.1 s, FLASH1M_V103 at 0x006FBE54 |
+| 6 | GBA examine: Seaglass (BPEE hack) | PASS, scan 2.8 s | PASS, scan 1.7 s, FLASH1M_V103 at 0x00368F94 |
+| 7 | GBA run (both) | STOP: `execution_core_not_implemented` | STOP: `execution_core_not_implemented` |
+| 8 | ARM9 data abort capture | not possible (melonDS free BIOS) | PASS, exact PC |
+| 9 | ARM9 undefined instruction capture | not possible (melonDS free BIOS) | PASS, exact PC |
+| 10 | ARM9 main-loop hang capture | PASS, exact PC | PASS, exact PC |
+| 11 | ARM7 crash | ARM7 heartbeat HANG detected | not run (cannot recover remotely) |
+| 12 | Wi-Fi scan + join + DHCP | PASS (melonAP, open) | PASS (WPA2): scan 233-986 ms, join+DHCP 5068-5093 ms |
+| 13 | Link: PING / LS / PUT (CRC) / GET | PASS | PASS, 262 KB in 1069 ms (245 KB/s), CRC OK |
+| 14 | Over-the-air update of `/boot.nds` | PASS | PASS (0.1.1 -> 0.2.0 -> 0.2.1) |
+| 15 | Remote REBOOT | not possible in emulator | PASS, back online in 6.6-7.0 s |
+| 16 | Auto-reboot after hang screen | not possible in emulator | PASS, back online in 19.8 s (3 s detect + 10 s count + boot) |
+| 17 | Self-restart (RUN `/OpenDSi.nds`) | PASS, relink 0.5 s | PASS, back online in 5.8 s |
+| 18 | `PREV_SESSION` marker after no-return jump | PASS (0.1.1+) | PASS (0.2.1) |
+
+## 2. Crash Dumps (DSi hardware, 0.1.0)
+
+Each logged PC matches the disassembly of `build/arm9.elf`.
+
+### 2.1 Data abort (`CRASH arm9abort`)
+```
+T=9378 EXCEPTION cpu=ARM9 kind=DATA_ABORT pc=02006002 thumb=1 stage=menu
+T=9394 REGS cpu=ARM9 r0=00000001 r1=0202a4d1 r2=deadbeef r3=10000000 r4=02ff75a0 r5=00000000
+       r6=00000010 r7=00000000 r8=0202c760 r9=0202daa0 r10=02041d44 r11=02ff75a6 r12=00000001
+       sp=02ff7398 lr=02008eaf r15=0200600a cpsr=200000d7 spsr=0000003f
+T=9410 MEMMAP cpu=ARM9 dsi_mode=1 pc_region=6 sp_region=7 lr_region=6
+disassembly: 02006002  str r2, [r3, #0]     (r2=0xDEADBEEF, r3=0x10000000: no MPU region)
+```
+
+### 2.2 Undefined instruction (`CRASH arm9undef`)
+```
+T=5768 EXCEPTION cpu=ARM9 kind=UNDEFINED_INSTRUCTION pc=02006006 thumb=1 stage=menu
+T=5779 REGS ... r15=02006008 cpsr=200000db spsr=6000003f
+disassembly: 02006006  udf #255
+```
+
+### 2.3 Main-loop hang (`CRASH hang`)
+```
+T=9503 HANG cpu=ARM9 pc=02006012 thumb=1 mode=SYS stage=hang_test beat=366 timeout_ms=3000
+disassembly: 02006012  b.n 02006012      (infinite loop)
+0.2.1: T=8751 HANG ... pc=02006062 ... then T=8800 AUTO_REBOOT after_s=10
+```
+
+### 2.4 Retail start: Mario Kart DS
+```
+T=5826 NDS_STAGED bytes=1113816 read_ms=142 kbps=7843
+T=5831 NDS_WARN retail=1 card_read_patch=absent save_redirect=absent expect=hang_at_first_card_read
+T=5837 NDS_JUMP entry9=02000800 entry7=02380000 total_ms=190
+```
+Result: no return. Exact stop point after the jump: **not measured**. OpenDSi has no code on the CPU after the jump. The cause in the log is the known gap (no card-read patch). It is not a measured fault address.
+
+## 3. Wi-Fi Faults Found and Fixed
+
+| Symptom | Evidence | Root cause | Fix |
+|---|---|---|---|
+| DSi "Searching", never joins | `NET state=assoc ssid=wfc_saved`, no change | No WPA network saved in DSi settings | `/OpenDSi/wifi.cfg` (ssid, pass) |
+| "name not found", `aps_seen=0` | A/B test: BlocksDS core sees 1 AP, OpenDSi ARM7 sees 0 | ARM7 VBlank did not call `Wifi_Update()` | Call it each VBlank |
+| Join OK, stuck at "Acquiring DHCP" | lwIP runs in a cothread | `swiWaitForVBlank()` never yields | `cothread_yield_irq(IRQ_VBLANK)` |
+| Self-restart: no relink | no HELLO after RUN | Radio left on at the jump | `net_shutdown()` before `NDS_JUMP` |
+| One-time "cannot connect" | `T=5461 NET state=failed reason=cannot_connect` | Router refused the first join; no retry | Retry with backoff, rejoin on AP loss (0.2.1) |
+| Watchdog crash in IRQ | GDB: `libndsCrash("Using TLS from IRQ")` | File I/O inside the IRQ | IRQ return redirect to `hang_report()` |
+
+## 4. Open Findings
+
+1. Join + DHCP takes 5.07-5.09 s on every boot. The value is nearly constant. A static IP option may remove most of it (to test).
+2. Retail `.nds` needs a clean-room card-read patch and save redirection.
+3. GBA needs an execution core and ROM paging (16 MB ROM > 12 MB cache).
+4. ARM7 exception path is not tested on hardware (no remote recovery when ARM7 is dead).
+5. The test plan names New Super Mario Bros. and Pokémon Unbound. The card has neither. Substitutes: Mario Kart DS, Pokémon Seaglass.

@@ -25,5 +25,6 @@ bool gba_run_probe(const char *path, uint32_t max_frames, int save_type, gba_run
 // Exit: hold L + R + START + SELECT.
 bool gba_play(const char *path, int save_type, uint32_t max_frames, gba_run_result_t *out);  // max 0xFFFFFFFF = endless
 extern const char *gba_key_script;   // DEV: scripted buttons
+extern const char *gba_shot_frames;  // DEV: screenshot frames ",600,1200,"
 
 #endif

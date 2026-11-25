@@ -239,7 +239,7 @@ bool gba_hle_swi(gba_t *g, u32 n)
         if (f & 0x01) memset(g->ewram, 0, GBA_EWRAM_SIZE);
         if (f & 0x02) memset(g->iwram, 0, GBA_IWRAM_SIZE - 0x200);
         if (f & 0x04) memset(g->pal, 0, sizeof(g->pal));
-        if (f & 0x08) memset(g->vram, 0, GBA_VRAM_SIZE);
+        if (f & 0x08) { memset(g->vram, 0, GBA_VRAM_SIZE); g->vram_dirty[0] = g->vram_dirty[1] = g->vram_dirty[2] = ~0u; }
         if (f & 0x10) memset(g->oam, 0, sizeof(g->oam));
         return true;
     }

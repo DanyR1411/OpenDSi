@@ -10,6 +10,7 @@
 #include "../../gbacore/gba.h"
 #include "crash.h"
 #include "gba_run.h"
+#include "gba_video.h"
 #include "net.h"
 #include "telemetry.h"
 
@@ -30,7 +31,6 @@ typedef struct {
     u32 last_dispcnt;
     u32 dispcnt_logged;
     u32 forced_blank_frames;
-    u32 render_every;
     u32 render_ms, poll_ms, frame_cb_ms;
     u16 *screen;
     bool user_stop;
@@ -146,6 +146,7 @@ static void save_flush(run_t *r)
 }
 
 #ifdef ODSI_DEV
+const char *gba_shot_frames;   // SHOTS autorun: ",600,1200,"
 // Scripted buttons for device tests (autorun KEYS): "BTN@start[/period*count][:len],..."
 // e.g. "A@1900/40*250:4" = A for 4 frames at 1900, 1940, ... (250 times).
 const char *gba_key_script;
@@ -205,11 +206,23 @@ static void on_frame(void *ctx, u32 frame)
     if (IO16(g, 0) & 0x80)
         r->forced_blank_frames++;
     u32 t_cb = tm_ms();
-    if (frame % r->render_every == 0) {
+    {                                                   // picture: DS 2D engine (gba_video.c)
         u32 t_r = tm_ms();
-        gba_render(g, r->screen + 16 * 256 + 8, 256, 0x8000);   // straight into VRAM
+        gbav_present(g);
         r->render_ms += tm_ms() - t_r;
     }
+#ifdef ODSI_DEV
+    if (gba_shot_frames) {                              // SHOTS: ",600,1200,"
+        char key[16];
+        snprintf(key, sizeof(key), ",%lu,", (unsigned long)frame);
+        if (strstr(gba_shot_frames, key)) {
+            char path[64];
+            snprintf(path, sizeof(path), ODSI_DIR "/shot_%05lu.bmp", (unsigned long)frame);
+            bool ok = gbav_shot(path);
+            TRAPLOG("GBA_SHOT", "frame=%lu path=%s ok=%d", (unsigned long)frame, path, ok);
+        }
+    }
+#endif
     if (frame % 60 == 0) {
         u32 ms = tm_ms() - r->t0;
         TRAPLOG("GBA_FRAME", "frame=%lu real_ms=%lu fps_x10=%lu dispcnt=%04x bldcnt=%04x bldy=%02x "
@@ -301,10 +314,8 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     memset(g->sram, 0xFF, GBA_SRAM_SIZE);
     g->save_type = (u8)save_type;
     r.last_dispcnt = 0xFFFFFFFF;
-    r.render_every = 4;
     r.play = play;
     if (play) {
-        r.render_every = 2;                             // software renderer: every 2nd frame
         r.save_bytes = save_size(save_type);
         const char *dot = strrchr(path, '.');
         int stem = dot ? (int)(dot - path) : (int)strlen(path);
@@ -317,12 +328,9 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
                 (unsigned long)r.save_bytes, (unsigned long)got);
     }
 
-    // Top screen: 16-bit bitmap. The console comes back after the run.
-    videoSetMode(MODE_5_2D);
-    vramSetBankA(VRAM_A_MAIN_BG);
-    int bg = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-    r.screen = bgGetGfxPtr(bg);
-    for (int i = 0; i < 256 * 192; i++) r.screen[i] = 0x8000 | RGB15(2, 2, 3);
+    // Top screen: the DS 2D engine shows the GBA picture. The console comes
+    // back after the run (video_init).
+    gbav_start(g);
 
     gba_reset(g);
     // DSi mode: ARM9 at 134 MHz for the run (restored after).
@@ -336,6 +344,7 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     r.t0 = tm_ms();
     r.play_t0 = r.t0;
     gba_run(g, max_frames, 0xFFFFFFFFFFFFull);
+    gbav_stop();
     if (play) save_flush(&r);
     u32 ms = tm_ms() - r.t0;
     if (isDSiMode())

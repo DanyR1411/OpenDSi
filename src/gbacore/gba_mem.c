@@ -543,7 +543,7 @@ GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
         return;
     }
     case 0x05: { u32 o = a & 0x3FE; g->pal[o] = v; g->pal[o + 1] = v; return; }
-    case 0x06: { u32 o = vram_off(a) & ~1u; g->vram[o] = v; g->vram[o + 1] = v; return; }
+    case 0x06: { u32 o = vram_off(a) & ~1u; g->vram[o] = v; g->vram[o + 1] = v; g->vram_dirty[o >> 15] |= 1u << ((o >> 10) & 31); return; }
     case 0x07: return;                                      // byte writes ignored
     case 0x0E: case 0x0F: save_write8(g, a, v); return;
     default: return;
@@ -568,7 +568,7 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
         g->next_event = gba_event_dist(g);
         return;
     case 0x05: *(u16a *)&g->pal[a & 0x3FE] = v; return;
-    case 0x06: *(u16a *)&g->vram[vram_off(a) & ~1u] = v; return;
+    case 0x06: { u32 o = vram_off(a) & ~1u; *(u16a *)&g->vram[o] = v; g->vram_dirty[o >> 15] |= 1u << ((o >> 10) & 31); return; }
     case 0x07: *(u16a *)&g->oam[a & 0x3FE] = v; return;
     default: return;
     }

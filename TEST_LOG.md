@@ -252,6 +252,20 @@ Before: choosing a .gba ran a fixed number of frames with no input (a test run).
 
 Also fixed: the "10 connect timeouts" recovery called `net_reinit` (reboot + static IP off); now it only joins the AP again. Open: EEPROM save type not emulated yet.
 
+## 1l. Hardware Video: GBA Picture on the DS 2D Engine (2026-11-25, DSi hardware)
+
+`src/arm9/source/gba_video.c`: tile modes 0-2 are drawn by DS engine A (same tile/map/palette/OAM formats and register offsets). Per GBA frame: changed 1 KB VRAM blocks (core dirty bits on every VRAM write), palette, OAM (positions +8/+16), registers (scroll -8/-16, affine reference points, windows normalized per the GBA rule and moved, DISPCNT bit mapping, GBA mode 1/2 -> DS mode 2). Bitmap modes 3-5: software renderer into a DS bitmap BG (bank D). Border: window 0 mask when the game uses no windows; black bars above/below via master brightness switched by a VCount IRQ (lines 16 and 176). DEV: `SHOTS f1,f2` = display capture -> /OpenDSi/shot_NNNNN.bmp.
+
+| DSi (all CRCs exact) | Software renderer | DS hardware |
+|---|---|---|
+| Lazarus 600 | 43.4 | **57.5** |
+| Lazarus 1800 | 37.5 | **49.5** |
+| FireRed 300 | 36.1 | **41.7** |
+| Seaglass 300 | 32.7 | **41.9** |
+| Lazarus play mode, 12,000 frames, scripted A | 26.3 | **50.0** (render 0.26 ms per frame; save CRC 76d07e15 and state d8046ffc exact) |
+
+Screenshots (DSi, display capture): title, intro, overworld, indoor scenes with text boxes and name tags, naming screen: correct. A black band and a black strip in two indoor frames are part of the game (same in the Mac software render). Known limits: per-scanline effects (HBlank DMA, mid-frame register writes) use the register state at frame end; with game windows on, the 8-pixel left/right border can show outside-window layers.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

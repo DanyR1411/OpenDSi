@@ -318,6 +318,11 @@ static void autorun_one(const char *line)
         play_wifi_off = true;
     else if (!strcmp(line, "WIFIOFF OFF"))
         play_wifi_off = false;
+    else if (!strncmp(line, "SHOTS ", 6)) {
+        static char sh[128];
+        snprintf(sh, sizeof(sh), ",%s,", line + 6);
+        gba_shot_frames = sh;
+    }
     else if (!strncmp(line, "KEYS ", 5)) {
         static char ks[256];
         snprintf(ks, sizeof(ks), "%s", line + 5);

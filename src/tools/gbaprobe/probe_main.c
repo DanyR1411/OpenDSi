@@ -158,6 +158,17 @@ static void on_frame(void *ctx, u32 frame)
         free(buf);
         if (k != g->keys) { g->keys = k; g->epoch++; }
     }
+    if (getenv("IODUMP") && strstr(getenv("IODUMP"), (char[16]){0}) ) {}
+    {   // IODUMP=frame,frame: video registers at those frames
+        const char *l = getenv("IODUMP");
+        char key[16]; snprintf(key, sizeof(key), ",%u,", frame);
+        char lst[256]; if (l) snprintf(lst, sizeof(lst), ",%s,", l);
+        if (l && strstr(lst, key)) {
+            printf("IO frame=%u", frame);
+            for (u32 o = 0; o < 0x56; o += 2) printf(" %02x=%04x", o, IO16(g, o));
+            printf("\n");
+        }
+    }
     if (snap_list[0]) {
         char key[16];
         snprintf(key, sizeof(key), ",%u,", frame);

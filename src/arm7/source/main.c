@@ -68,6 +68,10 @@ static void odsi_fifo_handler(u32 value, void *userdata)
                               SOUND_VOL(m->snd_vol[ch]) | SOUND_PAN(m->snd_pan[ch]);
         break;
     }
+    case ODSI_CMD_SND_RATE:                        // playback speed follows the game speed
+        SCHANNEL_TIMER(0) = (u16)ODSI_MBOX->snd_timer;
+        SCHANNEL_TIMER(1) = (u16)ODSI_MBOX->snd_timer;
+        break;
     case ODSI_CMD_SND_STOP:
         SCHANNEL_CR(0) = 0;
         SCHANNEL_CR(1) = 0;

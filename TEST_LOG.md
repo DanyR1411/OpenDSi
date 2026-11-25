@@ -278,6 +278,10 @@ Core: FIFO A/B (32 bytes each), one byte played per overflow of the selected tim
 
 Frontend (`gba_audio.c`): the played bytes go into two looped 4 KB rings; the ARM7 plays them on DS channels 0/1 (new mailbox fields + ODSI_CMD_SND_START/STOP, no libnds sound FIFO module). Play position from the bus clock; the writer stays 1200 samples ahead and re-syncs (short silence) when the game runs slower than real time: Lazarus title 600 frames at 54 fps = 90 re-syncs. Not heard yet (remote test). PSG channels (square/wave/noise) not emulated yet.
 
+**User report (DSi, release): audio dropouts and visual glitches.** Fixes:
+- Audio rate control: the DS playback rate follows the buffer level (70-100 % of the GBA rate, 1/8 of the error per frame, new ODSI_CMD_SND_RATE); ring 8 KB, lead 1800 samples (135 ms). Lazarus gameplay 9000 frames (49 fps): re-syncs 1196 per 900 frames on the old scheme -> 270 (lead 1200) -> **172 in 183 s** (lead 1800). The rest: moments below 70 % speed (more speed is the cure).
+- Video: palette, OAM and registers are staged and applied in the DS VBlank IRQ (the screen never mixes two GBA frames); VRAM tiles are still copied at once. melonDS FireRed 900: picture correct, state 172cdd8c = Mac.
+
 Also: the libnds template rule "L+R+START+SELECT = leave" removed from the ARM7 loop (it was the same as the play-mode exit combo). The Makefile now cleans the ARM9 objects when the build mode (release/DEV) changes.
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)

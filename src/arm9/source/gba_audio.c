@@ -5,8 +5,9 @@
 // buffers in main RAM that the ARM7 plays on DS channels 0/1 at the GBA
 // sample rate. Play position = time since the start (bus clock), so the
 // write position is kept LAT samples ahead of it. If the game runs slower
-// than real time, the writer falls behind: it jumps ahead again (a short
-// gap of silence) instead of letting old samples repeat.
+// than real time, it makes fewer samples than the DS plays: the playback
+// rate then follows the buffer level (slightly lower pitch, no gaps). Only
+// if the buffer still runs dry, the writer jumps ahead (short silence).
 #include <nds.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,18 +17,20 @@
 #include "gba_audio.h"
 #include "telemetry.h"
 
-#define RING 4096                       // samples per channel (power of 2)
-#define LAT 1200                        // write lead (about 90 ms at 13379 Hz)
+#define RING 8192                       // samples per channel (power of 2)
+#define LAT 1800                        // write lead (about 135 ms at 13379 Hz): absorbs SD page loads
 
 static s8 *ring;                        // [2][RING]
 static gba_t *ag;
 static bool started;
 static u32 wpos[2];                     // samples written (absolute)
-static u32 ds_period;                   // DS channel timer period (16.76 MHz ticks)
+static u32 ds_period;                   // DS channel timer period now (16.76 MHz ticks)
+static u32 ds_nominal;                  // period at the GBA sample rate
+static u64 played_fp;                   // samples played, 16.16 fixed point
 static u32 gba_period;                  // GBA timer period (16.78 MHz cycles)
 static u64 ticks;                       // bus clock ticks since start
 static u32 last_t;
-static u32 resyncs;
+static u32 resyncs, rate_changes;
 
 static u32 timer_period(const gba_t *g, int t)
 {
@@ -48,7 +51,9 @@ static void start(void)
     gba_period = timer_period(ag, (h >> 10) & 1);
     if (!gba_period) return;
     ds_period = (u32)((u64)gba_period * 16756991u / 16777216u);
-    if (!ds_period || ds_period > 0xFFFF) return;
+    if (!ds_period || ds_period > 0xFFFF / 2) return;
+    ds_nominal = ds_period;
+    played_fp = 0;
     memset(ring, 0, 2 * RING);
     wpos[0] = wpos[1] = LAT;
     DC_FlushRange(ring, 2 * RING);
@@ -86,7 +91,7 @@ void gbaa_begin(gba_t *g)
 {
     ag = g;
     started = false;
-    resyncs = 0;
+    resyncs = rate_changes = 0;
     if (!ring) ring = aligned_alloc(32, 2 * RING);
     g->on_sample = ring ? gbaa_sample : NULL;
 }
@@ -96,7 +101,8 @@ void gbaa_frame(void)
 {
     if (!started) return;
     u32 t = cpuGetTiming();
-    ticks += t - last_t;
+    u32 dt = t - last_t;
+    ticks += dt;
     last_t = t;
     u16 h = *(const u16 *)&ag->io[0x82];
     if (timer_period(ag, (h >> 10) & 1) != gba_period) {     // new sample rate: restart
@@ -104,12 +110,31 @@ void gbaa_frame(void)
         started = false;
         return;
     }
-    u32 played = (u32)(ticks / (2u * ds_period));
+    (void)ticks;
+    played_fp += ((u64)dt << 16) / (2u * ds_period);
+    u32 played = (u32)(played_fp >> 16);
+    // Rate control: buffer lead above LAT -> play faster (up to nominal),
+    // below -> slower (down to 70 %). Smooth: 1/8 of the error per frame.
+    s32 lead = (s32)(wpos[0] - played);
+    if (lead >= 64 && lead <= RING - 64) {
+        s32 err = lead - LAT;                                    // samples
+        u32 want = (u32)((s64)ds_nominal * LAT / (LAT + err));   // period for the current lead
+        if (want < ds_nominal) want = ds_nominal;
+        if (want > ds_nominal * 10 / 7) want = ds_nominal * 10 / 7;
+        u32 next = ds_period + ((s32)(want - ds_period) / 8);
+        if (next != ds_period && (next > ds_period + ds_period / 200 || next + ds_period / 200 < ds_period)) {
+            ds_period = next;
+            ODSI_MBOX->snd_timer = 0x10000u - ds_period;
+            DC_FlushRange(ODSI_MBOX, sizeof(odsi_mbox_t));
+            fifoSendValue32(ODSI_FIFO, ODSI_CMD_SND_RATE);
+            rate_changes++;
+        }
+    }
     for (int ch = 0; ch < 2; ch++) {
-        s32 lead = (s32)(wpos[ch] - played);
-        if (lead < 128 || lead > RING - 128) {               // behind (slow game) or too far ahead
+        lead = (s32)(wpos[ch] - played);
+        if (lead < 32 || lead > RING - 64) {                     // dry or too far ahead: jump
             u32 to = played + LAT;
-            for (u32 p = played + 64; p != to; p++) ring[ch * RING + (p & (RING - 1))] = 0;
+            for (u32 p = played + 16; p != to; p++) ring[ch * RING + (p & (RING - 1))] = 0;
             wpos[ch] = to;
             resyncs++;
         }
@@ -122,5 +147,7 @@ void gbaa_end(void)
     if (started) fifoSendValue32(ODSI_FIFO, ODSI_CMD_SND_STOP);
     started = false;
     if (ag) ag->on_sample = NULL;
-    TRAPLOG("GBA_AUDIO", "end resyncs=%lu", (unsigned long)resyncs);
+    TRAPLOG("GBA_AUDIO", "end resyncs=%lu rate_changes=%lu period=%lu nominal=%lu",
+            (unsigned long)resyncs, (unsigned long)rate_changes, (unsigned long)ds_period,
+            (unsigned long)ds_nominal);
 }

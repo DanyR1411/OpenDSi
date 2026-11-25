@@ -13,6 +13,7 @@
 #define ODSI_CMD_CRASHTEST  0x03  // ARM7 executes an undefined instruction
 #define ODSI_CMD_SND_START  0x04  // ARM7 starts the two GBA sound streams (mailbox snd_*)
 #define ODSI_CMD_SND_STOP   0x05  // ARM7 stops them
+#define ODSI_CMD_SND_RATE   0x06  // ARM7 sets both channel timers to mailbox snd_timer
 
 // Mailbox in main RAM. ARM7 has no cache. ARM9 must flush the range.
 // DSi mode (16 MB): above the ARM9 heap end (0x02E80000) and the ARM7 TWL

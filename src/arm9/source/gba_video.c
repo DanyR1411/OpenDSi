@@ -26,6 +26,8 @@ void gba_render(const gba_t *g, u16 *fb, int stride, u16 or_mask);   // gba_ppu.
 
 static bool bitmap_shown;               // last frame used the bitmap fallback
 static void vcount_irq(void);
+static void vblank_irq(void);
+static volatile bool st_ready, st_busy;   // staged state (see vblank_irq)
 
 void gbav_start(gba_t *g)
 {
@@ -40,6 +42,9 @@ void gbav_start(gba_t *g)
     REG_DISPSTAT = (u16)((REG_DISPSTAT & 0x003F) | ((160 + DY) << 8));
     irqSet(IRQ_VCOUNT, vcount_irq);
     irqEnable(IRQ_VCOUNT);
+    st_ready = false;
+    irqSet(IRQ_VBLANK, vblank_irq);
+    irqEnable(IRQ_VBLANK);
 }
 
 static void copy_vram(gba_t *g)
@@ -58,19 +63,6 @@ static void copy_vram(gba_t *g)
                 d[i] = s[i]; d[i + 1] = s[i + 1]; d[i + 2] = s[i + 2]; d[i + 3] = s[i + 3];
             }
         }
-    }
-}
-
-static void copy_oam(const gba_t *g)
-{
-    const u16 *s = (const u16 *)g->oam;
-    u16 *d = (u16 *)0x07000000;
-    for (int i = 0; i < 128; i++, s += 4, d += 4) {
-        u16 a0 = s[0], a1 = s[1];
-        if ((a0 & 0x0C00) == 0x0C00) a0 = 0x0200;             // GBA "prohibited" mode: hide (DS: bitmap OBJ)
-        a0 = (u16)((a0 & 0xFF00) | ((a0 + DY) & 0xFF));
-        a1 = (u16)((a1 & 0xFE00) | ((a1 + DX) & 0x1FF));
-        d[0] = a0; d[1] = a1; d[2] = s[2]; d[3] = s[3];      // d[3]: affine parameter
     }
 }
 
@@ -108,6 +100,7 @@ static void vcount_irq(void)
 
 void gbav_stop(void)
 {
+    irqSet(IRQ_VBLANK, NULL);                                 // VBlank stays enabled (waits use it)
     irqDisable(IRQ_VCOUNT);
 #ifdef ODSI_DEV
     TRAPLOG("GBA_BORDER", "vcount_irqs=%lu off_line=%lu", (unsigned long)vcount_n, (unsigned long)vcount_bad);
@@ -117,8 +110,32 @@ void gbav_stop(void)
     REG_MASTER_BRIGHT = 0;
 }
 
+// Staged picture state, applied in the DS VBlank IRQ: the screen never shows
+// half of one GBA frame and half of the next (sprites, palette, scroll).
+// VRAM tile blocks are copied at once (rarely visible as tearing).
+static struct {
+    u32 pal[256], oam[256];
+    u16 io[40];                         // DS registers 0x08..0x57: index (off - 8) / 2
+    u32 dispcnt;
+    bool full;                          // palette + OAM too (tile modes)
+} st;
+#define SR(off, v) (st.io[((off) - 8) / 2] = (u16)(v))
+
+static void vblank_irq(void)
+{
+    if (!st_ready || st_busy) return;
+    if (st.full) {
+        vu32 *pd = (vu32 *)0x05000000, *od = (vu32 *)0x07000000;
+        for (int i = 0; i < 256; i++) { pd[i] = st.pal[i]; od[i] = st.oam[i]; }
+    }
+    vu16 *io = (vu16 *)0x04000008;
+    for (int i = 0; i < 40; i++) io[i] = st.io[i];
+    REG_DISPCNT = st.dispcnt;
+    st_ready = false;
+}
+
 // Bitmap modes 3-5: software renderer into a 16-bit bitmap BG (bank D).
-static void present_bitmap(gba_t *g)
+static void stage_bitmap(gba_t *g)
 {
     u16 *fb = (u16 *)0x06020000;
     if (!bitmap_shown) {
@@ -126,41 +143,40 @@ static void present_bitmap(gba_t *g)
         bitmap_shown = true;
     }
     gba_render(g, fb + DY * 256 + DX, 256, 0x8000);
-    REG_BG3CNT = BG_BMP16_256x256 | BG_BMP_BASE(8);
-    REG_BG3PA = 256; REG_BG3PB = 0; REG_BG3PC = 0; REG_BG3PD = 256;
-    REG_BG3X = 0; REG_BG3Y = 0;
-    REG_BLDCNT = 0;
-    REG_DISPCNT = MODE_5_2D | DISPLAY_BG3_ACTIVE;
+    st.full = false;
+    SR(0x0E, BG_BMP16_256x256 | BG_BMP_BASE(8));             // BG3CNT
+    SR(0x30, 256); SR(0x36, 256);                             // BG3PA, BG3PD (others 0)
+    st.dispcnt = MODE_5_2D | DISPLAY_BG3_ACTIVE;
 }
 
-void gbav_present(gba_t *g)
+static void stage_tiles(gba_t *g, u16 dc, u32 mode)
 {
-    u16 dc = io16(g, 0);
-    u32 mode = dc & 7;
-    copy_vram(g);                                             // also in bitmap modes (sprites)
-    if (mode >= 3) { present_bitmap(g); return; }
     bitmap_shown = false;
-    {                                                         // palette: CPU copy (DMA cannot read DTCM)
-        const u32 *ps = (const u32 *)g->pal;
-        vu32 *pd = (vu32 *)0x05000000;
-        for (int i = 0; i < 256; i++) pd[i] = ps[i];
+    st.full = true;
+    const u32 *ps = (const u32 *)g->pal;
+    for (int i = 0; i < 256; i++) st.pal[i] = ps[i];
+    const u16 *so = (const u16 *)g->oam;
+    u16 *d = (u16 *)st.oam;
+    for (int i = 0; i < 128; i++, so += 4, d += 4) {
+        u16 a0 = so[0], a1 = so[1];
+        if ((a0 & 0x0C00) == 0x0C00) a0 = 0x0200;             // GBA "prohibited" mode: hide (DS: bitmap OBJ)
+        a0 = (u16)((a0 & 0xFF00) | ((a0 + DY) & 0xFF));
+        a1 = (u16)((a1 & 0xFE00) | ((a1 + DX) & 0x1FF));
+        d[0] = a0; d[1] = a1; d[2] = so[2]; d[3] = so[3];    // d[3]: affine parameter
     }
-    copy_oam(g);
     for (int i = 0; i < 4; i++) {
-        (&REG_BG0CNT)[i] = io16(g, 0x08 + 2 * i) & 0xFFCF;    // GBA bits 4-5 unused (DS: char base high)
+        SR(0x08 + 2 * i, io16(g, 0x08 + 2 * i) & 0xFFCF);    // GBA bits 4-5 unused (DS: char base high)
         if (mode == 0 || (mode == 1 && i < 2)) {
-            vu16 *ofs = (vu16 *)(0x04000010 + 4 * i);
-            ofs[0] = (u16)((io16(g, 0x10 + 4 * i) - DX) & 0x1FF);
-            ofs[1] = (u16)((io16(g, 0x12 + 4 * i) - DY) & 0x1FF);
+            SR(0x10 + 4 * i, (io16(g, 0x10 + 4 * i) - DX) & 0x1FF);
+            SR(0x12 + 4 * i, (io16(g, 0x12 + 4 * i) - DY) & 0x1FF);
         }
     }
     for (int bg = 2; bg <= 3; bg++) {                         // affine BGs
         u32 o = bg == 2 ? 0x20 : 0x30;
         s16 pa = (s16)io16(g, o), pb = (s16)io16(g, o + 2), pc = (s16)io16(g, o + 4), pd = (s16)io16(g, o + 6);
-        vu16 *p = (vu16 *)(0x04000000 + o);
-        p[0] = (u16)pa; p[1] = (u16)pb; p[2] = (u16)pc; p[3] = (u16)pd;
-        *(vs32 *)(0x04000000 + o + 8) = io28(g, o + 8) - DX * pa - DY * pb;
-        *(vs32 *)(0x04000000 + o + 12) = io28(g, o + 12) - DX * pc - DY * pd;
+        SR(o, pa); SR(o + 2, pb); SR(o + 4, pc); SR(o + 6, pd);
+        s32 x = io28(g, o + 8) - DX * pa - DY * pb, y = io28(g, o + 12) - DX * pc - DY * pd;
+        SR(o + 8, x); SR(o + 10, (u32)x >> 16); SR(o + 12, y); SR(o + 14, (u32)y >> 16);
     }
     u32 ds = (1u << 16)                                       // display mode: BG/OBJ
            | (dc & 0x0080)                                    // forced blank
@@ -170,21 +186,33 @@ void gbav_present(gba_t *g)
     if (mode == 1) { ds |= 2; ds &= ~(1u << 11); }            // GBA BG2 affine, no BG3
     else if (mode == 2) { ds |= 2; ds &= ~(3u << 8); }        // GBA BG2+3 affine, no BG0/1
     if (dc & 0xE000) {                                        // the game's windows, moved
-        REG_WIN0H = win_h(io16(g, 0x40)); REG_WIN1H = win_h(io16(g, 0x42));
-        REG_WIN0V = win_v(io16(g, 0x44)); REG_WIN1V = win_v(io16(g, 0x46));
-        REG_WININ = io16(g, 0x48); REG_WINOUT = io16(g, 0x4A);
+        SR(0x40, win_h(io16(g, 0x40))); SR(0x42, win_h(io16(g, 0x42)));
+        SR(0x44, win_v(io16(g, 0x44))); SR(0x46, win_v(io16(g, 0x46)));
+        SR(0x48, io16(g, 0x48)); SR(0x4A, io16(g, 0x4A));
     } else {                                                  // border mask: window 0 = GBA area
-        REG_WIN0H = (u16)(DX << 8 | (240 + DX));
-        REG_WIN0V = (u16)(DY << 8 | (160 + DY));
-        REG_WININ = 0x003F;
-        REG_WINOUT = 0;
+        SR(0x40, DX << 8 | (240 + DX));
+        SR(0x44, DY << 8 | (160 + DY));
+        SR(0x48, 0x003F);
         ds |= 1u << 13;
     }
-    REG_MOSAIC = io16(g, 0x4C);
-    REG_BLDCNT = io16(g, 0x50);
-    REG_BLDALPHA = io16(g, 0x52);
-    REG_BLDY = io16(g, 0x54);
-    REG_DISPCNT = ds;
+    SR(0x4C, io16(g, 0x4C));
+    SR(0x50, io16(g, 0x50));
+    SR(0x52, io16(g, 0x52));
+    SR(0x54, io16(g, 0x54));
+    st.dispcnt = ds;
+}
+
+void gbav_present(gba_t *g)
+{
+    u16 dc = io16(g, 0);
+    u32 mode = dc & 7;
+    copy_vram(g);                                             // also in bitmap modes (sprites)
+    st_busy = true;                                           // the IRQ skips a half-written stage
+    memset(st.io, 0, sizeof(st.io));
+    if (mode >= 3) stage_bitmap(g);
+    else stage_tiles(g, dc, mode);
+    st_ready = true;
+    st_busy = false;
 }
 
 #ifdef ODSI_DEV

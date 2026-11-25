@@ -1,0 +1,114 @@
+// OpenDSi GBA core: shared definitions. Clean-room code.
+// Source of facts: public GBATEK documentation (CPU, memory map, I/O map).
+#ifndef ODSI_GBA_CORE_H
+#define ODSI_GBA_CORE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef int32_t s32;
+typedef int16_t s16;
+typedef uint64_t u64;
+
+// CPU modes
+enum { M_USR = 0x10, M_FIQ = 0x11, M_IRQ = 0x12, M_SVC = 0x13, M_ABT = 0x17,
+       M_UND = 0x1B, M_SYS = 0x1F };
+
+#define F_N (1u << 31)
+#define F_Z (1u << 30)
+#define F_C (1u << 29)
+#define F_V (1u << 28)
+#define F_I (1u << 7)
+#define F_F (1u << 6)
+#define F_T (1u << 5)
+
+typedef enum {
+    STOP_NONE = 0,
+    STOP_FRAMES,          // reached the frame limit (good)
+    STOP_UNDEFINED,       // undefined instruction
+    STOP_UNKNOWN_SWI,     // BIOS call not implemented in the HLE BIOS
+    STOP_BAD_PC,          // execution left valid memory
+    STOP_HALT_FOREVER,    // halted with no IRQ source enabled
+} stop_t;
+
+typedef struct {
+    // --- CPU ---
+    u32 r[16];
+    u32 cpsr;
+    u32 spsr;
+    u32 bank_r13[6], bank_r14[6], bank_spsr[6];   // usr/sys, fiq, irq, svc, abt, und
+    u32 fiq_r8_12[5], usr_r8_12[5];
+    bool halted;
+    bool intrwait_active;
+    u64 cycles;
+    u64 instructions;
+
+    // --- memory ---
+    u8 *rom;          // whole ROM (host) or page cache (DSi)
+    u32 rom_size;
+    u8 ewram[256 * 1024];
+    u8 iwram[32 * 1024];
+    u8 io[0x400];
+    u8 pal[1024];
+    u8 vram[96 * 1024];
+    u8 oam[1024];
+    u8 sram[128 * 1024];   // flash 1M max
+    u8 bios[16 * 1024];    // synthetic HLE BIOS (IRQ stub only)
+
+    // flash state machine
+    int flash_state;
+    bool flash_id_mode;
+    int flash_bank;
+    int flash_cmd;
+
+    // timers
+    u16 tm_reload[4];
+    u32 tm_counter[4];     // 16.16 fixed: counter in high 16 bits of a 32+ space
+    u64 tm_last[4];
+
+    // dma
+    u32 dma_src[4], dma_dst[4], dma_cnt[4];
+
+    // video timing
+    u32 line_cycle;
+    u32 vcount;
+    u32 frames;
+
+    // diagnostics
+    stop_t stop;
+    u32 stop_pc;
+    u32 stop_opcode;
+    char stop_text[96];
+    void (*on_io_write)(void *ctx, u32 addr, u32 value, int size, u32 pc);
+    void (*on_swi)(void *ctx, u32 num, u32 pc);
+    void (*on_frame)(void *ctx, u32 frame);
+    void (*on_insn)(void *ctx, u32 pc, u32 op, u32 cpsr);   // debug trace (NULL = off)
+    void *ctx;
+} gba_t;
+
+// gba_mem.c
+u8  gba_read8(gba_t *g, u32 a);
+u16 gba_read16(gba_t *g, u32 a);
+u32 gba_read32(gba_t *g, u32 a);
+void gba_write8(gba_t *g, u32 a, u8 v);
+void gba_write16(gba_t *g, u32 a, u16 v);
+void gba_write32(gba_t *g, u32 a, u32 v);
+void gba_tick(gba_t *g, u32 cycles);       // video, timers, DMA timing, IRQ flags
+bool gba_irq_pending(gba_t *g);
+
+// gba_cpu.c
+void gba_reset(gba_t *g);
+void gba_run(gba_t *g, u32 max_frames, u64 max_instructions);
+void gba_set_mode(gba_t *g, u32 mode);
+
+// gba_bios.c
+bool gba_hle_swi(gba_t *g, u32 num);       // false = unknown SWI
+void gba_bios_init(gba_t *g);
+
+#define IO16(g, off) (*(u16 *)&(g)->io[(off)])
+
+#endif

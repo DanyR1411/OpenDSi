@@ -1,0 +1,204 @@
+// OpenDSi GBA boot probe (Mac host build). Clean-room code.
+// Usage: gbaprobe <rom.gba> [frames] [io_trace_limit]
+// Output lines: "<TAG> key=value ..." like the OpenDSi device logs.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
+#include "gba.h"
+
+void gba_render(const gba_t *g, u16 *fb);
+
+static void png_be32(FILE *f, u32 v) { u8 b[4] = { v >> 24, v >> 16, v >> 8, v }; fwrite(b, 1, 4, f); }
+static void png_chunk(FILE *f, const char *t, const u8 *d, u32 n)
+{
+    png_be32(f, n);
+    u32 c = crc32(0, (const u8 *)t, 4);
+    fwrite(t, 1, 4, f);
+    if (n) { fwrite(d, 1, n, f); c = crc32(c, d, n); }
+    png_be32(f, c);
+}
+static void write_png(const char *path, const u16 *fb)
+{
+    static u8 raw[160 * (1 + 240 * 3)], z[160 * (1 + 240 * 3) + 1024];
+    u8 *p = raw;
+    for (int y = 0; y < 160; y++) {
+        *p++ = 0;
+        for (int x = 0; x < 240; x++) {
+            u16 c = fb[y * 240 + x];
+            *p++ = (c & 31) << 3; *p++ = ((c >> 5) & 31) << 3; *p++ = ((c >> 10) & 31) << 3;
+        }
+    }
+    uLongf zl = sizeof(z);
+    compress(z, &zl, raw, sizeof(raw));
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fwrite("\x89PNG\r\n\x1a\n", 1, 8, f);
+    u8 ihdr[13] = { 0,0,0,240, 0,0,0,160, 8, 2, 0, 0, 0 };
+    png_chunk(f, "IHDR", ihdr, 13);
+    png_chunk(f, "IDAT", z, (u32)zl);
+    png_chunk(f, "IEND", NULL, 0);
+    fclose(f);
+}
+static char snap_list[256], snap_dir[256];
+
+typedef struct {
+    gba_t *g;
+    u32 io_writes;
+    u32 io_limit;
+    u32 swi_count[256];
+    u32 last_dispcnt;
+    u32 forced_blank_frames;
+    u32 first_display_frame;     // first frame with forced blank off and a BG/OBJ layer on
+    u32 dispcnt_changes;
+} probe_t;
+
+static const char *io_name(u32 off)
+{
+    switch (off) {
+    case 0x000: return "DISPCNT"; case 0x004: return "DISPSTAT";
+    case 0x008: return "BG0CNT"; case 0x00A: return "BG1CNT"; case 0x00C: return "BG2CNT"; case 0x00E: return "BG3CNT";
+    case 0x050: return "BLDCNT"; case 0x052: return "BLDALPHA"; case 0x054: return "BLDY";
+    case 0x080: return "SOUNDCNT_L"; case 0x082: return "SOUNDCNT_H"; case 0x084: return "SOUNDCNT_X";
+    case 0x0BA: return "DMA0CNT_H"; case 0x0C6: return "DMA1CNT_H"; case 0x0D2: return "DMA2CNT_H"; case 0x0DE: return "DMA3CNT_H";
+    case 0x102: return "TM0CNT_H"; case 0x106: return "TM1CNT_H"; case 0x10A: return "TM2CNT_H"; case 0x10E: return "TM3CNT_H";
+    case 0x200: return "IE"; case 0x202: return "IF"; case 0x204: return "WAITCNT"; case 0x208: return "IME";
+    case 0x300: return "POSTFLG"; case 0x301: return "HALTCNT";
+    default: return NULL;
+    }
+}
+
+static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
+{
+    probe_t *p = ctx;
+    u32 off = addr & 0x3FF;
+    p->io_writes++;
+    if (off == 0x000 && (value & 0xFFFF) != p->last_dispcnt) {
+        p->dispcnt_changes++;
+        printf("DISPCNT frame=%u value=%04x mode=%u forced_blank=%u bg=%x obj=%u pc=%08x\n",
+               p->g->frames, value & 0xFFFF, value & 7, (value >> 7) & 1, (value >> 8) & 15,
+               (value >> 12) & 1, pc);
+        p->last_dispcnt = value & 0xFFFF;
+    }
+    if (p->io_writes <= p->io_limit) {
+        const char *n = io_name(off);
+        printf("IOW n=%u frame=%u pc=%08x addr=%08x size=%d value=%08x%s%s\n", p->io_writes,
+               p->g->frames, pc, addr, size, value, n ? " reg=" : "", n ? n : "");
+    }
+}
+
+static void on_swi(void *ctx, u32 num, u32 pc)
+{
+    probe_t *p = ctx;
+    if (p->swi_count[num & 0xFF]++ == 0)
+        printf("SWI first num=%02x frame=%u pc=%08x\n", num, p->g->frames, pc);
+}
+
+static u32 hash(const u8 *d, size_t n)
+{
+    u32 h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ d[i]) * 16777619u;
+    return h;
+}
+
+static void on_frame(void *ctx, u32 frame)
+{
+    probe_t *p = ctx;
+    gba_t *g = p->g;
+    if (snap_list[0]) {
+        char key[16];
+        snprintf(key, sizeof(key), ",%u,", frame);
+        if (strstr(snap_list, key)) {
+            static u16 fb[240 * 160];
+            gba_render(g, fb);
+            char path[400];
+            snprintf(path, sizeof(path), "%s/frame_%05u.png", snap_dir, frame);
+            write_png(path, fb);
+            printf("SNAP frame=%u file=%s\n", frame, path);
+        }
+    }
+    u16 dc = IO16(g, 0);
+    bool fb = dc & 0x80;
+    if (fb) p->forced_blank_frames++;
+    if (!fb && (dc & 0x1F00) && !p->first_display_frame)
+        p->first_display_frame = frame;
+    if (frame <= 5 || frame % 60 == 0)
+        printf("FRAME n=%u dispcnt=%04x forced_blank=%d bldcnt=%04x bldy=%02x backdrop=%04x "
+               "vram_hash=%08x pal_hash=%08x pc=%08x ins=%llu\n", frame, dc, fb,
+               IO16(g, 0x50), IO16(g, 0x54) & 0x1F, g->pal[0] | g->pal[1] << 8,
+               hash(g->vram, sizeof(g->vram)), hash(g->pal, sizeof(g->pal)), g->r[15],
+               (unsigned long long)g->instructions);
+}
+
+static u32 trace_frame = 0xFFFFFFFF, trace_left = 0;
+static void on_insn(void *ctx, u32 pc, u32 op, u32 cpsr)
+{
+    probe_t *p = ctx;
+    if (p->g->frames == trace_frame && trace_left) {
+        trace_left--;
+        printf("TR pc=%08x op=%08x cpsr=%08x r13=%08x r14=%08x\n", pc, op, cpsr, p->g->r[13], p->g->r[14]);
+    }
+}
+
+static const char *stop_name(stop_t s)
+{
+    switch (s) {
+    case STOP_FRAMES: return "frame_limit";
+    case STOP_UNDEFINED: return "undefined_instruction";
+    case STOP_UNKNOWN_SWI: return "unknown_bios_call";
+    case STOP_BAD_PC: return "bad_pc";
+    case STOP_HALT_FOREVER: return "halt_forever";
+    default: return "none";
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) { fprintf(stderr, "usage: %s rom.gba [frames] [io_limit]\n", argv[0]); return 2; }
+    u32 frames = argc > 2 ? (u32)atoi(argv[2]) : 600;
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) { perror("open"); return 1; }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    static gba_t g;
+    memset(&g, 0, sizeof(g));
+    g.rom = malloc(size);
+    g.rom_size = (u32)size;
+    if (fread(g.rom, 1, size, f) != (size_t)size) { perror("read"); return 1; }
+    fclose(f);
+    memset(g.sram, 0xFF, sizeof(g.sram));
+
+    probe_t p = { .g = &g, .io_limit = argc > 3 ? (u32)atoi(argv[3]) : 60, .last_dispcnt = 0xFFFFFFFF };
+    g.ctx = &p;
+    g.on_io_write = on_io;
+    g.on_swi = on_swi;
+    g.on_frame = on_frame;
+    if (getenv("SNAP")) {
+        snprintf(snap_list, sizeof(snap_list), ",%s,", getenv("SNAP"));
+        snprintf(snap_dir, sizeof(snap_dir), "%s", getenv("SNAPDIR") ? getenv("SNAPDIR") : ".");
+    }
+    if (getenv("TRACE_FRAME")) {
+        trace_frame = (u32)atoi(getenv("TRACE_FRAME"));
+        trace_left = getenv("TRACE_N") ? (u32)atoi(getenv("TRACE_N")) : 2000;
+        g.on_insn = on_insn;
+    }
+    gba_reset(&g);
+    printf("PROBE_BEGIN rom=%s size=%ld title=%.12s code=%.4s frames=%u\n", argv[1], size,
+           (char *)g.rom + 0xA0, (char *)g.rom + 0xAC, frames);
+    gba_run(&g, frames, 4000000000ull);
+    printf("PROBE_END stop=%s pc=%08x opcode=%08x thumb=%d mode=%02x text=\"%s\" frames=%u "
+           "instructions=%llu io_writes=%u dispcnt_changes=%u forced_blank_frames=%u "
+           "first_display_frame=%u\n",
+           stop_name(g.stop), g.stop_pc, g.stop_opcode, (g.cpsr >> 5) & 1, g.cpsr & 0x1F,
+           g.stop_text, g.frames, (unsigned long long)g.instructions, p.io_writes,
+           p.dispcnt_changes, p.forced_blank_frames, p.first_display_frame);
+    printf("IRQSTATE IE=%04x IF=%04x IME=%04x DISPSTAT=%04x cpsr=%08x user_handler=%08x bios_if=%04x\n",
+           IO16(&g, 0x200), IO16(&g, 0x202), IO16(&g, 0x208), IO16(&g, 0x004), g.cpsr,
+           *(u32 *)&g.iwram[0x7FFC], *(u16 *)&g.iwram[0x7FF8]);
+    printf("SWI_SUMMARY");
+    for (int i = 0; i < 256; i++) if (p.swi_count[i]) printf(" %02x:%u", i, p.swi_count[i]);
+    printf("\n");
+    for (int i = 0; i < 16; i++) printf("R%d=%08x%s", i, g.r[i], i == 15 ? "\n" : " ");
+    return g.stop == STOP_FRAMES ? 0 : 3;
+}

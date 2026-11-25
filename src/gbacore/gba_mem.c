@@ -1,0 +1,372 @@
+// OpenDSi GBA core: memory bus, I/O, DMA, timers, video timing. Clean-room.
+#include <string.h>
+#include "gba.h"
+
+#define CYC_LINE   1232
+#define CYC_HDRAW  960
+#define LINES      228
+
+static void irq_raise(gba_t *g, int bit) { IO16(g, 0x202) |= (u16)(1u << bit); }
+
+static void io_notify(gba_t *g, u32 a, u32 v, int size)
+{
+    if (g->on_io_write)
+        g->on_io_write(g->ctx, a, v, size, g->r[15]);
+}
+
+// ------------------------------------------------------------------ DMA --
+static const u32 dma_count_mask[4] = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
+
+static void dma_run(gba_t *g, int n)
+{
+    u16 cnt = IO16(g, 0xBA + 12 * n);
+    bool word = cnt & (1 << 10);
+    int dctl = (cnt >> 5) & 3, sctl = (cnt >> 7) & 3;
+    u32 count = g->dma_cnt[n];
+    if (count == 0)
+        count = dma_count_mask[n] + 1;
+    int step = word ? 4 : 2;
+    u32 s = g->dma_src[n], d = g->dma_dst[n];
+    for (u32 i = 0; i < count; i++) {
+        if (word) gba_write32(g, d & ~3u, gba_read32(g, s & ~3u));
+        else      gba_write16(g, d & ~1u, gba_read16(g, s & ~1u));
+        if (sctl == 0) s += step; else if (sctl == 1) s -= step;
+        if (dctl == 0 || dctl == 3) d += step; else if (dctl == 1) d -= step;
+    }
+    g->dma_src[n] = s;
+    g->dma_dst[n] = d;
+    g->cycles += count * 2;
+    if (cnt & (1 << 14))
+        irq_raise(g, 8 + n);
+    int timing = (cnt >> 12) & 3;
+    if ((cnt & (1 << 9)) && timing != 0) {                  // repeat
+        g->dma_cnt[n] = IO16(g, 0xB8 + 12 * n) & dma_count_mask[n];
+        if (dctl == 3) {
+            u32 dad; memcpy(&dad, &g->io[0xB4 + 12 * n], 4);
+            g->dma_dst[n] = dad;
+        }
+    } else {
+        IO16(g, 0xBA + 12 * n) &= 0x7FFF;                   // disable
+    }
+}
+
+static void dma_trigger(gba_t *g, int timing)
+{
+    for (int n = 0; n < 4; n++) {
+        u16 cnt = IO16(g, 0xBA + 12 * n);
+        if ((cnt & 0x8000) && ((cnt >> 12) & 3) == timing)
+            dma_run(g, n);
+    }
+}
+
+static void dma_control_write(gba_t *g, int n, u16 old, u16 v)
+{
+    if ((v & 0x8000) && !(old & 0x8000)) {                  // enable edge: latch
+        u32 sad, dad;
+        memcpy(&sad, &g->io[0xB0 + 12 * n], 4);
+        memcpy(&dad, &g->io[0xB4 + 12 * n], 4);
+        g->dma_src[n] = sad & (n == 0 ? 0x07FFFFFF : 0x0FFFFFFF);
+        g->dma_dst[n] = dad & (n == 3 ? 0x0FFFFFFF : 0x07FFFFFF);
+        g->dma_cnt[n] = IO16(g, 0xB8 + 12 * n) & dma_count_mask[n];
+        if (((v >> 12) & 3) == 0)
+            dma_run(g, n);
+    }
+}
+
+// --------------------------------------------------------------- timers --
+static const int tm_shift[4] = { 0, 6, 8, 10 };
+
+// tm_counter = 16-bit counter value; tm_last = prescaler remainder (cycles).
+static void timers_tick(gba_t *g, u32 cyc)
+{
+    u32 prev_overflows = 0;
+    for (int n = 0; n < 4; n++) {
+        u16 ctl = IO16(g, 0x102 + 4 * n);
+        u32 overflows = 0;
+        if (ctl & 0x80) {
+            u32 ticks;
+            if (n > 0 && (ctl & 4)) {
+                ticks = prev_overflows;                     // cascade
+            } else {
+                g->tm_last[n] += cyc;
+                ticks = (u32)(g->tm_last[n] >> tm_shift[ctl & 3]);
+                g->tm_last[n] &= (1u << tm_shift[ctl & 3]) - 1;
+            }
+            u32 c = g->tm_counter[n] + ticks;
+            u32 period = 0x10000u - g->tm_reload[n];
+            while (c > 0xFFFF) {
+                c -= period;
+                overflows++;
+            }
+            g->tm_counter[n] = c;
+            if (overflows && (ctl & 0x40))
+                irq_raise(g, 3 + n);
+        }
+        prev_overflows = overflows;
+    }
+}
+
+// ------------------------------------------------------------- video ----
+void gba_tick(gba_t *g, u32 cyc)
+{
+    timers_tick(g, cyc);
+    u16 *stat = &IO16(g, 0x004);
+    g->line_cycle += cyc;
+    if (g->line_cycle >= CYC_HDRAW && !(*stat & 2)) {
+        *stat |= 2;                                         // HBlank start
+        if (*stat & 0x10)
+            irq_raise(g, 1);
+        if (g->vcount < 160)
+            dma_trigger(g, 2);
+    }
+    while (g->line_cycle >= CYC_LINE) {
+        g->line_cycle -= CYC_LINE;
+        *stat &= ~2;
+        g->vcount = (g->vcount + 1) % LINES;
+        IO16(g, 0x006) = (u16)g->vcount;
+        if (g->vcount == 160) {
+            *stat |= 1;
+            if (*stat & 8)
+                irq_raise(g, 0);
+            dma_trigger(g, 1);
+            g->frames++;
+            if (g->on_frame)
+                g->on_frame(g->ctx, g->frames);
+        } else if (g->vcount == 227) {
+            *stat &= ~1;
+        }
+        if ((*stat >> 8) == g->vcount) {
+            *stat |= 4;
+            if (*stat & 0x20)
+                irq_raise(g, 2);
+        } else {
+            *stat &= ~4;
+        }
+    }
+}
+
+bool gba_irq_pending(gba_t *g)
+{
+    return (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF) != 0;
+}
+
+// ------------------------------------------------------------ I/O regs --
+static u16 io_read16(gba_t *g, u32 off)
+{
+    off &= 0x3FE;
+    if (off >= 0x100 && off < 0x110 && !(off & 2)) {        // timer counter
+        int n = (off - 0x100) >> 2;
+        return (u16)g->tm_counter[n];
+    }
+    if (off == 0x130)
+        return 0x03FF;                                      // no key pressed
+    if (off >= 0x400)
+        return 0;
+    return IO16(g, off);
+}
+
+static void io_write16(gba_t *g, u32 off, u16 v)
+{
+    off &= 0x3FE;
+    if (off >= 0x400)
+        return;
+    u16 old = IO16(g, off);
+    switch (off) {
+    case 0x004: IO16(g, off) = (old & 7) | (v & 0xFFF8); return;   // DISPSTAT
+    case 0x006: return;                                             // VCOUNT
+    case 0x202: IO16(g, off) = old & ~v; return;                    // IF: ack
+    case 0x130: return;
+    case 0x300:
+        g->io[0x300] = v & 0xFF;
+        if (!(v & 0x8000)) g->halted = true;                         // HALTCNT
+        return;
+    }
+    if (off >= 0x100 && off < 0x110) {
+        int n = (off - 0x100) >> 2;
+        if (!(off & 2)) {
+            g->tm_reload[n] = v;
+            return;
+        }
+        if ((v & 0x80) && !(old & 0x80))
+            g->tm_counter[n] = g->tm_reload[n];                     // start: load
+        IO16(g, off) = v;
+        return;
+    }
+    IO16(g, off) = v;
+    if (off >= 0xBA && off <= 0xDE && (off - 0xBA) % 12 == 0)
+        dma_control_write(g, (off - 0xBA) / 12, old, v);
+}
+
+// ----------------------------------------------------------- flash -----
+static u8 flash_read(gba_t *g, u32 a)
+{
+    a &= 0xFFFF;
+    if (g->flash_id_mode && a < 2)
+        return a == 0 ? 0x62 : 0x13;                        // Sanyo 128 KB
+    return g->sram[(g->flash_bank << 16) | a];
+}
+
+static void flash_write(gba_t *g, u32 a, u8 v)
+{
+    a &= 0xFFFF;
+    u8 *bank = &g->sram[g->flash_bank << 16];
+    if (g->flash_cmd == 0xA0) {                             // program byte
+        bank[a] &= v;
+        g->flash_cmd = 0;
+        g->flash_state = 0;
+        return;
+    }
+    if (g->flash_cmd == 0xB0 && a == 0) {                   // bank switch
+        g->flash_bank = v & 1;
+        g->flash_cmd = 0;
+        g->flash_state = 0;
+        return;
+    }
+    switch (g->flash_state) {
+    case 0: if (a == 0x5555 && v == 0xAA) g->flash_state = 1; break;
+    case 1: g->flash_state = (a == 0x2AAA && v == 0x55) ? 2 : 0; break;
+    case 2:
+        g->flash_state = 0;
+        if (a == 0x5555) {
+            if (v == 0x90) g->flash_id_mode = true;
+            else if (v == 0xF0) g->flash_id_mode = false;
+            else if (v == 0x80) g->flash_cmd = 0x80;
+            else if (v == 0xA0 || v == 0xB0) g->flash_cmd = v;
+            else if (v == 0x10 && g->flash_cmd == 0x80) {
+                memset(g->sram, 0xFF, sizeof(g->sram));
+                g->flash_cmd = 0;
+            }
+        } else if (v == 0x30 && g->flash_cmd == 0x80) {     // sector erase
+            memset(&bank[a & 0xF000], 0xFF, 0x1000);
+            g->flash_cmd = 0;
+        }
+        break;
+    }
+}
+
+// ------------------------------------------------------------- bus -----
+static u8 *region(gba_t *g, u32 a, u32 *mask)
+{
+    switch (a >> 24) {
+    case 0x00: if (a < 0x4000) { *mask = 0x3FFF; return g->bios; } return NULL;
+    case 0x02: *mask = 0x3FFFF; return g->ewram;
+    case 0x03: *mask = 0x7FFF; return g->iwram;
+    case 0x05: *mask = 0x3FF; return g->pal;
+    case 0x07: *mask = 0x3FF; return g->oam;
+    default: return NULL;
+    }
+}
+
+static inline u32 vram_off(u32 a)
+{
+    u32 o = a & 0x1FFFF;
+    return o >= 0x18000 ? o - 0x8000 : o;
+}
+
+static inline bool rom_addr(u32 a) { return (a >> 24) >= 0x08 && (a >> 24) <= 0x0D; }
+
+u8 gba_read8(gba_t *g, u32 a)
+{
+    if (rom_addr(a)) {
+        u32 o = a & 0x01FFFFFF;
+        return o < g->rom_size ? g->rom[o] : (u8)((o >> 1) >> ((o & 1) * 8));
+    }
+    if ((a >> 24) == 0x04) {
+        u16 v = io_read16(g, a & 0x3FF);
+        return (a & 1) ? v >> 8 : v & 0xFF;
+    }
+    if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)
+        return flash_read(g, a);
+    if ((a >> 24) == 0x06)
+        return g->vram[vram_off(a)];
+    u32 m;
+    u8 *p = region(g, a, &m);
+    return p ? p[a & m] : 0;
+}
+
+u16 gba_read16(gba_t *g, u32 a)
+{
+    a &= ~1u;
+    if (rom_addr(a)) {
+        u32 o = a & 0x01FFFFFF;
+        if (o + 1 < g->rom_size) return g->rom[o] | g->rom[o + 1] << 8;
+        return (u16)(o >> 1);
+    }
+    if ((a >> 24) == 0x04)
+        return io_read16(g, a & 0x3FF);
+    if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)
+        return flash_read(g, a) * 0x0101;
+    if ((a >> 24) == 0x06) {
+        u32 o = vram_off(a);
+        return g->vram[o] | g->vram[o + 1] << 8;
+    }
+    u32 m;
+    u8 *p = region(g, a, &m);
+    if (!p) return 0;
+    return p[a & m] | p[(a + 1) & m] << 8;
+}
+
+u32 gba_read32(gba_t *g, u32 a)
+{
+    a &= ~3u;
+    return gba_read16(g, a) | (u32)gba_read16(g, a + 2) << 16;
+}
+
+void gba_write8(gba_t *g, u32 a, u8 v)
+{
+    switch (a >> 24) {
+    case 0x02: g->ewram[a & 0x3FFFF] = v; return;
+    case 0x03: g->iwram[a & 0x7FFF] = v; return;
+    case 0x04: {
+        u32 off = a & 0x3FF;
+        if (off == 0x301) {                                 // HALTCNT (byte)
+            g->io[0x301] = v;
+            g->halted = true;
+            io_notify(g, a, v, 1);
+            return;
+        }
+        if (off == 0x202 || off == 0x203) {                 // IF byte ack
+            g->io[off] &= ~v;
+            return;
+        }
+        u16 cur = io_read16(g, off & ~1u);
+        u16 nv = (off & 1) ? (cur & 0x00FF) | (v << 8) : (cur & 0xFF00) | v;
+        io_write16(g, off & ~1u, nv);
+        io_notify(g, a, v, 1);
+        return;
+    }
+    case 0x05: { u32 o = a & 0x3FE; g->pal[o] = v; g->pal[o + 1] = v; return; }
+    case 0x06: { u32 o = vram_off(a) & ~1u; g->vram[o] = v; g->vram[o + 1] = v; return; }
+    case 0x07: return;                                      // byte writes ignored
+    case 0x0E: case 0x0F: flash_write(g, a, v); return;
+    default: return;
+    }
+}
+
+void gba_write16(gba_t *g, u32 a, u16 v)
+{
+    a &= ~1u;
+    switch (a >> 24) {
+    case 0x02: memcpy(&g->ewram[a & 0x3FFFE], &v, 2); return;
+    case 0x03: memcpy(&g->iwram[a & 0x7FFE], &v, 2); return;
+    case 0x04: io_write16(g, a & 0x3FF, v); io_notify(g, a, v, 2); return;
+    case 0x05: memcpy(&g->pal[a & 0x3FE], &v, 2); return;
+    case 0x06: memcpy(&g->vram[vram_off(a)], &v, 2); return;
+    case 0x07: memcpy(&g->oam[a & 0x3FE], &v, 2); return;
+    case 0x0E: case 0x0F: flash_write(g, a, (u8)v); return;
+    default: return;
+    }
+}
+
+void gba_write32(gba_t *g, u32 a, u32 v)
+{
+    a &= ~3u;
+    if ((a >> 24) == 0x04) {
+        io_write16(g, a & 0x3FF, (u16)v);
+        io_write16(g, (a + 2) & 0x3FF, (u16)(v >> 16));
+        io_notify(g, a, v, 4);
+        return;
+    }
+    gba_write16(g, a, (u16)v);
+    gba_write16(g, a + 2, (u16)(v >> 16));
+}

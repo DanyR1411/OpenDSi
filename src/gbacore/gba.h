@@ -109,6 +109,7 @@ typedef struct gba_s {
     u32 (*jit_enter)(struct gba_s *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *cyc);
     u32 spin_pc, spin_epoch, spin_writes, spin_ioreads, spin_cpsr, spin_r[15];
     u64 spin_cycles, spin_ins, spin_skipped;
+    u32 spin_miss;         // failed compares since the last snapshot
     // Optional profile (host or DS): raw clock ticks around the halt path and
     // the event sync. NULL = off.
     u32 (*prof_ticks)(void);

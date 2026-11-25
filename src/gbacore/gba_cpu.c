@@ -742,6 +742,13 @@ GBA_HOT static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
             }
         }
     }
+    // No match: keep the older snapshot (a loop that repeats with a period of
+    // m passes still matches it, and skipping whole periods is exact). New
+    // snapshot for a new loop or every 8th miss. Saves the 15-register copy
+    // on most passes of counted loops.
+    if (!same && npc == g->spin_pc && ++g->spin_miss < 8)
+        return;
+    g->spin_miss = 0;
     g->spin_pc = npc;
     g->spin_epoch = g->epoch;
     g->spin_writes = g->mem_writes;
@@ -764,6 +771,25 @@ GBA_HOT static void loop_sync(gba_t *g)
     g->in_loop_sync = 0;
     if (g->prof_ticks) { g->prof_sync += g->prof_ticks() - t0; g->prof_events++; }
 }
+
+// Threaded tail for Thumb handlers that continue at pc + 2 (no backward
+// branch, so no spin check): count, event test, break/budget test, window
+// fetch and dispatch without the shared tail. Rare cases take the full path.
+#define THUMB_NEXT_SEQ() do {                                                   \
+        g->ins_pending++;                                                     \
+        if (__builtin_expect(g->tick_pending + g->ins_pending >= g->next_event, 0)) \
+            { loop_sync(g); pc = next; goto thumb_tail_after; }               \
+        pc = next;                                                            \
+        if (__builtin_expect(g->brk, 0) || __builtin_expect(!--left, 0))      \
+            goto thumb_exit;                                                  \
+        if (__builtin_expect(jit, 0)) goto thumb_head;                        \
+        u32 wo_ = pc - fw.lo;                                                 \
+        if (__builtin_expect(wo_ >= fw.lim, 0)) goto thumb_head;              \
+        op = *(const u16a *)(fw.base + wo_);                                  \
+        next = pc + 2;                                                        \
+        g->r[15] = pc + 4;                                                    \
+        goto *thumb_tab[op >> 8];                                             \
+    } while (0)
 
 GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
 {
@@ -820,9 +846,10 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
         if (fw.gen != g->rom_gen) fw.lim = 0;           // a ROM page load (sets brk) may evict
         if (thumb) {
         do {
+        thumb_head:;
             // Native block (Thumb, ROM). It runs only if it ends before the
             // next event, so the state is the same as interpreting it.
-            if (jit) {
+            if (__builtin_expect(jit, 0)) {
                 u32 jn, jc;
                 u32 jpc = g->jit_enter(g, pc, g->next_event - g->tick_pending - g->ins_pending, left, &jn, &jc);
                 if (jn) {
@@ -838,7 +865,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             // Fetch window. Its regions (BIOS, EWRAM, IWRAM, ROM) are the valid
             // PC regions, so a window hit also proves the PC is valid.
             u32 woff = pc - fw.lo;
-            if (woff >= fw.lim) {
+            if (__builtin_expect(woff >= fw.lim, 0)) {
                 if ((pc ^ valid_block) >> 14) {
                     if (!pc_valid(pc)) {
                         stop(g, STOP_BAD_PC, pc, 0, "PC outside BIOS, EWRAM, IWRAM, ROM");
@@ -849,7 +876,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 fwin_fill(g, &fw, pc);
                 woff = pc - fw.lo;
             }
-                u32 op = woff < fw.lim ? *(const u16a *)(fw.base + woff) : rd16(g, pc);
+                u32 op = __builtin_expect(woff < fw.lim, 1) ? *(const u16a *)(fw.base + woff) : rd16(g, pc);
             {   // Thumb decode: computed goto (no table bounds check)
             u32 next = pc + 2;
             g->r[15] = pc + 4;
@@ -897,18 +924,18 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 r[rd] = shift(r[rs], type, amt, true, &c);
                 set_nz(g, r[rd]);
                 g->cpsr = (g->cpsr & ~F_C) | (c ? F_C : 0);
-                { npc = (next); goto thumb_done; }
+                THUMB_NEXT_SEQ();
             }
             // ---- format 2: add/sub register or 3-bit immediate
-        T_18: { int rd = op & 7, rs = (op >> 3) & 7; r[rd] = op_add(g, r[rs], r[(op >> 6) & 7], 0, true); { npc = (next); goto thumb_done; } }
-        T_1a: { int rd = op & 7, rs = (op >> 3) & 7; r[rd] = op_sub(g, r[rs], r[(op >> 6) & 7], 1, true); { npc = (next); goto thumb_done; } }
-        T_1c: { int rd = op & 7, rs = (op >> 3) & 7; r[rd] = op_add(g, r[rs], (op >> 6) & 7, 0, true); { npc = (next); goto thumb_done; } }
-        T_1e: { int rd = op & 7, rs = (op >> 3) & 7; r[rd] = op_sub(g, r[rs], (op >> 6) & 7, 1, true); { npc = (next); goto thumb_done; } }
+        T_18: { int rd = op & 7, rs = (op >> 3) & 7; r[rd] = op_add(g, r[rs], r[(op >> 6) & 7], 0, true); THUMB_NEXT_SEQ(); }
+        T_1a: { int rd = op & 7, rs = (op >> 3) & 7; r[rd] = op_sub(g, r[rs], r[(op >> 6) & 7], 1, true); THUMB_NEXT_SEQ(); }
+        T_1c: { int rd = op & 7, rs = (op >> 3) & 7; r[rd] = op_add(g, r[rs], (op >> 6) & 7, 0, true); THUMB_NEXT_SEQ(); }
+        T_1e: { int rd = op & 7, rs = (op >> 3) & 7; r[rd] = op_sub(g, r[rs], (op >> 6) & 7, 1, true); THUMB_NEXT_SEQ(); }
             // ---- format 3: MOV/CMP/ADD/SUB 8-bit immediate
-        T_20: { u32 imm = op & 0xFF; r[(op >> 8) & 7] = imm; set_nz(g, imm); { npc = (next); goto thumb_done; } }
-        T_28: { op_sub(g, r[(op >> 8) & 7], op & 0xFF, 1, true); { npc = (next); goto thumb_done; } }
-        T_30: { int rd = (op >> 8) & 7; r[rd] = op_add(g, r[rd], op & 0xFF, 0, true); { npc = (next); goto thumb_done; } }
-        T_38: { int rd = (op >> 8) & 7; r[rd] = op_sub(g, r[rd], op & 0xFF, 1, true); { npc = (next); goto thumb_done; } }
+        T_20: { u32 imm = op & 0xFF; r[(op >> 8) & 7] = imm; set_nz(g, imm); THUMB_NEXT_SEQ(); }
+        T_28: { op_sub(g, r[(op >> 8) & 7], op & 0xFF, 1, true); THUMB_NEXT_SEQ(); }
+        T_30: { int rd = (op >> 8) & 7; r[rd] = op_add(g, r[rd], op & 0xFF, 0, true); THUMB_NEXT_SEQ(); }
+        T_38: { int rd = (op >> 8) & 7; r[rd] = op_sub(g, r[rd], op & 0xFF, 1, true); THUMB_NEXT_SEQ(); }
             // ---- format 4: ALU
         T_40: {
                 int rd = op & 7, rs = (op >> 3) & 7;
@@ -931,15 +958,15 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 case 0xE: r[rd] = a & ~b; set_nz(g, r[rd]); break;
                 case 0xF: r[rd] = ~b; set_nz(g, r[rd]); break;
                 }
-                { npc = (next); goto thumb_done; }
+                THUMB_NEXT_SEQ();
             T_setc:
                 g->cpsr = (g->cpsr & ~F_C) | (c ? F_C : 0);
-                { npc = (next); goto thumb_done; }
+                THUMB_NEXT_SEQ();
             }
             // ---- format 5: hi registers / BX
-        T_44: { int rd = (op & 7) | ((op >> 4) & 8); r[rd] += r[(op >> 3) & 15]; if (rd == 15) { npc = (r[15] & ~1u); goto thumb_done; } { npc = (next); goto thumb_done; } }
-        T_45: { int rd = (op & 7) | ((op >> 4) & 8); op_sub(g, r[rd], r[(op >> 3) & 15], 1, true); { npc = (next); goto thumb_done; } }
-        T_46: { int rd = (op & 7) | ((op >> 4) & 8); u32 v = r[(op >> 3) & 15]; r[rd] = v; if (rd == 15) { npc = (v & ~1u); goto thumb_done; } { npc = (next); goto thumb_done; } }
+        T_44: { int rd = (op & 7) | ((op >> 4) & 8); r[rd] += r[(op >> 3) & 15]; if (rd == 15) { npc = (r[15] & ~1u); goto thumb_done; } THUMB_NEXT_SEQ(); }
+        T_45: { int rd = (op & 7) | ((op >> 4) & 8); op_sub(g, r[rd], r[(op >> 3) & 15], 1, true); THUMB_NEXT_SEQ(); }
+        T_46: { int rd = (op & 7) | ((op >> 4) & 8); u32 v = r[(op >> 3) & 15]; r[rd] = v; if (rd == 15) { npc = (v & ~1u); goto thumb_done; } THUMB_NEXT_SEQ(); }
         T_47: {
                 u32 v = r[(op >> 3) & 15];
                 if (v & 1) { npc = (v & ~1u); goto thumb_done; }
@@ -952,35 +979,35 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 u32 a = ((pc + 4) & ~3u) + (op & 0xFF) * 4;
                 r[(op >> 8) & 7] = rd32(g, a);
                 GBA_CYC(g, 2);
-                { npc = (next); goto thumb_done; }
+                THUMB_NEXT_SEQ();
             }
             // ---- formats 7/8: register offset
         #define RO_A (r[(op >> 3) & 7] + r[(op >> 6) & 7])
-        T_50: wr32(g, RO_A, r[op & 7]); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
-        T_52: wr16(g, RO_A, (u16)r[op & 7]); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
-        T_54: wr8(g, RO_A, (u8)r[op & 7]); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
-        T_56: r[op & 7] = (u32)(s32)(int8_t)rd8(g, RO_A); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
-        T_58: r[op & 7] = rot_read32(g, RO_A); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
-        T_5a: { u32 a = RO_A, v = rd16(g, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; GBA_CYC(g, 2); { npc = (next); goto thumb_done; } }
-        T_5c: r[op & 7] = rd8(g, RO_A); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
-        T_5e: { u32 a = RO_A; r[op & 7] = (a & 1) ? (u32)(s32)(int8_t)rd8(g, a) : (u32)(s32)(int16_t)rd16(g, a); GBA_CYC(g, 2); { npc = (next); goto thumb_done; } }
+        T_50: wr32(g, RO_A, r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_52: wr16(g, RO_A, (u16)r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_54: wr8(g, RO_A, (u8)r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_56: r[op & 7] = (u32)(s32)(int8_t)rd8(g, RO_A); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_58: r[op & 7] = rot_read32(g, RO_A); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_5a: { u32 a = RO_A, v = rd16(g, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; GBA_CYC(g, 2); THUMB_NEXT_SEQ(); }
+        T_5c: r[op & 7] = rd8(g, RO_A); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_5e: { u32 a = RO_A; r[op & 7] = (a & 1) ? (u32)(s32)(int8_t)rd8(g, a) : (u32)(s32)(int16_t)rd16(g, a); GBA_CYC(g, 2); THUMB_NEXT_SEQ(); }
         #undef RO_A
             // ---- format 9: immediate offset
-        T_60: wr32(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 4, r[op & 7]); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
-        T_68: r[op & 7] = rot_read32(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 4); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
-        T_70: wr8(g, r[(op >> 3) & 7] + ((op >> 6) & 31), (u8)r[op & 7]); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
-        T_78: r[op & 7] = rd8(g, r[(op >> 3) & 7] + ((op >> 6) & 31)); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
+        T_60: wr32(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 4, r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_68: r[op & 7] = rot_read32(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 4); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_70: wr8(g, r[(op >> 3) & 7] + ((op >> 6) & 31), (u8)r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_78: r[op & 7] = rd8(g, r[(op >> 3) & 7] + ((op >> 6) & 31)); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
             // ---- format 10: halfword
-        T_80: wr16(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 2, (u16)r[op & 7]); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
-        T_88: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 2, v = rd16(g, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; GBA_CYC(g, 2); { npc = (next); goto thumb_done; } }
+        T_80: wr16(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 2, (u16)r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_88: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 2, v = rd16(g, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; GBA_CYC(g, 2); THUMB_NEXT_SEQ(); }
             // ---- format 11: SP-relative
-        T_90: wr32(g, r[13] + (op & 0xFF) * 4, r[(op >> 8) & 7]); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
-        T_98: r[(op >> 8) & 7] = rot_read32(g, r[13] + (op & 0xFF) * 4); GBA_CYC(g, 2); { npc = (next); goto thumb_done; }
+        T_90: wr32(g, r[13] + (op & 0xFF) * 4, r[(op >> 8) & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_98: r[(op >> 8) & 7] = rot_read32(g, r[13] + (op & 0xFF) * 4); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
             // ---- format 12: load address
-        T_a0: r[(op >> 8) & 7] = ((pc + 4) & ~3u) + (op & 0xFF) * 4; { npc = (next); goto thumb_done; }
-        T_a8: r[(op >> 8) & 7] = r[13] + (op & 0xFF) * 4; { npc = (next); goto thumb_done; }
+        T_a0: r[(op >> 8) & 7] = ((pc + 4) & ~3u) + (op & 0xFF) * 4; THUMB_NEXT_SEQ();
+        T_a8: r[(op >> 8) & 7] = r[13] + (op & 0xFF) * 4; THUMB_NEXT_SEQ();
             // ---- format 13: add offset to SP
-        T_b0: { u32 imm = (op & 0x7F) * 4; r[13] = (op & 0x80) ? r[13] - imm : r[13] + imm; { npc = (next); goto thumb_done; } }
+        T_b0: { u32 imm = (op & 0x7F) * 4; r[13] = (op & 0x80) ? r[13] - imm : r[13] + imm; THUMB_NEXT_SEQ(); }
             // ---- format 14: push / pop
         T_b4: {
                 bool R = op & (1 << 8);
@@ -992,7 +1019,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                     if (list & (1 << i)) { wr32(g, a, r[i]); a += 4; }
                 if (R) wr32(g, a, r[14]);
                 GBA_CYC(g, n);
-                { npc = (next); goto thumb_done; }
+                THUMB_NEXT_SEQ();
             }
         T_bc: {
                 bool R = op & (1 << 8);
@@ -1019,13 +1046,13 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 }
                 if (!(L && (list & (1 << rb)))) r[rb] = a;
                 GBA_CYC(g, pop16(list));
-                { npc = (next); goto thumb_done; }
+                THUMB_NEXT_SEQ();
             }
             // ---- format 16: conditional branch, format 17: SWI
         T_d0:
                 if (cond_ok(g->cpsr, (op >> 8) & 15))
                     { npc = (pc + 4 + ((s32)(int8_t)(op & 0xFF) << 1)); goto thumb_done; }
-                { npc = (next); goto thumb_done; }
+                THUMB_NEXT_SEQ();
         T_df:
                 { npc = (do_swi(g, op & 0xFF, pc, next, op)); goto thumb_done; }
             // ---- format 18: B; format 19: BL
@@ -1033,7 +1060,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 { npc = (pc + 4 + (((s32)(op << 21)) >> 20)); goto thumb_done; }
         T_f0:
                 r[14] = pc + 4 + (((s32)(op << 21)) >> 9);
-                { npc = (next); goto thumb_done; }
+                THUMB_NEXT_SEQ();
         T_f8: {
                 u32 target = r[14] + ((op & 0x7FF) << 1);
                 r[14] = next | 1;
@@ -1049,14 +1076,14 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             }
             thumb_done:;
             g->ins_pending++;
-            if (g->tick_pending + g->ins_pending >= g->next_event)
+            if (__builtin_expect(g->tick_pending + g->ins_pending >= g->next_event, 0))
                 loop_sync(g);
             // Spin-loop skip. A short backward branch came back to the same
             // target with the same registers and flags, no write and no event
             // in between: each next iteration is identical until the next
             // event. Add whole iterations (cycles + instructions) up to just
             // before the event; the last part runs normally. Identical state.
-            if (npc < pc && pc - npc <= 32 && !trace)
+            if (__builtin_expect(npc < pc && pc - npc <= 32 && !trace, 0))
                 spin_check(g, npc, max_instructions);
             pc = npc;
 #ifdef GBA_BRK_DEBUG
@@ -1072,7 +1099,9 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             }
 #endif
         next_insn:;
-        } while (!g->brk && --left);
+        thumb_tail_after:;
+        } while (__builtin_expect(!g->brk, 1) && --left);
+        thumb_exit:;
         } else {
         do {
             // Base cycle: ins_pending (folded at sync). Extra cycles: GBA_CYC.
@@ -1080,7 +1109,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             // Fetch window. Its regions (BIOS, EWRAM, IWRAM, ROM) are the valid
             // PC regions, so a window hit also proves the PC is valid.
             u32 woff = pc - fw.lo;
-            if (woff >= fw.lim) {
+            if (__builtin_expect(woff >= fw.lim, 0)) {
                 if ((pc ^ valid_block) >> 14) {
                     if (!pc_valid(pc)) {
                         stop(g, STOP_BAD_PC, pc, 0, "PC outside BIOS, EWRAM, IWRAM, ROM");
@@ -1091,17 +1120,17 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 fwin_fill(g, &fw, pc);
                 woff = pc - fw.lo;
             }
-                u32 op = woff < fw.lim ? *(const u32a *)(fw.base + woff) : rd32(g, pc);
+                u32 op = __builtin_expect(woff < fw.lim, 1) ? *(const u32a *)(fw.base + woff) : rd32(g, pc);
                 npc = exec_arm(g, pc, op);
             g->ins_pending++;
-            if (g->tick_pending + g->ins_pending >= g->next_event)
+            if (__builtin_expect(g->tick_pending + g->ins_pending >= g->next_event, 0))
                 loop_sync(g);
             // Spin-loop skip. A short backward branch came back to the same
             // target with the same registers and flags, no write and no event
             // in between: each next iteration is identical until the next
             // event. Add whole iterations (cycles + instructions) up to just
             // before the event; the last part runs normally. Identical state.
-            if (npc < pc && pc - npc <= 32 && !trace)
+            if (__builtin_expect(npc < pc && pc - npc <= 32 && !trace, 0))
                 spin_check(g, npc, max_instructions);
             pc = npc;
 #ifdef GBA_BRK_DEBUG
@@ -1116,7 +1145,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 if (shown2++ < 5) printf("HALT_MISS pc=%08x ins=%llu\n", pc, (unsigned long long)g->instructions);
             }
 #endif
-        } while (!g->brk && --left);
+        } while (__builtin_expect(!g->brk, 1) && --left);
         }
         gba_fold(g);
     }

@@ -14,3 +14,8 @@ src/tools/gbaprobe/gbaprobe
 
 # built from third_party/dswifi_ipv4/build.sh
 third_party/dswifi_ipv4/lib/
+
+# xlbench build outputs
+src/tools/xlbench/xlbench
+src/tools/xlbench/xlbench.dSYM/
+src/tools/xlbench/xlate_host.c

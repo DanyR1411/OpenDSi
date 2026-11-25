@@ -43,11 +43,6 @@ typedef enum {
     STOP_HALT_FOREVER,    // halted with no IRQ source enabled
 } stop_t;
 
-typedef struct {
-    u32 blocks, words, flushes, declined, runs, self_loops;
-    u64 insns;
-} jit_stats_t;
-
 typedef struct gba_s {
     // --- CPU ---
     u32 r[16];
@@ -57,7 +52,7 @@ typedef struct gba_s {
     u32 nzcv;              // GBA NZCV in bits 31-28 (authoritative; cpsr flags are
                            // published at gba_run exit). Lower bits: ignore.
     u32 epoch, mem_writes, io_reads;   // spin-skip guards (near the start: short offsets)
-    u32 jit_dyn_n, jit_dyn_cyc, jit_dyn_lim;  // chained native blocks: counts and cycle limit
+    u32 jit_dyn_n, jit_dyn_lim;  // translated block: counts out, cycle limit in
     u32 io_mask;           // I/O read classes since the last spin snapshot: 1 DISPSTAT, 2 VCOUNT, 4 other
     u32 bank_r13[6], bank_r14[6], bank_spsr[6];   // usr/sys, fiq, irq, svc, abt, und
     u32 fiq_r8_12[5], usr_r8_12[5];
@@ -112,8 +107,7 @@ typedef struct gba_s {
     // Block translator hook (DS only; NULL = interpreter only). Runs native
     // code for pc if it ends within 'avail' cycles and 'left' instructions;
     // returns the next pc and sets *n (0 = not run) and *cyc.
-    u32 (*jit_enter)(struct gba_s *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *cyc);
-    u32 (*jit_arm)(struct gba_s *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *extra);  // ARM IWRAM/EWRAM blocks
+    u32 (*jit_arm)(struct gba_s *g, u32 key, u32 avail, u32 left, u32 *n, u32 *extra);  // block translator (key = pc | Thumb)
     u32 spin_pc, spin_epoch, spin_writes, spin_ioreads, spin_cpsr, spin_r[15];
     u64 spin_cycles, spin_ins, spin_skipped;
     u32 spin_miss;         // failed compares since the last snapshot
@@ -136,7 +130,30 @@ typedef struct gba_s {
     void (*on_insn)(void *ctx, u32 pc, u32 op, u32 cpsr);   // debug trace (NULL = off)
     void (*on_poll)(void *ctx);   // called every 32 scanlines (host work, e.g. Wi-Fi)
     void *ctx;
+    // Translator hotness filter (in the core struct = DTCM on the DS): one
+    // byte per hash slot of branch targets: bits 4-7 = tag (which target owns
+    // the slot), bits 0-3 = state: 1..XL_HOT taken-branch count, XL_NEVER: do
+    // not call the translator, XL_RUN: a block exists, call it.
+    u8 xl_hot[1024];
 } gba_t;
+
+#define XL_HOT 12
+#define XL_NEVER 14
+#define XL_RUN 15
+static inline u32 xl_slot(u32 key) { return ((key >> 1) ^ (key >> 11)) & 1023; }
+static inline u32 xl_tag(u32 key) { return ((key >> 13) ^ (key >> 21) ^ (key >> 4)) & 15; }
+// true: call the translator for this branch target (hot or translated).
+static inline bool xl_want(gba_t *g, u32 key)
+{
+    u8 *c = &g->xl_hot[xl_slot(key)];
+    u32 v = *c, tg = xl_tag(key);
+    if ((v >> 4) != tg) { *c = (u8)(tg << 4 | 1); return false; }   // new owner
+    v &= 15;
+    if (v == XL_RUN) return true;
+    if (v >= XL_HOT) return false;
+    *c = (u8)(tg << 4 | (v + 1));
+    return v + 1 == XL_HOT;
+}
 
 // gba_mem.c
 u8  gba_read8(gba_t *g, u32 a);

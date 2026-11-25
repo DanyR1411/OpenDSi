@@ -811,7 +811,6 @@ GBA_HOT static void loop_sync(gba_t *g)
         pc = next;                                                            \
         if (__builtin_expect(g->brk, 0) || __builtin_expect(!--left, 0))      \
             goto thumb_exit;                                                  \
-        if (__builtin_expect(jit, 0)) goto thumb_head;                        \
         u32 wo_ = pc - fw.lo;                                                 \
         if (__builtin_expect(wo_ >= fw.lim, 0)) goto thumb_head;              \
         op = *(const u16a *)(fw.base + wo_);                                  \
@@ -838,19 +837,6 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
     (void)trace; (void)jit;
         do {
         thumb_head:;
-            // Native block (Thumb, ROM). It runs only if it ends before the
-            // next event, so the state is the same as interpreting it.
-            if (__builtin_expect(jit, 0)) {
-                u32 jn, jc;
-                u32 jpc = g->jit_enter(g, pc, g->next_event - g->tick_pending - g->ins_pending, left, &jn, &jc);
-                if (jn) {
-                    g->ins_pending += jn;
-                    GBA_CYC(g, jc - jn);                // extra cycles of loads/stores/mul
-                    pc = jpc;                           // (stores counted mem_writes)
-                    left -= jn - 1;
-                    goto next_insn;
-                }
-            }
             // Base cycle: ins_pending (folded at sync). Extra cycles: GBA_CYC.
             u32 npc;
             // Fetch window. Its regions (BIOS, EWRAM, IWRAM, ROM) are the valid
@@ -1076,6 +1062,19 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
             // before the event; the last part runs normally. Identical state.
             if (__builtin_expect(npc < pc && pc - npc <= 32 && !trace, 0))
                 spin_check(g, npc, max_instructions);
+            // Native blocks (Thumb) after a taken branch, except short
+            // backward ones (polling loops: spin skip). They run only if they
+            // end before the next event: same state as interpreting.
+            if (__builtin_expect(jit, 0) && !g->brk && !(npc < pc && pc - npc <= 32) && xl_want(g, npc | 1)) {
+                u32 jn, jx;
+                u32 jpc = g->jit_arm(g, npc | 1, g->next_event - g->tick_pending - g->ins_pending, left, &jn, &jx);
+                if (jn) {
+                    g->ins_pending += jn;
+                    if (jx) GBA_CYC(g, jx);
+                    npc = jpc;
+                    left -= jn;
+                }
+            }
             pc = npc;
 #ifdef GBA_BRK_DEBUG
             if (!g->brk && !g->halted && !(g->cpsr & F_I) && (IO16(g, 0x208) & 1) &&
@@ -1089,7 +1088,6 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 if (shown2++ < 5) printf("HALT_MISS pc=%08x ins=%llu\n", pc, (unsigned long long)g->instructions);
             }
 #endif
-        next_insn:;
         thumb_tail_after:;
         } while (__builtin_expect(!g->brk, 1) && --left);
         thumb_exit:;
@@ -1105,8 +1103,7 @@ GBA_HOT static void run_arm(gba_t *g, rstate_t *st)
     fwin_t fw = st->fw;
     const u64 max_instructions = st->max_instructions;
     const bool trace = st->trace, jit = st->jit;
-    const bool jita = g->jit_arm != NULL && !trace;
-    (void)trace; (void)jit;
+    (void)trace;
         do {
             // Base cycle: ins_pending (folded at sync). Extra cycles: GBA_CYC.
             u32 npc;
@@ -1138,7 +1135,7 @@ GBA_HOT static void run_arm(gba_t *g, rstate_t *st)
                 spin_check(g, npc, max_instructions);
             // Native block (ARM, IWRAM/EWRAM) after a taken branch. It runs
             // only if it ends before the next event: same state as interpreting.
-            if (__builtin_expect(jita, 0) && npc != pc + 4 && ((npc >> 24) - 2) <= 1 && !g->brk) {
+            if (__builtin_expect(jit, 0) && npc != pc + 4 && ((npc >> 24) - 2) <= 1 && !g->brk && xl_want(g, npc)) {
                 u32 jn, jx;
                 u32 jpc = g->jit_arm(g, npc, g->next_event - g->tick_pending - g->ins_pending, left, &jn, &jx);
                 if (jn) {
@@ -1174,7 +1171,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
     g->nzcv = g->cpsr;                  // flags live in nzcv during the run
     u32 valid_block = ~pc;          // forces a check on the first instruction
     const bool trace = g->on_insn != NULL;
-    const bool jit = g->jit_enter != NULL && !trace;
+    const bool jit = g->jit_arm != NULL && !trace;   // block translator
     fwin_t fw = { NULL, 0, 0, 0 };
     gba_sync(g);
     while (g->stop == STOP_NONE) {

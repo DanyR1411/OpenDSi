@@ -39,18 +39,11 @@ typedef struct {
 static run_t *R;
 
 bool jita_init(gba_t *g);
-bool gba_jita_on = true;   // ARM IWRAM/EWRAM translator (TEST_LOG 1i), exact
+bool gba_jita_on = true;   // block translator, ARM + Thumb (TEST_LOG 1i, 1j), exact
 #ifdef ODSI_DEV
-bool jit_init(gba_t *g);
-void jit_log_stats(void);
-extern jit_stats_t jit_stats;
-bool gba_jit_on = false;   // v1 is exact but not yet faster (see TEST_LOG 1d)
 void jita_log(void);
-typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; } jita_stats_t;
+typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; } jita_stats_t;
 extern jita_stats_t jita_stats;
-#else
-static jit_stats_t jit_stats;   // zero: no translator in this build
-#define gba_jit_on false
 #endif
 
 // State CRC: zlib CRC-32, the same as the host probe's STATE_HASH: the DSi
@@ -220,10 +213,6 @@ bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_resu
     g->prof_ticks = prof_ticks;
     if (gba_jita_on && !jita_init(g))
         TRAPLOG("GBA_JITA", "init_failed=1");
-#ifdef ODSI_DEV
-    if (gba_jit_on && !jit_init(g))
-        TRAPLOG("GBA_JIT", "init_failed=1");
-#endif
     memset(g->sram, 0xFF, GBA_SRAM_SIZE);
     g->save_type = (u8)save_type;
     r.last_dispcnt = 0xFFFFFFFF;
@@ -252,13 +241,18 @@ bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_resu
         setCpuClock(old_clock);
 
 #ifdef ODSI_DEV
-    if (gba_jit_on) jit_log_stats();
     if (gba_jita_on)
-        TRAPLOG("GBA_JITA", "blocks=%lu runs=%lu insns=%llu declined=%lu retrans=%lu flushes=%lu words=%lu",
+        TRAPLOG("GBA_JITA", "blocks=%lu runs=%lu insns=%llu declined=%lu retrans=%lu flushes=%lu words=%lu xl_ms=%lu checks=%lu",
                 (unsigned long)jita_stats.blocks, (unsigned long)jita_stats.runs,
                 (unsigned long long)jita_stats.insns, (unsigned long)jita_stats.declined,
                 (unsigned long)jita_stats.retrans, (unsigned long)jita_stats.flushes,
-                (unsigned long)jita_stats.words);
+                (unsigned long)jita_stats.words, (unsigned long)(jita_stats.xl_us / 1000),
+                (unsigned long)jita_stats.checks);
+    if (gba_jita_on)
+        TRAPLOG("GBA_JITA_TIME", "native_ms=%lu enter_ms=%lu thumb_insns=%llu native_cyc_per_insn_x10=%lu",
+                (unsigned long)(jita_stats.nat_t / (BUS_CLOCK / 1000)), (unsigned long)(jita_stats.all_t / (BUS_CLOCK / 1000)),
+                (unsigned long long)jita_stats.tinsns,
+                (unsigned long)(jita_stats.insns ? jita_stats.nat_t * 4 * 10 / jita_stats.insns : 0));
     if (gba_jita_on) jita_log();
 #endif
     out->frames = g->frames;
@@ -273,7 +267,7 @@ bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_resu
             "instructions=%llu spin_skipped=%llu real_ms=%lu fps_x10=%lu mips_x10=%lu page_misses=%lu "
             "miss_ms=%lu render_ms=%lu poll_ms=%lu frame_cb_ms=%lu forced_blank_frames=%lu "
             "halt_ms=%lu halts=%lu sync_ms=%lu events=%lu state_crc=%08lx cycles=%llu "
-            "jit=%d jit_blocks=%lu jit_words=%lu jit_runs=%lu jit_insns=%llu jit_declined=%lu jit_flushes=%lu jit_selfloops=%lu",
+            "xl=%d",
             out->reason, (unsigned long)g->stop_pc, (unsigned long)g->stop_opcode,
             (unsigned long)((g->cpsr >> 5) & 1), g->stop_text, (unsigned long)g->frames,
             (unsigned long long)g->instructions, (unsigned long long)g->spin_skipped,
@@ -285,9 +279,7 @@ bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_resu
             (unsigned long)(g->prof_halt / (BUS_CLOCK / 1000)), (unsigned long)g->prof_halts,
             (unsigned long)(g->prof_sync / (BUS_CLOCK / 1000)), (unsigned long)g->prof_events,
             (unsigned long)state_crc(g), (unsigned long long)g->cycles,
-            gba_jit_on, (unsigned long)jit_stats.blocks, (unsigned long)jit_stats.words,
-            (unsigned long)jit_stats.runs, (unsigned long long)jit_stats.insns,
-            (unsigned long)jit_stats.declined, (unsigned long)jit_stats.flushes, (unsigned long)jit_stats.self_loops);
+            gba_jita_on);
 
     fclose(r.f);
     if (r.g)

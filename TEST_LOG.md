@@ -214,6 +214,22 @@ Chaining: entries per run 76 -> about 1,200 GBA instructions (Seaglass: 27,613 -
 
 **Link fix (same session).** After a Mac-side timeout the DSi stayed "linked" on a half-open TCP link and never dialed again (log: linked at T=279 s to a Mac session that had already closed). DSi: a link with no byte from the Mac for 90 s is closed (`IDLE_MS`); Mac tool: `wait:` sends PING every 20 s. Verified: 100 s wait with 5 PONGs; silent test host -> DSi closed after 90.0 s and dialed again.
 
+## 1j. Combined ARM + Thumb Translator (2026-11-25, DSi hardware)
+
+`src/arm9/source/xlate.c` replaces `jit.c` (Thumb v1, removed) and `jit_arm.c`: Thumb and ARM front ends make one record per GBA instruction (Thumb op -> equivalent ARM op, or PUSH/POP/LDMIA/STMIA via one range check, BL pair, ROM literal = constant at translation); one back end. Hook: taken branches in both interpreters.
+
+| Step (DSi, all CRCs exact) | Lazarus 600 | FireRed 300 | Seaglass 300 | Finding |
+|---|---|---|---|---|
+| ARM-only translator (1i) | 41.5 | 35.4 | 31.4 | baseline |
+| + Thumb, 64 KB arena | 39.1 | 33.8 | 30.3 | arena flushed 94x (Lazarus 1800) |
+| 256 KB arena, hot = 32 | - | 35.3 | 31.7 | native 18-21 cycles/insn; entry cost 720-1700 cycles per run |
+| Thumb only for blocks with a loop | 40.4 | 32.3 | 31.0 | native 10-11 cycles/insn; hook on every Thumb branch costs 7.6 % (FireRed) |
+| + DTCM hotness filter (untagged) | 39.6 | 30.2 | 32.8 | "never" marks hid the mixer entry (slot sharing) |
+| + 4-bit tag per slot | 41.7 | 35.9 | 32.5 | |
+| + word compare instead of memcmp | **43.4** | **36.1** | **32.7** | entry overhead -55 % |
+
+Why straight-line Thumb is not translated: translated code is in main RAM and the ARM9 I-cache is 8 KB; a block entry costs many line fills, while the interpreter runs from ITCM. Loops amortize this, straight code does not. Next: stubs and the hottest blocks in the free ITCM (about 3.6 KB).
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

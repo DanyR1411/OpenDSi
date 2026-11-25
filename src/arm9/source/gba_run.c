@@ -192,13 +192,15 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     memset(&gba_core, 0, sizeof(gba_core));
     r.g = gba_mem_alloc(&gba_core) ? &gba_core : NULL;
     r.slots = isDSiMode() ? 128 : 12;                  // 8 MB on DSi, 768 KB in DS mode
-    r.cache = malloc((size_t)r.slots * PAGE);
+    // ROM cache: allocated first and once per session (no fragmentation).
+    static u8 *cache_pool;
+    if (!cache_pool) cache_pool = malloc((size_t)r.slots * PAGE);
+    r.cache = cache_pool;
     r.slot_page = malloc(sizeof(int) * r.slots);
     if (!r.g || !r.cache || !r.slot_page) {
         snprintf(out->reason, sizeof(out->reason), "out_of_memory");
         if (r.g)
             gba_mem_free(r.g);
-        free(r.cache);
         free(r.slot_page);
         fclose(r.f);
         return false;
@@ -267,7 +269,6 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     fclose(r.f);
     if (r.g)
         gba_mem_free(r.g);
-    free(r.cache);
     free(r.slot_page);
     return g->stop == STOP_FRAMES && !r.user_stop;
 }
@@ -277,17 +278,24 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
 //   loop: adds r0,#1 ; adds r1,r1,r0 ; lsls r2,r1,#3 ; eors r3,r2 ;
 //         ldr r4,[r5,#0] ; str r3,[r5,#4] ; b loop
 static const u16 bench_thumb[] = { 0x3001, 0x1809, 0x00CA, 0x4053, 0x682C, 0x606B, 0xE7F8 };
+// ARM loop like a sound mixer step:
+//   loop: ldrsb r6,[r5,#1] ; mla r1,r6,r2,r1 ; add r0,r0,r1,lsr #8 ; bic r3,r0,#0xFF000000 ;
+//         ldrh r4,[r5,#2] ; strh r3,[r5,#4] ; subs r7,r7,#1 ; b loop
+static const u32 bench_arm[] = { 0xE1D560D1, 0xE0211296, 0xE0800421, 0xE3C034FF,
+                                 0xE1D540B2, 0xE1C530B4, 0xE2577001, 0xEAFFFFF7 };
 
-static void core_bench_one(const char *name, u32 n, bool profile, bool irq_off)
+static void core_bench_one(const char *name, u32 n, bool profile, bool irq_off, bool arm)
 {
     gba_t *g = &gba_core;
     memset(g, 0, sizeof(*g));
     if (!gba_mem_alloc(g)) { TRAPLOG("CORE_BENCH", "alloc_failed=1"); return; }
     gba_reset(g);
-    memcpy(g->iwram, bench_thumb, sizeof(bench_thumb));
+    if (arm) memcpy(g->iwram, bench_arm, sizeof(bench_arm));
+    else memcpy(g->iwram, bench_thumb, sizeof(bench_thumb));
     g->r[5] = 0x03001000;
+    g->r[2] = 3;
     g->r[15] = 0x03000000;
-    g->cpsr |= F_T;
+    if (!arm) g->cpsr |= F_T;
     if (profile) g->prof_ticks = prof_ticks;
     u32 ime = REG_IME;
     if (irq_off) REG_IME = 0;
@@ -322,8 +330,8 @@ static u32 cal_loop(u32 n)
 
 void gba_core_bench(void)
 {
-    core_bench_one("thumb_irq_on", 1000000, false, false);
-    core_bench_one("thumb_irq_off", 1000000, false, true);
+    core_bench_one("arm_mixer", 1000000, false, false, true);
+    core_bench_one("thumb_irq_on", 1000000, false, false, false);
     for (int off = 0; off < 2; off++) {
         u32 ime = REG_IME;
         if (off) REG_IME = 0;

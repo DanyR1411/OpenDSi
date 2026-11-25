@@ -88,7 +88,8 @@ All runs: autorun after boot, 300 frames, DSi hardware, ARM9 at 134 MHz. Every r
 | 0.3.17 | 256-way Thumb jump table, fetch window, 32-bit loop budget | 17.9 | 19.2 |
 | 0.3.18 | sparse events (FireRed 202,231 -> 598 events; Seaglass 165,395 -> 550 halt steps) | 17.8 | 20.2 |
 | 0.3.19 | ARM decoder inlined, direct group jumps | 18.3 | 20.9 |
-| 0.3.20 | I/O-aware spin skip (a loop without I/O reads skips to the next event) | **22.2** | **20.8** |
+| 0.3.20 | I/O-aware spin skip (a loop without I/O reads skips to the next event) | 22.2 | 20.8 |
+| 0.3.23 | ARM data-processing fast path, direct halfword jump; memory pools (fix: `out_of_memory` on the 3rd GBA run in one session, heap fragmentation) | **22.5** | **21.1** |
 
 Measurements behind the changes (device benchmarks):
 
@@ -98,7 +99,7 @@ Measurements behind the changes (device benchmarks):
 | BENCH loads (cache hit) | main RAM = DTCM (63 ms per 1 M) |
 | BENCH loads (cache miss, 1 MB stride 32) | 694 ns per miss |
 | BENCH2 MPU (DSi mode) | region 6 = main RAM 16 MB, cachable + bufferable (write-back); no free region |
-| CORE_BENCH synthetic Thumb loop | 174 -> 133 ARM9 cycles per GBA instruction; IRQs on/off: same; calibration loop 7.0 cycles (CPU at full speed) |
+| CORE_BENCH synthetic loops | Thumb 174 -> 136, ARM (mixer-like) 174 -> 166 ARM9 cycles per GBA instruction; IRQs on/off: same; calibration loop 7.0 cycles (CPU at full speed) |
 | GDB step count (melonDS), Thumb ADDS | 96 -> 79 ARM9 instructions per GBA instruction (0.3.15 -> 0.3.16) |
 | Clock | ARM9 already at 134 MHz in DSi mode (BlocksDS default) |
 

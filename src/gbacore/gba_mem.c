@@ -7,17 +7,22 @@
 #pragma GCC optimize("O3", "no-tree-loop-distribute-patterns")  // no memcpy/memset calls
 #endif
 
+// The large memories are allocated once and reused for every run: repeated
+// large malloc/free fragmented the DSi heap (measured: out_of_memory on the
+// third run in one session).
+static u8 *pool_ewram, *pool_iwram, *pool_vram, *pool_sram, *pool_bios;
+
 bool gba_mem_alloc(gba_t *g)
 {
-    g->ewram = aligned_alloc(32, GBA_EWRAM_SIZE);
-    g->iwram = aligned_alloc(32, GBA_IWRAM_SIZE);
-    g->vram  = aligned_alloc(32, GBA_VRAM_SIZE);
-    g->sram  = aligned_alloc(32, GBA_SRAM_SIZE);
-    g->bios  = aligned_alloc(32, GBA_BIOS_SIZE);
-    if (!g->ewram || !g->iwram || !g->vram || !g->sram || !g->bios) {
-        gba_mem_free(g);
+    if (!pool_ewram) pool_ewram = aligned_alloc(32, GBA_EWRAM_SIZE);
+    if (!pool_iwram) pool_iwram = aligned_alloc(32, GBA_IWRAM_SIZE);
+    if (!pool_vram)  pool_vram  = aligned_alloc(32, GBA_VRAM_SIZE);
+    if (!pool_sram)  pool_sram  = aligned_alloc(32, GBA_SRAM_SIZE);
+    if (!pool_bios)  pool_bios  = aligned_alloc(32, GBA_BIOS_SIZE);
+    if (!pool_ewram || !pool_iwram || !pool_vram || !pool_sram || !pool_bios)
         return false;
-    }
+    g->ewram = pool_ewram; g->iwram = pool_iwram; g->vram = pool_vram;
+    g->sram = pool_sram; g->bios = pool_bios;
     memset(g->ewram, 0, GBA_EWRAM_SIZE);
     memset(g->iwram, 0, GBA_IWRAM_SIZE);
     memset(g->vram, 0, GBA_VRAM_SIZE);
@@ -28,8 +33,7 @@ bool gba_mem_alloc(gba_t *g)
 
 void gba_mem_free(gba_t *g)
 {
-    free(g->ewram); free(g->iwram); free(g->vram); free(g->sram); free(g->bios);
-    g->ewram = g->iwram = g->vram = g->sram = g->bios = NULL;
+    g->ewram = g->iwram = g->vram = g->sram = g->bios = NULL;   // pool stays
 }
 
 #define CYC_LINE   1232

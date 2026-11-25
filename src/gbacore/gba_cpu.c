@@ -345,6 +345,7 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
     {
         u32 t = (op >> 25) & 7;
         if (t >= 2) goto not_dp;
+        if (t == 0 && (op & 0x90) == 0x90 && (op & 0x60)) goto arm_half;   // LDRH/STRH/LDRSB/LDRSH
         if ((op & 0x01900000) != 0x01000000 && (t == 1 || (op & 0x90) != 0x90)) goto dp;
     }
 
@@ -389,6 +390,7 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
     }
     // Halfword / signed transfers
     if ((op & 0x0E000090) == 0x00000090 && (op & 0x60)) {
+    arm_half:;
         int rn = (op >> 16) & 15, rd = (op >> 12) & 15;
         bool P = op & (1 << 24), U = op & (1 << 23), I = op & (1 << 22),
              W = op & (1 << 21), L = op & (1 << 20);
@@ -450,6 +452,46 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
     // Data processing
     if ((op & 0x0C000000) == 0) {
     dp:;
+        // Fast path: no S bit, operand 2 = immediate or shift by immediate.
+        // No flags and no shifter carry are needed (the most common forms).
+        if (!(op & ((1 << 20) | (1 << 4))) || ((op & (1 << 25)) && !(op & (1 << 20)))) {
+            u32 a = g->r[(op >> 16) & 15], op2;
+            u32 cin = (g->cpsr >> 29) & 1;
+            if (op & (1 << 25)) {
+                u32 imm = op & 0xFF, rot = ((op >> 8) & 15) * 2;
+                op2 = rot ? (imm >> rot) | (imm << (32 - rot)) : imm;
+            } else {
+                u32 v = g->r[op & 15], amt = (op >> 7) & 31;
+                switch ((op >> 5) & 3) {
+                case 0: op2 = v << amt; break;
+                case 1: op2 = amt ? v >> amt : 0; break;
+                case 2: op2 = (u32)((s32)v >> (amt ? amt : 31)); break;
+                default: op2 = amt ? (v >> amt) | (v << (32 - amt)) : (cin << 31) | (v >> 1); break;
+                }
+            }
+            u32 r;
+            switch ((op >> 21) & 15) {
+            case 0x0: r = a & op2; break;
+            case 0x1: r = a ^ op2; break;
+            case 0x2: r = a - op2; break;
+            case 0x3: r = op2 - a; break;
+            case 0x4: r = a + op2; break;
+            case 0x5: r = a + op2 + cin; break;
+            case 0x6: r = a + ~op2 + cin; break;
+            case 0x7: r = op2 + ~a + cin; break;
+            case 0xC: r = a | op2; break;
+            case 0xD: r = op2; break;
+            case 0xE: r = a & ~op2; break;
+            case 0xF: r = ~op2; break;
+            default: goto dp_full;              // TST/TEQ/CMP/CMN need S
+            }
+            u32 rd = (op >> 12) & 15;
+            g->r[rd] = r;
+            if (rd == 15)
+                return (g->cpsr & F_T) ? r & ~1u : r & ~3u;
+            return next;
+        }
+    dp_full:;
         int opc = (op >> 21) & 15, rn = (op >> 16) & 15, rd = (op >> 12) & 15;
         bool S = op & (1 << 20);
         u32 carry = (g->cpsr >> 29) & 1;

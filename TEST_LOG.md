@@ -210,6 +210,8 @@ Profile (host probe, new `PROFILE=`): in decomp hacks the ARM sound mixer in IWR
 
 Chaining: entries per run 76 -> about 1,200 GBA instructions (Seaglass: 27,613 -> 2,215 runs). Lazarus first 600 frames: native 7.6 M of 8.1 M ARM IWRAM instructions; the rest is Thumb (ROM 5.0 M, IWRAM 2.6 M) = next target (Thumb translator v2 on the same design, return-address stack for BX LR / POP {PC}).
 
+**Release build (always on, 2026-11-25):** stats and `JITA` commands stay DEV-only. .nds 267.3 -> 275.5 KB (+8.2 KB). Run-time RAM while a GBA game runs: code arena 64 KB + block table 24 KB (the 3 test games use about 5 KB of code). DSi: Lazarus 1800 33.0 fps (e488b4cd exact), FireRed 300 35.4 fps (54246bc8 exact); melonDS Seaglass/FireRed 300 exact.
+
 **Link fix (same session).** After a Mac-side timeout the DSi stayed "linked" on a half-open TCP link and never dialed again (log: linked at T=279 s to a Mac session that had already closed). DSi: a link with no byte from the Mac for 90 s is closed (`IDLE_MS`); Mac tool: `wait:` sends PING every 20 s. Verified: 100 s wait with 5 PONGs; silent test host -> DSi closed after 90.0 s and dialed again.
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)

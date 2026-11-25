@@ -38,16 +38,16 @@ typedef struct {
 
 static run_t *R;
 
+bool jita_init(gba_t *g);
+bool gba_jita_on = true;   // ARM IWRAM/EWRAM translator (TEST_LOG 1i), exact
 #ifdef ODSI_DEV
 bool jit_init(gba_t *g);
 void jit_log_stats(void);
 extern jit_stats_t jit_stats;
 bool gba_jit_on = false;   // v1 is exact but not yet faster (see TEST_LOG 1d)
-typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; } jita_stats_t;
-bool jita_init(gba_t *g);
 void jita_log(void);
+typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; } jita_stats_t;
 extern jita_stats_t jita_stats;
-bool gba_jita_on = false;  // ARM IWRAM/EWRAM translator (TEST_LOG 1i)
 #else
 static jit_stats_t jit_stats;   // zero: no translator in this build
 #define gba_jit_on false
@@ -218,11 +218,11 @@ bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_resu
     g->on_frame = on_frame;
     g->on_poll = on_poll;
     g->prof_ticks = prof_ticks;
+    if (gba_jita_on && !jita_init(g))
+        TRAPLOG("GBA_JITA", "init_failed=1");
 #ifdef ODSI_DEV
     if (gba_jit_on && !jit_init(g))
         TRAPLOG("GBA_JIT", "init_failed=1");
-    if (gba_jita_on && !jita_init(g))
-        TRAPLOG("GBA_JITA", "init_failed=1");
 #endif
     memset(g->sram, 0xFF, GBA_SRAM_SIZE);
     g->save_type = (u8)save_type;

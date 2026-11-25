@@ -1,5 +1,3 @@
-// Development tool: built only with make DEV=1 (ODSI_DEV).
-#ifdef ODSI_DEV
 // OpenDSi GBA block translator for ARM code in IWRAM/EWRAM. Clean-room code.
 //
 // Why: in modern decomp romhacks about 75 % of all GBA instructions are the
@@ -50,8 +48,8 @@ _Static_assert(offsetof(gba_t, jit_dyn_lim) < 4096 && offsetof(gba_t, nzcv) < 40
 #define RG 12                          // g
 #define NOMAP 0xFF
 #define AMAX 48                        // GBA instructions per block
-#define A_ARENA_WORDS (32 * 1024)      // 128 KB
-#define A_HASH_BITS 12
+#define A_ARENA_WORDS (16 * 1024)      // 64 KB (3 test games: about 5 KB used)
+#define A_HASH_BITS 10
 #define HOT 16                         // entries before translation
 #define CAP 30000                      // cycles per run (16-bit counts)
 
@@ -700,10 +698,13 @@ static u32 jita_enter(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_
         if (!n) break;                                           // first instruction missed
         tn += n; tx += v >> 16;
         if (b->store) g->mem_writes++;
+#ifdef ODSI_DEV
         jita_stats.runs++;
         b->runs++; b->insns += n;
+#endif
         pc = npc;
     }
+#ifdef ODSI_DEV
     if (tn) {
         int k, lo = 0;                                           // exit pc histogram
         for (k = 0; k < 16 && exit_pc[k] != pc; k++) if (exit_n[k] < exit_n[lo]) lo = k;
@@ -711,11 +712,13 @@ static u32 jita_enter(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_
         exit_n[k]++;
     }
     jita_stats.insns += tn;
+#endif
     *n_out = tn;
     *x_out = tx;
     return pc;
 }
 
+#ifdef ODSI_DEV
 // Log the busiest blocks and the most frequent exit pcs.
 void jita_log(void)
 {
@@ -738,6 +741,8 @@ void jita_log(void)
     }
 }
 
+#endif
+
 bool jita_init(gba_t *g)
 {
     memset(exit_pc, 0, sizeof(exit_pc)); memset(exit_n, 0, sizeof(exit_n));
@@ -751,4 +756,3 @@ bool jita_init(gba_t *g)
     return true;
 }
 
-#endif // ODSI_DEV

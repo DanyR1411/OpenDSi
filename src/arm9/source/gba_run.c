@@ -113,6 +113,14 @@ static void on_frame(void *ctx, u32 frame)
     cothread_yield();
 }
 
+// Every 32 scanlines: let the Wi-Fi/IP threads run. Once per GBA frame is
+// too rare at interpreter speed: the TCP link died (measured in melonDS).
+static void on_poll(void *ctx)
+{
+    (void)ctx;
+    cothread_yield();
+}
+
 static const char *stop_name(stop_t s)
 {
     switch (s) {
@@ -158,6 +166,7 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     g->on_io_write = on_io;
     g->on_swi = on_swi;
     g->on_frame = on_frame;
+    g->on_poll = on_poll;
     memset(g->sram, 0xFF, sizeof(g->sram));
     r.last_dispcnt = 0xFFFFFFFF;
     r.render_every = 4;

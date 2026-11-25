@@ -6,6 +6,7 @@
 #include <dswifi9.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <sys/select.h>
 #include <arpa/inet.h>
 
@@ -28,7 +29,7 @@
 #define RETRY_MS 3000
 
 typedef enum {
-    NS_OFF, NS_INIT, NS_SCAN, NS_RETRY, NS_ASSOC, NS_CONNECT, NS_LINKED, NS_FAILED
+    NS_OFF, NS_INIT, NS_SCAN, NS_RETRY, NS_ASSOC, NS_CONNECT, NS_CONNECTING, NS_LINKED, NS_FAILED
 } net_state_t;
 
 static net_state_t st = NS_OFF;
@@ -104,13 +105,26 @@ static bool load_cfg(void)
 
 // ---------------------------------------------------------------- I/O --
 
+static int last_send_errno;
+static uint32_t eagain_count;
+
+// Never stop in the middle of a line: on EAGAIN (socket buffer full, or the
+// socket is still non-blocking) let the IP thread run and try again.
 static bool send_all(const void *data, size_t len)
 {
     const uint8_t *p = data;
+    uint32_t t0 = tm_ms();
     while (len) {
         int n = send(sock, p, len, 0);
-        if (n <= 0)
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && tm_ms() - t0 < 10000) {
+            eagain_count++;
+            cothread_yield();
+            continue;
+        }
+        if (n <= 0) {
+            last_send_errno = n < 0 ? errno : -1;
             return false;
+        }
         p += n;
         len -= n;
     }
@@ -151,10 +165,16 @@ static bool recv_exact(void *dst, size_t len)
         p += take;
         len -= take;
     }
+    uint32_t t0 = tm_ms();
     while (len) {
         int n = recv(sock, p, len, 0);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && tm_ms() - t0 < 10000) {
+            cothread_yield();
+            continue;
+        }
         if (n <= 0)
             return false;
+        t0 = tm_ms();
         p += n;
         len -= n;
     }
@@ -218,6 +238,7 @@ static void cmd_get(const char *path)
         if (!send_all(buf, n))
             break;
         left -= n;
+        crash_main_beat++;
     }
     fclose(f);
     crash_wd_pause = false;
@@ -253,6 +274,7 @@ static void cmd_put(char *args)
         crc = crc32_update(crc, buf, want);
         if (fwrite(buf, 1, want, f) != want) { ok = false; break; }
         left -= want;
+        crash_main_beat++;      // progress: keep the watchdog quiet
     }
     fclose(f);
     crash_wd_pause = false;
@@ -281,7 +303,8 @@ static void handle_line(char *line)
         arg = "";
 
     if (!strcmp(line, "PING")) {
-        sendf("PONG ms=%lu beat=%lu", (unsigned long)tm_ms(), (unsigned long)crash_main_beat);
+        sendf("PONG ms=%lu beat=%lu eagain=%lu", (unsigned long)tm_ms(),
+              (unsigned long)crash_main_beat, (unsigned long)eagain_count);
     } else if (!strcmp(line, "LS")) {
         cmd_ls(arg[0] ? arg : "/");
     } else if (!strcmp(line, "GET")) {
@@ -329,7 +352,7 @@ void net_close(void)
         sock = -1;
     }
     tm_mirror = NULL;
-    if (st == NS_LINKED || st == NS_CONNECT) {
+    if (st == NS_LINKED || st == NS_CONNECT || st == NS_CONNECTING) {
         st = NS_CONNECT;
         next_try_ms = tm_ms() + RETRY_MS;
         set_status("link closed, retry");
@@ -385,46 +408,35 @@ static void join_ap(void)
     Wifi_ConnectSecureAP(&last_ap, cfg_pass, strlen(cfg_pass));
 }
 
-static void try_connect(void)
+#define CONNECT_TIMEOUT_MS 5000
+
+static void connect_failed(int err)
 {
-    crash_wd_pause = true;   // connect() can block for some seconds
-    sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock < 0) {
-        set_status("socket failed");
-        next_try_ms = tm_ms() + RETRY_MS;
+    static int fails;
+    if (++fails <= 3 || fails % 20 == 0)
+        BOOTLOG("NET", "state=connect_failed host=%s port=%d errno=%d try=%d",
+                cfg_host, cfg_port, err, fails);
+    closesocket(sock);
+    sock = -1;
+    // Safety: a bad static IP must never lock us out. After 3 failed
+    // connects, drop the static IP and join again with DHCP.
+    if (cfg_ip[0] && fails >= 3 && (err == EHOSTUNREACH || err == ETIMEDOUT)) {
+        BOOTLOG("NET", "state=static_ip_fallback reason=connect_failed errno=%d", err);
+        cfg_ip[0] = 0;
+        fails = 0;
+        net_reinit();
+        net_retry("static_ip_fallback");
         return;
     }
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof(a));
-    a.sin_family = AF_INET;
-    a.sin_port = htons(cfg_port);
-    a.sin_addr.s_addr = inet_addr(cfg_host);
-    int rc = connect(sock, (struct sockaddr *)&a, sizeof(a));
-    crash_wd_pause = false;
-    if (rc != 0) {
-        static int fails;
-        if (++fails <= 3 || fails % 20 == 0)
-            BOOTLOG("NET", "state=connect_failed host=%s port=%d errno=%d try=%d",
-                    cfg_host, cfg_port, errno, fails);
-        // Safety: a bad static IP must never lock us out. After 3 failed
-        // connects, drop the static IP and join again with DHCP.
-        if (cfg_ip[0] && fails >= 3 && (errno == EHOSTUNREACH || errno == ETIMEDOUT)) {
-            BOOTLOG("NET", "state=static_ip_fallback reason=connect_failed errno=%d", errno);
-            cfg_ip[0] = 0;
-            fails = 0;
-            closesocket(sock);
-            sock = -1;
-            crash_wd_pause = false;
-            net_reinit();
-            net_retry("static_ip_fallback");
-            return;
-        }
-        closesocket(sock);
-        sock = -1;
-        set_status("host not reachable, retry");
-        next_try_ms = tm_ms() + RETRY_MS;
-        return;
-    }
+    st = NS_CONNECT;
+    set_status("host not reachable, retry");
+    next_try_ms = tm_ms() + RETRY_MS;
+}
+
+static void link_up(void)
+{
+    unsigned long nb = 0;
+    ioctl(sock, FIONBIO, &nb);       // back to blocking I/O for the protocol
     st = NS_LINKED;
     rxlen = 0;
     struct in_addr ip = { .s_addr = Wifi_GetIP() };
@@ -435,6 +447,57 @@ static void try_connect(void)
     sendf("HELLO OpenDSi %s mode=%s ip=%s ms=%lu", ODSI_VERSION,
           isDSiMode() ? "DSi" : "DS", me, (unsigned long)tm_ms());
     BOOTLOG("NET", "state=linked ip=%s host=%s port=%d", me, cfg_host, cfg_port);
+}
+
+// Non-blocking connect. A blocking connect() once never returned while the
+// GBA core ran (GDB: all cothreads idle, watchdog paused). Now the main loop
+// never waits: NS_CONNECTING polls the socket each frame, 5 s timeout.
+static uint32_t connect_start_ms;
+static void try_connect(void)
+{
+    sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) {
+        set_status("socket failed");
+        next_try_ms = tm_ms() + RETRY_MS;
+        return;
+    }
+    unsigned long nb = 1;
+    ioctl(sock, FIONBIO, &nb);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_port = htons(cfg_port);
+    a.sin_addr.s_addr = inet_addr(cfg_host);
+    int rc = connect(sock, (struct sockaddr *)&a, sizeof(a));
+    if (rc == 0) {
+        link_up();
+        return;
+    }
+    if (errno != EINPROGRESS) {
+        connect_failed(errno);
+        return;
+    }
+    connect_start_ms = tm_ms();
+    st = NS_CONNECTING;
+    set_status("connect to host");
+}
+
+static void poll_connecting(void)
+{
+    fd_set ws;
+    FD_ZERO(&ws);
+    FD_SET(sock, &ws);
+    struct timeval tv = { 0, 0 };
+    if (select(sock + 1, NULL, &ws, NULL, &tv) > 0) {
+        int err = 0;
+        socklen_t len = sizeof(err);
+        getsockopt(sock, SOL_SOCKET, SO_ERROR, &err, &len);
+        if (err == 0) link_up();
+        else connect_failed(err);
+        return;
+    }
+    if (tm_ms() - connect_start_ms > CONNECT_TIMEOUT_MS)
+        connect_failed(ETIMEDOUT);
 }
 
 // Leave a bad static IP. A second Wi-Fi init in one session waits forever
@@ -579,6 +642,9 @@ void net_poll(void)
         if (tm_ms() >= next_try_ms)
             try_connect();
         break;
+    case NS_CONNECTING:
+        poll_connecting();
+        break;
     case NS_LINKED: {
         fd_set rs;
         FD_ZERO(&rs);
@@ -588,6 +654,10 @@ void net_poll(void)
             break;
         int n = recv(sock, rxbuf + rxlen, sizeof(rxbuf) - 1 - rxlen, 0);
         if (n <= 0) {
+            int e = errno;
+            tm_mirror = NULL;   // do not try to mirror this line on a dead link
+            BOOTLOG("NET", "state=link_lost reason=recv rc=%d errno=%d last_send_errno=%d", n, e,
+                    last_send_errno);
             net_close();
             break;
         }

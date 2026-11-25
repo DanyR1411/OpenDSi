@@ -128,6 +128,8 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
         *stat &= ~2;
         g->vcount = (g->vcount + 1) % LINES;
         IO16(g, 0x006) = (u16)g->vcount;
+        if (g->on_poll && (g->vcount & 31) == 0)
+            g->on_poll(g->ctx);
         if (g->vcount == 160) {
             *stat |= 1;
             if (*stat & 8)

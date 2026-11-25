@@ -212,8 +212,9 @@ static void watchdog_tick(void)
     if (!wd_enabled)
         return;
 
-    if (crash_wd_pause) {
-        wd_same_count = 0;
+    static uint32_t wd_pause_ticks;
+    if (crash_wd_pause && crash_main_beat == wd_last_beat && ++wd_pause_ticks < 30 * WD_HZ) {
+        wd_same_count = 0;      // a known blocking call: allowed for up to 30 s
     } else if (crash_main_beat == wd_last_beat) {
         wd_same_count++;
         // Escalation: the hang could not be reported (SD busy or another
@@ -242,6 +243,7 @@ static void watchdog_tick(void)
     } else {
         wd_last_beat = crash_main_beat;
         wd_same_count = 0;
+        wd_pause_ticks = 0;
         wd_reported_hang = false;
     }
 

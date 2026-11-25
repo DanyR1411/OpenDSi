@@ -99,6 +99,7 @@ typedef struct {
     void (*on_swi)(void *ctx, u32 num, u32 pc);
     void (*on_frame)(void *ctx, u32 frame);
     void (*on_insn)(void *ctx, u32 pc, u32 op, u32 cpsr);   // debug trace (NULL = off)
+    void (*on_poll)(void *ctx);   // called every 32 scanlines (host work, e.g. Wi-Fi)
     void *ctx;
 } gba_t;
 

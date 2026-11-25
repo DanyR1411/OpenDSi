@@ -338,7 +338,7 @@ static inline const u8 *rom_at(gba_t *g, u32 o)
 {
     if (g->rom) return g->rom + o;
     u8 *p = g->rom_pages[o >> 16];
-    if (!p) p = g->rom_miss(g->ctx, o >> 16);
+    if (!p) { g->rom_gen++; p = g->rom_miss(g->ctx, o >> 16); }
     return p + (o & 0xFFFF);
 }
 

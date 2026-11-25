@@ -30,6 +30,9 @@ All results below come from logs. "Not tested" means not tested.
 | 16 | Auto-reboot after hang screen | not possible in emulator | PASS, back online in 19.8 s (3 s detect + 10 s count + boot) |
 | 17 | Self-restart (RUN `/OpenDSi.nds`) | PASS, relink 0.5 s | PASS, back online in 5.8 s |
 | 18 | `PREV_SESSION` marker after no-return jump | PASS (0.1.1+) | PASS (0.2.1) |
+| 19 | Static IP (wifi.cfg `ip=`) | PASS, join 62 ms | PASS, join 2960-2968 ms, link at 3.36-3.50 s (DHCP: 5.70 s) |
+| 20 | Bad static IP: fallback to DHCP | PASS: marker file + reboot, next boot DHCP links in 0.5 s | not run (reboot path proven in #15) |
+| 21 | Link stability | - | 20 min linked, no drop (uptime 1228 s) |
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
@@ -80,7 +83,8 @@ Result: no return. Exact stop point after the jump: **not measured**. OpenDSi ha
 
 ## 4. Open Findings
 
-1. Join + DHCP takes 5.07-5.09 s on every boot. The value is nearly constant. A static IP option may remove most of it (to test).
+1. Join + DHCP took 5.07-5.18 s on every boot. A static IP cuts it to 2.96 s (tested, #19). The rest is the WPA2 handshake.
+   Measured DSWiFi limits: a scan after `Wifi_DisconnectAP()` finds 0 APs; `Wifi_SetIP(0,...)` does not start DHCP on a live link; a second `Wifi_InitDefault()` in one session hangs in `swiIntrWait`. OpenDSi avoids all three.
 2. Retail `.nds` needs a clean-room card-read patch and save redirection.
 3. GBA needs an execution core and ROM paging (16 MB ROM > 12 MB cache).
 4. ARM7 exception path is not tested on hardware (no remote recovery when ARM7 is dead).

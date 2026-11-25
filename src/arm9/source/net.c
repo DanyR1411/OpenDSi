@@ -36,10 +36,13 @@ static char cfg_host[64] = "";
 static int cfg_port = 7777;
 static char cfg_ssid[33] = "";
 static char cfg_pass[65] = "";
+static char cfg_ip[20] = "", cfg_gw[20] = "", cfg_mask[20] = "255.255.255.0", cfg_dns[20] = "";
 static int sock = -1;
 static uint32_t next_try_ms;
 static uint32_t scan_start_ms;
 static int scan_fails;
+static Wifi_AccessPoint last_ap;   // AP record from the last good scan
+static bool have_ap;
 static char rxbuf[600];
 static int rxlen;
 static char status_text[64] = "off";
@@ -76,6 +79,10 @@ static void load_file(const char *path)
         else if (!strcmp(k, "port")) cfg_port = atoi(v);
         else if (!strcmp(k, "ssid")) snprintf(cfg_ssid, sizeof(cfg_ssid), "%s", v);
         else if (!strcmp(k, "pass")) snprintf(cfg_pass, sizeof(cfg_pass), "%s", v);
+        else if (!strcmp(k, "ip")) snprintf(cfg_ip, sizeof(cfg_ip), "%s", v);
+        else if (!strcmp(k, "gateway")) snprintf(cfg_gw, sizeof(cfg_gw), "%s", v);
+        else if (!strcmp(k, "mask")) snprintf(cfg_mask, sizeof(cfg_mask), "%s", v);
+        else if (!strcmp(k, "dns")) snprintf(cfg_dns, sizeof(cfg_dns), "%s", v);
     }
     fclose(f);
 }
@@ -85,6 +92,13 @@ static bool load_cfg(void)
 {
     load_file(HOST_CFG);
     load_file(WIFI_CFG);
+    FILE *off = fopen(ODSI_DIR "/static_ip.off", "r");
+    if (off) {
+        fclose(off);
+        if (cfg_ip[0])
+            BOOTLOG("NET", "ipmode=dhcp reason=static_ip_off_marker");
+        cfg_ip[0] = 0;
+    }
     return cfg_host[0] != 0;
 }
 
@@ -249,6 +263,8 @@ static void cmd_put(char *args)
     }
     remove(path);
     rename(tmp, path);
+    if (strstr(path, "wifi.cfg"))
+        remove(ODSI_DIR "/static_ip.off");   // new settings: try static IP again
     uint32_t ms = tm_ms() - t0;
     sendf("OK crc=%08lx ms=%lu", (unsigned long)crc, (unsigned long)ms);
     BOOTLOG("NET_PUT", "path=%s size=%ld crc=%08lx ms=%lu", path, size,
@@ -351,6 +367,23 @@ void net_start(net_run_cb_t cb)
     set_status("wifi connect");
 }
 
+static void net_retry(const char *why);
+static void net_reinit(void);
+
+static void join_ap(void)
+{
+    if (cfg_ip[0] && cfg_gw[0]) {
+        // Static IP: no DHCP. Network byte order (measured: the header
+        // example shows host order, but that reverses the IP).
+        Wifi_SetIP(inet_addr(cfg_ip), inet_addr(cfg_gw), inet_addr(cfg_mask),
+                   inet_addr(cfg_dns[0] ? cfg_dns : cfg_gw), 0);
+        BOOTLOG("NET", "ipmode=static ip=%s gateway=%s mask=%s", cfg_ip, cfg_gw, cfg_mask);
+    } else {
+        Wifi_SetIP(0, 0, 0, 0, 0);
+    }
+    Wifi_ConnectSecureAP(&last_ap, cfg_pass, strlen(cfg_pass));
+}
+
 static void try_connect(void)
 {
     crash_wd_pause = true;   // connect() can block for some seconds
@@ -372,6 +405,19 @@ static void try_connect(void)
         if (++fails <= 3 || fails % 20 == 0)
             BOOTLOG("NET", "state=connect_failed host=%s port=%d errno=%d try=%d",
                     cfg_host, cfg_port, errno, fails);
+        // Safety: a bad static IP must never lock us out. After 3 failed
+        // connects, drop the static IP and join again with DHCP.
+        if (cfg_ip[0] && fails >= 3 && (errno == EHOSTUNREACH || errno == ETIMEDOUT)) {
+            BOOTLOG("NET", "state=static_ip_fallback reason=connect_failed errno=%d", errno);
+            cfg_ip[0] = 0;
+            fails = 0;
+            closesocket(sock);
+            sock = -1;
+            crash_wd_pause = false;
+            net_reinit();
+            net_retry("static_ip_fallback");
+            return;
+        }
         closesocket(sock);
         sock = -1;
         set_status("host not reachable, retry");
@@ -390,6 +436,23 @@ static void try_connect(void)
     BOOTLOG("NET", "state=linked ip=%s host=%s port=%d", me, cfg_host, cfg_port);
 }
 
+// Leave a bad static IP. A second Wi-Fi init in one session waits forever
+// for ARM7 (measured: hang in swiIntrWait). So: mark and reboot. The next
+// boot uses DHCP while /OpenDSi/static_ip.off exists.
+#define STATIC_OFF ODSI_DIR "/static_ip.off"
+static void net_reinit(void)
+{
+    FILE *f = fopen(STATIC_OFF, "w");
+    if (f) {
+        fputs("static IP failed; DHCP is used until a new wifi.cfg arrives\n", f);
+        fclose(f);
+    }
+    BOOTLOG("NET", "state=static_ip_off action=reboot");
+    systemReboot();
+    while (1)
+        cothread_yield_irq(IRQ_VBLANK);
+}
+
 // Never give up: wait (5 s, 10 s, ... max 60 s), then scan again.
 static int assoc_fails;
 static uint32_t retry_at;
@@ -400,7 +463,7 @@ static void net_retry(const char *why)
     BOOTLOG("NET", "state=retry reason=%s try=%d wait_ms=%lu", why, assoc_fails,
             (unsigned long)wait);
     snprintf(status_text, sizeof(status_text), "%s, retry %d", why, assoc_fails);
-    Wifi_DisconnectAP();
+    // No Wifi_DisconnectAP(): after it, scans see 0 APs and joins fail (measured).
     retry_at = tm_ms() + wait;
     st = NS_RETRY;
 }
@@ -410,9 +473,18 @@ void net_poll(void)
     switch (st) {
     case NS_RETRY:
         if (tm_ms() >= retry_at) {
-            Wifi_ScanMode();
             scan_start_ms = tm_ms();
-            st = NS_SCAN;
+            if (have_ap) {
+                // A scan after a disconnect finds 0 APs (measured). Join
+                // again with the AP record from the first scan.
+                BOOTLOG("NET", "state=rejoin ssid=%s cached_ap=1", cfg_ssid);
+                join_ap();
+                st = NS_ASSOC;
+                set_status("wifi connect");
+            } else {
+                Wifi_ScanMode();
+                st = NS_SCAN;
+            }
         }
         break;
     case NS_SCAN: {
@@ -455,7 +527,9 @@ void net_poll(void)
                 scan_start_ms = tm_ms();
                 break;
             }
-            Wifi_ConnectSecureAP(&match, cfg_pass, strlen(cfg_pass));
+            last_ap = match;
+            have_ap = true;
+            join_ap();
             BOOTLOG("NET", "state=assoc ssid=%s channel=%d security=%d scan_ms=%lu", cfg_ssid,
                     match.channel, match.security_type, (unsigned long)el);
         } else {
@@ -484,6 +558,11 @@ void net_poll(void)
             net_retry("cannot_connect");
         } else if (tm_ms() - scan_start_ms > 40000) {
             BOOTLOG("NET", "state=assoc_timeout last=%s", ASSOCSTATUS_STRINGS[s]);
+            if (cfg_ip[0]) {
+                BOOTLOG("NET", "state=static_ip_fallback reason=assoc_timeout");
+                cfg_ip[0] = 0;
+                net_reinit();
+            }
             net_retry("assoc_timeout");
         } else {
             snprintf(status_text, sizeof(status_text), "wifi: %s",

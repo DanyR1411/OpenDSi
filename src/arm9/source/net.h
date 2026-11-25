@@ -11,7 +11,9 @@ void net_poll(void);
 void net_close(void);
 void net_shutdown(void);
 bool net_linked(void);
-bool net_settled(void);  // no Wi-Fi scan or join in progress
+bool net_settled(void);
+bool net_failed_or_waiting(void);
+void net_set_quiet(bool on);     // true: start no Wi-Fi join (SD-heavy work)  // retry wait, failed or off  // no Wi-Fi scan or join in progress
 const char *net_status(void);
 
 #endif

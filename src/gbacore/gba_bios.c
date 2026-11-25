@@ -14,7 +14,7 @@ static const u32 irq_stub[] = {
 
 void gba_bios_init(gba_t *g)
 {
-    memset(g->bios, 0, sizeof(g->bios));
+    memset(g->bios, 0, GBA_BIOS_SIZE);
     memcpy(&g->bios[0x18], irq_stub, sizeof(irq_stub));
 }
 
@@ -170,10 +170,10 @@ bool gba_hle_swi(gba_t *g, u32 n)
     switch (n) {
     case 0x01: {                                            // RegisterRamReset
         u32 f = r[0];
-        if (f & 0x01) memset(g->ewram, 0, sizeof(g->ewram));
-        if (f & 0x02) memset(g->iwram, 0, sizeof(g->iwram) - 0x200);
+        if (f & 0x01) memset(g->ewram, 0, GBA_EWRAM_SIZE);
+        if (f & 0x02) memset(g->iwram, 0, GBA_IWRAM_SIZE - 0x200);
         if (f & 0x04) memset(g->pal, 0, sizeof(g->pal));
-        if (f & 0x08) memset(g->vram, 0, sizeof(g->vram));
+        if (f & 0x08) memset(g->vram, 0, GBA_VRAM_SIZE);
         if (f & 0x10) memset(g->oam, 0, sizeof(g->oam));
         return true;
     }

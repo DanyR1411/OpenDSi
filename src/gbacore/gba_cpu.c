@@ -4,8 +4,21 @@
 #include <string.h>
 #include "gba.h"
 
+static u16 cond_lut[16];
+
+// 16-bit population count in registers (libgcc __popcountsi2 is a slow
+// call into main RAM on the DS).
+static inline u32 pop16(u32 v)
+{
+    v = v - ((v >> 1) & 0x5555);
+    v = (v & 0x3333) + ((v >> 2) & 0x3333);
+    v = (v + (v >> 4)) & 0x0F0F;
+    return (v + (v >> 8)) & 0x1F;
+}
+static void cond_lut_init(void);
+
 #if defined(ARM9) && defined(__NDS__)
-#pragma GCC optimize("O3")
+#pragma GCC optimize("O3", "no-tree-loop-distribute-patterns")  // no memcpy/memset calls
 #endif
 
 // ------------------------------------------------------------- modes ----
@@ -21,8 +34,9 @@ static int bank_of(u32 mode)
     }
 }
 
-void gba_set_mode(gba_t *g, u32 mode)
+GBA_HOT void gba_set_mode(gba_t *g, u32 mode)
 {
+    g->brk = 1;
     u32 old = g->cpsr & 0x1F;
     int ob = bank_of(old), nb = bank_of(mode);
     if (ob != nb) {
@@ -30,8 +44,10 @@ void gba_set_mode(gba_t *g, u32 mode)
         g->bank_r14[ob] = g->r[14];
         g->bank_spsr[ob] = g->spsr;
         if (ob == 1 || nb == 1) {                       // FIQ r8-r12
-            if (ob == 1) { memcpy(g->fiq_r8_12, &g->r[8], 20); memcpy(&g->r[8], g->usr_r8_12, 20); }
-            if (nb == 1) { memcpy(g->usr_r8_12, &g->r[8], 20); memcpy(&g->r[8], g->fiq_r8_12, 20); }
+            for (int i = 0; i < 5; i++) {
+                if (ob == 1) { g->fiq_r8_12[i] = g->r[8 + i]; g->r[8 + i] = g->usr_r8_12[i]; }
+                if (nb == 1) { g->usr_r8_12[i] = g->r[8 + i]; g->r[8 + i] = g->fiq_r8_12[i]; }
+            }
         }
         g->r[13] = g->bank_r13[nb];
         g->r[14] = g->bank_r14[nb];
@@ -48,6 +64,7 @@ static void set_cpsr(gba_t *g, u32 v)
 
 void gba_reset(gba_t *g)
 {
+    if (!cond_lut[0xE]) cond_lut_init();
     memset(g->r, 0, sizeof(g->r));
     memset(g->bank_r13, 0, sizeof(g->bank_r13));
     g->cpsr = M_SYS;
@@ -63,7 +80,29 @@ void gba_reset(gba_t *g)
 }
 
 // ------------------------------------------------------------- flags ----
-static inline u32 cond_ok(u32 cpsr, u32 c)
+// cond_lut[c] bit f = condition c passes with flags NZCV = f (bits 3..0).
+static void cond_lut_init(void)
+{
+    for (int c = 0; c < 16; c++)
+        for (int f = 0; f < 16; f++) {
+            bool n = f & 8, z = f & 4, cf = f & 2, v = f & 1, ok;
+            switch (c) {
+            case 0x0: ok = z; break;            case 0x1: ok = !z; break;
+            case 0x2: ok = cf; break;           case 0x3: ok = !cf; break;
+            case 0x4: ok = n; break;            case 0x5: ok = !n; break;
+            case 0x6: ok = v; break;            case 0x7: ok = !v; break;
+            case 0x8: ok = cf && !z; break;     case 0x9: ok = !cf || z; break;
+            case 0xA: ok = n == v; break;       case 0xB: ok = n != v; break;
+            case 0xC: ok = !z && n == v; break; case 0xD: ok = z || n != v; break;
+            case 0xE: ok = true; break;         default: ok = false; break;
+            }
+            if (ok) cond_lut[c] |= (u16)(1u << f);
+        }
+}
+
+static inline u32 cond_ok(u32 cpsr, u32 c) { return (cond_lut[c] >> (cpsr >> 28)) & 1; }
+
+__attribute__((unused)) static inline u32 cond_ok_slow(u32 cpsr, u32 c)
 {
     bool n = cpsr & F_N, z = cpsr & F_Z, cf = cpsr & F_C, v = cpsr & F_V;
     switch (c) {
@@ -230,6 +269,7 @@ static inline u32 rot_read32(gba_t *g, u32 a)
 // ------------------------------------------------------------ helpers ----
 static void stop(gba_t *g, stop_t why, u32 pc, u32 op, const char *text)
 {
+    g->brk = 1;
     g->stop = why;
     g->stop_pc = pc;
     g->stop_opcode = op;
@@ -257,6 +297,7 @@ static void enter_irq(gba_t *g, u32 next_pc)
 static u32 do_swi(gba_t *g, u32 num, u32 pc, u32 next, u32 op)
 {
     g->epoch++;
+    g->brk = 1;
     if (g->on_swi)
         g->on_swi(g->ctx, num, pc);
     g->r[15] = next;
@@ -276,12 +317,20 @@ static u32 do_swi(gba_t *g, u32 num, u32 pc, u32 next, u32 op)
 }
 
 // ------------------------------------------------------------------ ARM ---
-static u32 exec_arm(gba_t *g, u32 pc, u32 op)
+GBA_HOT static u32 exec_arm(gba_t *g, u32 pc, u32 op)
 {
     u32 next = pc + 4;
     g->r[15] = pc + 8;
-    if (!cond_ok(g->cpsr, op >> 28))
+    u32 cc = op >> 28;
+    if (cc != 0xE && !((cond_lut[cc] >> (g->cpsr >> 28)) & 1))
         return next;
+    // Fast dispatch: data processing skips the rare-form checks below;
+    // other groups skip the data-processing block.
+    {
+        u32 t = (op >> 25) & 7;
+        if (t >= 2) goto not_dp;
+        if ((op & 0x01900000) != 0x01000000 && (t == 1 || (op & 0x90) != 0x90)) goto dp;
+    }
 
     // BX
     if ((op & 0x0FFFFFF0) == 0x012FFF10) {
@@ -384,6 +433,7 @@ static u32 exec_arm(gba_t *g, u32 pc, u32 op)
     }
     // Data processing
     if ((op & 0x0C000000) == 0) {
+    dp:;
         int opc = (op >> 21) & 15, rn = (op >> 16) & 15, rd = (op >> 12) & 15;
         bool S = op & (1 << 20);
         u32 carry = (g->cpsr >> 29) & 1;
@@ -439,6 +489,7 @@ static u32 exec_arm(gba_t *g, u32 pc, u32 op)
         }
         return next;
     }
+not_dp:
     // LDR / STR
     if ((op & 0x0C000000) == 0x04000000) {
         if ((op & 0x02000010) == 0x02000010) {
@@ -478,7 +529,7 @@ static u32 exec_arm(gba_t *g, u32 pc, u32 op)
         bool P = op & (1 << 24), U = op & (1 << 23), S = op & (1 << 22),
              W = op & (1 << 21), L = op & (1 << 20);
         u16 list = op & 0xFFFF;
-        int n = __builtin_popcount(list);
+        int n = pop16(list);
         u32 base = g->r[rn];
         u32 start = U ? (P ? base + 4 : base) : (P ? base - 4 * n : base - 4 * n + 4);
         u32 newbase = U ? base + 4 * n : base - 4 * n;
@@ -668,7 +719,7 @@ static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
             bool L = op & (1 << 11), R = op & (1 << 8);
             u8 list = op & 0xFF;
             if (!L) {
-                int n = __builtin_popcount(list) + R;
+                int n = pop16(list) + R;
                 u32 a = r[13] - 4 * n;
                 r[13] = a;
                 for (int i = 0; i < 8; i++)
@@ -683,7 +734,7 @@ static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
                 if (list & (1 << i)) { r[i] = rd32(g, a); a += 4; }
             if (R) { ret = rd32(g, a) & ~1u; a += 4; }
             r[13] = a;
-            g->cycles += __builtin_popcount(list) + R + 1;
+            g->cycles += pop16(list) + R + 1;
             return ret;
         }
         break;
@@ -700,7 +751,7 @@ static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
                 a += 4;
             }
             if (!(L && (list & (1 << rb)))) r[rb] = a;
-            g->cycles += __builtin_popcount(list);
+            g->cycles += pop16(list);
             return next;
         }
         u32 cond = (op >> 8) & 15;
@@ -737,6 +788,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
     u32 valid_block = ~pc;          // forces a check on the first instruction
     gba_sync(g);
     while (g->stop == STOP_NONE) {
+        bool woke = false;
         if (g->frames >= max_frames || g->instructions >= max_instructions) {
             stop(g, STOP_FRAMES, pc, 0, "frame or instruction limit reached");
             break;
@@ -748,12 +800,14 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             }
             // Halt runs in 16-cycle steps. No IRQ flag can change before the
             // next event, so skip the steps up to the event in one call.
+            u32 t0 = g->prof_ticks ? g->prof_ticks() : 0;
             gba_sync(g);
             u32 k = (g->next_event + 15) / 16;
             gba_tick(g, 16 * k);
             g->cycles += 16 * k;
             g->next_event = gba_event_dist(g);
-            if (gba_irq_pending(g)) g->halted = false;
+            if (g->prof_ticks) { g->prof_halt += g->prof_ticks() - t0; g->prof_halts++; }
+            if (gba_irq_pending(g)) { g->halted = false; woke = true; }
             else continue;
         }
         if (!(g->cpsr & F_I) && (IO16(g, 0x208) & 1) &&
@@ -761,62 +815,97 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             enter_irq(g, pc);
             pc = 0x18;
         }
-        // Check the PC region only when the PC leaves its 16 KB block.
-        if ((pc ^ valid_block) >> 14) {
-            if (!pc_valid(pc)) {
-                stop(g, STOP_BAD_PC, pc, 0, "PC outside BIOS, EWRAM, IWRAM, ROM");
-                break;
+        // Inner loop. IRQ, halt and limit state change only at an event,
+        // an I/O access, a CPSR/mode change, a BIOS call or a stop; each of
+        // these sets g->brk. So the checks above run once per break, not
+        // once per instruction (identical result, see check.sh).
+        g->brk = 0;
+        // After a halt step (its tick may reach the frame limit) the old
+        // loop checked the limits again after one instruction: keep that.
+        u64 left = woke ? 1 : max_instructions - g->instructions;
+        do {
+            // Check the PC region only when the PC leaves its 16 KB block.
+            if ((pc ^ valid_block) >> 14) {
+                if (!pc_valid(pc)) {
+                    stop(g, STOP_BAD_PC, pc, 0, "PC outside BIOS, EWRAM, IWRAM, ROM");
+                    goto out;
+                }
+                valid_block = pc;
             }
-            valid_block = pc;
-        }
-        u64 c0 = g->cycles;
-        u32 npc;
-        if (g->cpsr & F_T) {
-            u16 op = rd16(g, pc);
-            if (g->on_insn) g->on_insn(g->ctx, pc, op, g->cpsr);
-            npc = exec_thumb(g, pc, op);
-        } else {
-            u32 op = rd32(g, pc);
-            if (g->on_insn) g->on_insn(g->ctx, pc, op, g->cpsr);
-            npc = exec_arm(g, pc, op);
-        }
-        g->cycles += 1;
-        g->instructions++;
-        g->tick_pending += (u32)(g->cycles - c0);
-        if (g->tick_pending >= g->next_event)
-            gba_sync(g);
-        // Spin-loop skip. A short backward branch came back to the same
-        // target with the same registers and flags, no write and no event in
-        // between: each next iteration is identical until the next event.
-        // Add whole iterations (cycles + instructions) up to just before the
-        // event; the last part runs normally. Result: identical state.
-        if (npc < pc && pc - npc <= 32 && !g->on_insn) {
-            if (npc == g->spin_pc && g->epoch == g->spin_epoch &&
-                g->mem_writes == g->spin_writes && g->cpsr == g->spin_cpsr &&
-                !memcmp(g->r, g->spin_r, sizeof(g->spin_r))) {
-                u64 C = g->cycles - g->spin_cycles, n = g->instructions - g->spin_ins;
-                if (C && n && g->tick_pending < g->next_event) {
-                    u64 k = (g->next_event - g->tick_pending - 1) / C;
-                    u64 room = max_instructions - g->instructions;
-                    if (k * n >= room) k = room > n ? (room - 1) / n : 0;
-                    if (k) {
-                        g->cycles += k * C;
-                        g->instructions += k * n;
-                        g->tick_pending += (u32)(k * C);
-                        g->spin_skipped += k * n;
-                    }
+            u32 c0 = (u32)g->cycles;
+            u32 npc;
+            if (g->cpsr & F_T) {
+                u16 op = rd16(g, pc);
+                if (g->on_insn) g->on_insn(g->ctx, pc, op, g->cpsr);
+                npc = exec_thumb(g, pc, op);
+            } else {
+                u32 op = rd32(g, pc);
+                if (g->on_insn) g->on_insn(g->ctx, pc, op, g->cpsr);
+                npc = exec_arm(g, pc, op);
+            }
+            g->cycles += 1;
+            g->instructions++;
+            g->tick_pending += (u32)g->cycles - c0;
+            if (g->tick_pending >= g->next_event) {
+                if (g->prof_ticks) {
+                    u32 t0 = g->prof_ticks();
+                    gba_sync(g);
+                    g->prof_sync += g->prof_ticks() - t0;
+                    g->prof_events++;
+                } else {
+                    gba_sync(g);
                 }
             }
-            g->spin_pc = npc;
-            g->spin_epoch = g->epoch;
-            g->spin_writes = g->mem_writes;
-            g->spin_cpsr = g->cpsr;
-            memcpy(g->spin_r, g->r, sizeof(g->spin_r));
-            g->spin_cycles = g->cycles;
-            g->spin_ins = g->instructions;
-        }
-        pc = npc;
+            // Spin-loop skip. A short backward branch came back to the same
+            // target with the same registers and flags, no write and no event
+            // in between: each next iteration is identical until the next
+            // event. Add whole iterations (cycles + instructions) up to just
+            // before the event; the last part runs normally. Identical state.
+            if (npc < pc && pc - npc <= 32 && !g->on_insn) {
+                bool same = npc == g->spin_pc && g->epoch == g->spin_epoch &&
+                            g->mem_writes == g->spin_writes && g->cpsr == g->spin_cpsr;
+                for (int i = 0; i < 15 && same; i++)
+                    same = g->r[i] == g->spin_r[i];
+                if (same) {
+                    u32 C = (u32)(g->cycles - g->spin_cycles), n = (u32)(g->instructions - g->spin_ins);
+                    if (C && n && g->tick_pending < g->next_event) {
+                        u32 k = (g->next_event - g->tick_pending - 1) / C;
+                        u64 room = max_instructions - g->instructions;
+                        if ((u64)k * n >= room) k = room > n ? (u32)((room - 1) / n) : 0;
+                        if (k) {
+                            g->cycles += (u64)k * C;
+                            g->instructions += (u64)k * n;
+                            g->tick_pending += k * C;
+                            g->spin_skipped += (u64)k * n;
+                            g->brk = 1;             // 'left' is stale now
+                        }
+                    }
+                }
+                g->spin_pc = npc;
+                g->spin_epoch = g->epoch;
+                g->spin_writes = g->mem_writes;
+                g->spin_cpsr = g->cpsr;
+                for (int i = 0; i < 15; i++)
+                    g->spin_r[i] = g->r[i];
+                g->spin_cycles = g->cycles;
+                g->spin_ins = g->instructions;
+            }
+            pc = npc;
+#ifdef GBA_BRK_DEBUG
+            if (!g->brk && !g->halted && !(g->cpsr & F_I) && (IO16(g, 0x208) & 1) &&
+                (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF)) {
+                static int shown;
+                if (shown++ < 5) printf("BRK_MISS pc=%08x ins=%llu cpsr=%08x IE=%04x IF=%04x\n", pc,
+                                        (unsigned long long)g->instructions, g->cpsr, IO16(g, 0x200), IO16(g, 0x202));
+            }
+            if (!g->brk && g->halted) {
+                static int shown2;
+                if (shown2++ < 5) printf("HALT_MISS pc=%08x ins=%llu\n", pc, (unsigned long long)g->instructions);
+            }
+#endif
+        } while (!g->brk && --left);
     }
+out:
     gba_sync(g);
     g->r[15] = pc;
 }

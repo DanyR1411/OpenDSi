@@ -186,7 +186,21 @@ def main():
     for c in a.cmds:
         if link.sock is None and c not in ("reconnect",):
             link.accept()
-        do(link, c)
+        try:
+            do(link, c)
+        except (socket.timeout, ConnectionError, OSError) as e:
+            # One retry for commands that are safe to repeat: close, let the
+            # DSi dial again, run the command again.
+            if c.split(":")[0] not in ("ping", "ls", "pull", "logs", "push", "screen", "mkdir"):
+                raise
+            print(f"[link] {c.split(':')[0]}: {type(e).__name__}; reconnect and retry once")
+            try:
+                link.sock.close()
+            except Exception:
+                pass
+            link.sock = None
+            link.accept()
+            do(link, c)
     link.close()
 
 

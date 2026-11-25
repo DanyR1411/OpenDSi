@@ -1,10 +1,36 @@
 // OpenDSi GBA core: memory bus, I/O, DMA, timers, video timing. Clean-room.
+#include <stdlib.h>
 #include <string.h>
 #include "gba.h"
 
 #if defined(ARM9) && defined(__NDS__)
-#pragma GCC optimize("O3")
+#pragma GCC optimize("O3", "no-tree-loop-distribute-patterns")  // no memcpy/memset calls
 #endif
+
+bool gba_mem_alloc(gba_t *g)
+{
+    g->ewram = aligned_alloc(32, GBA_EWRAM_SIZE);
+    g->iwram = aligned_alloc(32, GBA_IWRAM_SIZE);
+    g->vram  = aligned_alloc(32, GBA_VRAM_SIZE);
+    g->sram  = aligned_alloc(32, GBA_SRAM_SIZE);
+    g->bios  = aligned_alloc(32, GBA_BIOS_SIZE);
+    if (!g->ewram || !g->iwram || !g->vram || !g->sram || !g->bios) {
+        gba_mem_free(g);
+        return false;
+    }
+    memset(g->ewram, 0, GBA_EWRAM_SIZE);
+    memset(g->iwram, 0, GBA_IWRAM_SIZE);
+    memset(g->vram, 0, GBA_VRAM_SIZE);
+    memset(g->sram, 0, GBA_SRAM_SIZE);
+    memset(g->bios, 0, GBA_BIOS_SIZE);
+    return true;
+}
+
+void gba_mem_free(gba_t *g)
+{
+    free(g->ewram); free(g->iwram); free(g->vram); free(g->sram); free(g->bios);
+    g->ewram = g->iwram = g->vram = g->sram = g->bios = NULL;
+}
 
 #define CYC_LINE   1232
 #define CYC_HDRAW  960
@@ -46,7 +72,7 @@ static void dma_run(gba_t *g, int n)
     if ((cnt & (1 << 9)) && timing != 0) {                  // repeat
         g->dma_cnt[n] = IO16(g, 0xB8 + 12 * n) & dma_count_mask[n];
         if (dctl == 3) {
-            u32 dad; memcpy(&dad, &g->io[0xB4 + 12 * n], 4);
+            u32 dad = *(const u32a *)&g->io[0xB4 + 12 * n];
             g->dma_dst[n] = dad;
         }
     } else {
@@ -67,8 +93,8 @@ static void dma_control_write(gba_t *g, int n, u16 old, u16 v)
 {
     if ((v & 0x8000) && !(old & 0x8000)) {                  // enable edge: latch
         u32 sad, dad;
-        memcpy(&sad, &g->io[0xB0 + 12 * n], 4);
-        memcpy(&dad, &g->io[0xB4 + 12 * n], 4);
+        sad = *(const u32a *)&g->io[0xB0 + 12 * n];
+        dad = *(const u32a *)&g->io[0xB4 + 12 * n];
         g->dma_src[n] = sad & (n == 0 ? 0x07FFFFFF : 0x0FFFFFFF);
         g->dma_dst[n] = dad & (n == 3 ? 0x0FFFFFFF : 0x07FFFFFF);
         g->dma_cnt[n] = IO16(g, 0xB8 + 12 * n) & dma_count_mask[n];
@@ -177,6 +203,7 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
 
 GBA_HOT void gba_sync(gba_t *g)
 {
+    g->brk = 1;
     if (g->tick_pending) {
         u32 p = g->tick_pending;
         g->tick_pending = 0;               // first: gba_tick can do DMA to I/O
@@ -185,7 +212,7 @@ GBA_HOT void gba_sync(gba_t *g)
     g->next_event = gba_event_dist(g);
 }
 
-bool gba_irq_pending(gba_t *g)
+GBA_HOT bool gba_irq_pending(gba_t *g)
 {
     return (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF) != 0;
 }
@@ -276,7 +303,7 @@ static void flash_write(gba_t *g, u32 a, u8 v)
             else if (v == 0x80) g->flash_cmd = 0x80;
             else if (v == 0xA0 || v == 0xB0) g->flash_cmd = v;
             else if (v == 0x10 && g->flash_cmd == 0x80) {
-                memset(g->sram, 0xFF, sizeof(g->sram));
+                memset(g->sram, 0xFF, GBA_SRAM_SIZE);
                 g->flash_cmd = 0;
             }
         } else if (v == 0x30 && g->flash_cmd == 0x80) {     // sector erase
@@ -406,17 +433,17 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
     g->mem_writes++;
     a &= ~1u;
     switch (a >> 24) {
-    case 0x02: memcpy(&g->ewram[a & 0x3FFFE], &v, 2); return;
-    case 0x03: memcpy(&g->iwram[a & 0x7FFE], &v, 2); return;
+    case 0x02: *(u16a *)&g->ewram[a & 0x3FFFE] = v; return;
+    case 0x03: *(u16a *)&g->iwram[a & 0x7FFE] = v; return;
     case 0x04:
         gba_sync(g);
         io_write16(g, a & 0x3FF, v);
         io_notify(g, a, v, 2);
         g->next_event = gba_event_dist(g);
         return;
-    case 0x05: memcpy(&g->pal[a & 0x3FE], &v, 2); return;
-    case 0x06: memcpy(&g->vram[vram_off(a)], &v, 2); return;
-    case 0x07: memcpy(&g->oam[a & 0x3FE], &v, 2); return;
+    case 0x05: *(u16a *)&g->pal[a & 0x3FE] = v; return;
+    case 0x06: *(u16a *)&g->vram[vram_off(a) & ~1u] = v; return;
+    case 0x07: *(u16a *)&g->oam[a & 0x3FE] = v; return;
     case 0x0E: case 0x0F: flash_write(g, a, (u8)v); return;
     default: return;
     }

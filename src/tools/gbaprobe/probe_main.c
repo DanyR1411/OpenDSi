@@ -1,3 +1,4 @@
+#include <time.h>
 // OpenDSi GBA boot probe (Mac host build). Clean-room code.
 // Usage: gbaprobe <rom.gba> [frames] [io_trace_limit]
 // Output lines: "<TAG> key=value ..." like the OpenDSi device logs.
@@ -7,7 +8,7 @@
 #include <zlib.h>
 #include "../../gbacore/gba.h"
 
-void gba_render(const gba_t *g, u16 *fb);
+void gba_render(const gba_t *g, u16 *fb, int stride, u16 or_mask);
 
 static void png_be32(FILE *f, u32 v) { u8 b[4] = { v >> 24, v >> 16, v >> 8, v }; fwrite(b, 1, 4, f); }
 static void png_chunk(FILE *f, const char *t, const u8 *d, u32 n)
@@ -122,16 +123,32 @@ static u32 hash(const u8 *d, size_t n)
     return h;
 }
 
+static uLong fbh_crc; static unsigned long long fbh_ns; static unsigned fbh_n;
+
 static void on_frame(void *ctx, u32 frame)
 {
     probe_t *p = ctx;
     gba_t *g = p->g;
+    // FBHASH=N: render every Nth frame, chain a hash of all framebuffers and
+    // time the renderer (exactness check for renderer changes).
+    static int fbh_every = -1;
+    if (fbh_every < 0) fbh_every = getenv("FBHASH") ? atoi(getenv("FBHASH")) : 0;
+    if (fbh_every > 0 && frame % (u32)fbh_every == 0) {
+        static u16 fbh[240 * 160];
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        gba_render(g, fbh, 240, 0);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        fbh_ns += (t1.tv_sec - t0.tv_sec) * 1000000000ull + (t1.tv_nsec - t0.tv_nsec);
+        fbh_n++;
+        fbh_crc = crc32(fbh_crc, (const Bytef *)fbh, sizeof(fbh));
+    }
     if (snap_list[0]) {
         char key[16];
         snprintf(key, sizeof(key), ",%u,", frame);
         if (strstr(snap_list, key)) {
             static u16 fb[240 * 160];
-            gba_render(g, fb);
+            gba_render(g, fb, 240, 0);
             char path[400];
             snprintf(path, sizeof(path), "%s/frame_%05u.png", snap_dir, frame);
             write_png(path, fb);
@@ -147,7 +164,7 @@ static void on_frame(void *ctx, u32 frame)
         printf("FRAME n=%u dispcnt=%04x forced_blank=%d bldcnt=%04x bldy=%02x backdrop=%04x "
                "vram_hash=%08x pal_hash=%08x pc=%08x ins=%llu\n", frame, dc, fb,
                IO16(g, 0x50), IO16(g, 0x54) & 0x1F, g->pal[0] | g->pal[1] << 8,
-               hash(g->vram, sizeof(g->vram)), hash(g->pal, sizeof(g->pal)), g->r[15],
+               hash(g->vram, GBA_VRAM_SIZE), hash(g->pal, sizeof(g->pal)), g->r[15],
                (unsigned long long)g->instructions);
 }
 
@@ -184,11 +201,12 @@ int main(int argc, char **argv)
     fseek(f, 0, SEEK_SET);
     static gba_t g;
     memset(&g, 0, sizeof(g));
+    if (!gba_mem_alloc(&g)) { fprintf(stderr, "out of memory\n"); return 1; }
     g.rom = malloc(size);
     g.rom_size = (u32)size;
     if (fread(g.rom, 1, size, f) != (size_t)size) { perror("read"); return 1; }
     fclose(f);
-    memset(g.sram, 0xFF, sizeof(g.sram));
+    memset(g.sram, 0xFF, GBA_SRAM_SIZE);
     if (getenv("PAGED")) {
         backing = g.rom;
         g.rom = NULL;
@@ -226,14 +244,15 @@ int main(int argc, char **argv)
         h = crc32(h, (const Bytef *)g.r, sizeof(g.r));
         h = crc32(h, (const Bytef *)&g.cpsr, 4);
         h = crc32(h, (const Bytef *)&g.cycles, sizeof(g.cycles));
-        h = crc32(h, g.ewram, sizeof(g.ewram));
-        h = crc32(h, g.iwram, sizeof(g.iwram));
+        h = crc32(h, g.ewram, GBA_EWRAM_SIZE);
+        h = crc32(h, g.iwram, GBA_IWRAM_SIZE);
         h = crc32(h, g.io, sizeof(g.io));
         h = crc32(h, g.pal, sizeof(g.pal));
-        h = crc32(h, g.vram, sizeof(g.vram));
+        h = crc32(h, g.vram, GBA_VRAM_SIZE);
         h = crc32(h, g.oam, sizeof(g.oam));
-        h = crc32(h, g.sram, sizeof(g.sram));
+        h = crc32(h, g.sram, GBA_SRAM_SIZE);
         printf("STATE_HASH crc=%08lx cycles=%llu\n", (unsigned long)h, (unsigned long long)g.cycles);
+        if (fbh_n) printf("FB_HASH crc=%08lx renders=%u us_per_render=%llu\n", (unsigned long)fbh_crc, fbh_n, fbh_ns / fbh_n / 1000);
         fprintf(stderr, "SPIN_SKIPPED %llu\n", (unsigned long long)g.spin_skipped);
     }
     printf("IRQSTATE IE=%04x IF=%04x IME=%04x DISPSTAT=%04x cpsr=%08x user_handler=%08x bios_if=%04x\n",

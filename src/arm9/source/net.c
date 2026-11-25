@@ -425,6 +425,8 @@ static void join_ap(void)
 
 #define CONNECT_TIMEOUT_MS 5000
 
+static bool ever_linked;   // a link came up in this session
+
 static void connect_failed(int err)
 {
     static int fails;
@@ -433,9 +435,15 @@ static void connect_failed(int err)
                 cfg_host, cfg_port, err, fails);
     closesocket(sock);
     sock = -1;
+    // A reset/refused reply proves the IP path works (the Mac only does not
+    // listen). Measured 2026-11-25: the fallback fired after 2 resets + 1
+    // timeout and rebooted for nothing.
+    static bool path_ok;
+    if (err == ECONNRESET || err == ECONNREFUSED || ever_linked)
+        path_ok = true;
     // Safety: a bad static IP must never lock us out. After 3 failed
     // connects, drop the static IP and join again with DHCP.
-    if (cfg_ip[0] && fails >= 3 && (err == EHOSTUNREACH || err == ETIMEDOUT)) {
+    if (cfg_ip[0] && !path_ok && fails >= 3 && (err == EHOSTUNREACH || err == ETIMEDOUT)) {
         BOOTLOG("NET", "state=static_ip_fallback reason=connect_failed errno=%d", err);
         cfg_ip[0] = 0;
         fails = 0;
@@ -453,6 +461,7 @@ static void link_up(void)
     unsigned long nb = 0;
     ioctl(sock, FIONBIO, &nb);       // back to blocking I/O for the protocol
     st = NS_LINKED;
+    ever_linked = true;
     rxlen = 0;
     struct in_addr ip = { .s_addr = Wifi_GetIP() };
     char me[20];
@@ -547,11 +556,20 @@ static void net_retry(const char *why)
     st = NS_RETRY;
 }
 
+// Quiet mode: no new Wi-Fi join while long SD work runs. Measured on DSi
+// (2026-11-25, twice): a join or rejoin during SD reads stopped ARM7.
+static bool quiet;
+void net_set_quiet(bool on)
+{
+    quiet = on;
+    BOOTLOG("NET", "quiet=%d state=%d", on, (int)st);
+}
+
 void net_poll(void)
 {
     switch (st) {
     case NS_RETRY:
-        if (tm_ms() >= retry_at) {
+        if (!quiet && tm_ms() >= retry_at) {
             scan_start_ms = tm_ms();
             if (have_ap) {
                 // A scan after a disconnect finds 0 APs (measured). Join
@@ -698,6 +716,8 @@ void net_poll(void)
 }
 
 bool net_linked(void) { return st == NS_LINKED; }
+
+bool net_failed_or_waiting(void) { return st == NS_RETRY || st == NS_FAILED || st == NS_OFF; }
 
 // True when no Wi-Fi join is in progress (linked, waiting, failed or off).
 bool net_settled(void)

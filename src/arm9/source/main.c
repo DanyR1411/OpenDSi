@@ -146,7 +146,17 @@ static void video_init(void)
 
 #define GBA_PROBE_FRAMES 1800
 
+static void run_gba_inner(const char *path, bool examine_only, uint32_t frames);
+
+// SD-heavy work: no Wi-Fi join meanwhile (see net_set_quiet).
 static void run_gba(const char *path, bool examine_only, uint32_t frames)
+{
+    net_set_quiet(true);
+    run_gba_inner(path, examine_only, frames);
+    net_set_quiet(false);
+}
+
+static void run_gba_inner(const char *path, bool examine_only, uint32_t frames)
 {
     set_msg("Examine the GBA file. Wait.");
     draw_top();
@@ -245,6 +255,10 @@ static void tools_menu(void)
 // One command per line, run in order. The file is deleted first, so a crash
 // or a RUN cannot repeat it on the next boot.
 //   RUN <path> | EXAMINE <path> | CRASH <arm9undef|arm9abort|arm7|hang>
+void bench_run(void);
+void bench2_run(void);
+void gba_core_bench(void);
+
 static void autorun_one(const char *line)
 {
     BOOTLOG("AUTORUN", "cmd=\"%s\"", line);
@@ -252,6 +266,12 @@ static void autorun_one(const char *line)
         run_file(line + 4, false);
     else if (!strncmp(line, "EXAMINE ", 8))
         run_file(line + 8, true);
+    else if (!strcmp(line, "BENCH"))
+        bench_run();
+    else if (!strcmp(line, "BENCH2"))
+        bench2_run();
+    else if (!strcmp(line, "CORE_BENCH"))
+        gba_core_bench();
     else if (!strncmp(line, "GBAPROBE ", 9)) {
         // GBAPROBE <frames> <path>
         char *sp = strchr(line + 9, ' ');
@@ -350,7 +370,9 @@ int main(int argc, char **argv)
     // after the join ends (max 30 s).
     {
         uint32_t t = tm_ms();
-        while (!net_settled() && tm_ms() - t < 30000) {
+        // Wait for the full link (or a failure/retry state). Measured
+        // 2026-11-25: a run that started during the TCP connect froze ARM7.
+        while (!net_linked() && !net_failed_or_waiting() && tm_ms() - t < 30000) {
             cothread_yield_irq(IRQ_VBLANK);
             net_poll();
             crash_main_beat++;

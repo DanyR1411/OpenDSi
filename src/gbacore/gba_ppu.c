@@ -2,22 +2,29 @@
 // Renders one full frame from the current VRAM/PAL/OAM/I-O state (no
 // per-scanline effects). Modes 0-5, text + affine BGs, normal + affine OBJ,
 // priorities, BLDY brightness fades. No windows, no alpha blend yet.
+//
+// Speed: each line is built in a stack buffer and written once to the
+// output (stride + OR mask, so the DS can render straight into VRAM).
+// Text BGs decode one map entry per 8 pixels; affine BGs step the matrix
+// incrementally; OAM is decoded once per frame.
 #include <string.h>
 #include "gba.h"
+
+#if defined(ARM9) && defined(__NDS__)
+#pragma GCC optimize("O3", "no-tree-loop-distribute-patterns")  // no memcpy/memset calls
+#endif
 
 #define W 240
 #define H 160
 
-static inline u16 pal16(const gba_t *g, u32 i) { return g->pal[i * 2] | g->pal[i * 2 + 1] << 8; }
+static inline u16 pal16(const gba_t *g, u32 i) { return *(const u16a *)&g->pal[i * 2]; }
 
-static void put(u16 *line, u8 *prio, int x, u16 c, int p)
-{
-    if (x < 0 || x >= W) return;
-    if (p <= prio[x]) { line[x] = c; prio[x] = (u8)p; }
-}
+// Layer priority rule (same as before): a pixel with value p is written if
+// p <= prio[x]. BG value = prio*2+1, OBJ value = prio*2. BGs draw 3..0,
+// OBJs 127..0, so lower indexes win ties.
+#define PUT(x, c, p) do { if ((p) <= prio[x]) { line[x] = (c); prio[x] = (u8)(p); } } while (0)
 
-// Text BG pixel. Returns false if transparent.
-static bool text_px(const gba_t *g, int bg, int x, int y, u16 *out)
+static void text_line(const gba_t *g, int bg, int y, u16 *line, u8 *prio, int p)
 {
     u16 cnt = IO16(g, 0x08 + 2 * bg);
     int hofs = IO16(g, 0x10 + 4 * bg) & 0x1FF, vofs = IO16(g, 0x12 + 4 * bg) & 0x1FF;
@@ -25,148 +32,211 @@ static bool text_px(const gba_t *g, int bg, int x, int y, u16 *out)
     bool c256 = cnt & 0x80;
     int size = cnt >> 14;
     int wpx = (size & 1) ? 512 : 256, hpx = (size & 2) ? 512 : 256;
-    int px = (x + hofs) & (wpx - 1), py = (y + vofs) & (hpx - 1);
-    int sb = 0;
-    if (px >= 256) { sb += 1; px -= 256; }
-    if (py >= 256) { sb += (wpx == 512) ? 2 : 1; py -= 256; }
-    u32 se_addr = sbase + sb * 0x800 + ((py >> 3) * 32 + (px >> 3)) * 2;
-    if (se_addr + 1 >= sizeof(g->vram)) return false;
-    u16 se = g->vram[se_addr] | g->vram[se_addr + 1] << 8;
-    int tile = se & 0x3FF, tx = px & 7, ty = py & 7;
-    if (se & 0x400) tx = 7 - tx;
-    if (se & 0x800) ty = 7 - ty;
-    u32 ci;
-    if (c256) {
-        u32 a = cbase + tile * 64 + ty * 8 + tx;
-        if (a >= 0x10000) return false;
-        ci = g->vram[a];
-        if (!ci) return false;
-        *out = pal16(g, ci);
-    } else {
-        u32 a = cbase + tile * 32 + ty * 4 + tx / 2;
-        if (a >= 0x10000) return false;
-        ci = (g->vram[a] >> ((tx & 1) * 4)) & 15;
-        if (!ci) return false;
-        *out = pal16(g, (se >> 12) * 16 + ci);
+    int py = (y + vofs) & (hpx - 1);
+    u32 row_sb = 0;
+    if (py >= 256) { row_sb = (wpx == 512) ? 2 : 1; py -= 256; }
+    const u8 *vram = g->vram;
+    int x = 0;
+    while (x < W) {
+        int px = (x + hofs) & (wpx - 1);
+        u32 sb = row_sb;
+        int lpx = px;
+        if (lpx >= 256) { sb += 1; lpx -= 256; }
+        int run = 8 - (lpx & 7);                      // pixels left in this tile
+        if (run > W - x) run = W - x;
+        u32 se_addr = sbase + sb * 0x800 + ((py >> 3) * 32 + (lpx >> 3)) * 2;
+        if (se_addr + 1 >= GBA_VRAM_SIZE) { x += run; continue; }
+        u16 se = vram[se_addr] | vram[se_addr + 1] << 8;
+        int tile = se & 0x3FF;
+        int ty = (se & 0x800) ? 7 - (py & 7) : (py & 7);
+        bool hf = se & 0x400;
+        int tx0 = lpx & 7;
+        if (c256) {
+            u32 rowa = cbase + tile * 64 + ty * 8;
+            for (int i = 0; i < run; i++, x++) {
+                int tx = hf ? 7 - (tx0 + i) : tx0 + i;
+                u32 a = rowa + tx;
+                if (a >= 0x10000) continue;
+                u32 ci = vram[a];
+                if (ci) PUT(x, pal16(g, ci), p);
+            }
+        } else {
+            u32 rowa = cbase + tile * 32 + ty * 4;
+            u32 pb = (se >> 12) * 16;
+            for (int i = 0; i < run; i++, x++) {
+                int tx = hf ? 7 - (tx0 + i) : tx0 + i;
+                u32 a = rowa + tx / 2;
+                if (a >= 0x10000) continue;
+                u32 ci = (vram[a] >> ((tx & 1) * 4)) & 15;
+                if (ci) PUT(x, pal16(g, pb + ci), p);
+            }
+        }
     }
-    return true;
 }
 
-static bool affine_px(const gba_t *g, int bg, int x, int y, u16 *out)
+static void affine_line(const gba_t *g, int bg, int y, u16 *line, u8 *prio, int p)
 {
     u16 cnt = IO16(g, 0x08 + 2 * bg);
     int o = bg == 2 ? 0x20 : 0x30;
     s16 pa = (s16)IO16(g, o), pb = (s16)IO16(g, o + 2), pc = (s16)IO16(g, o + 4), pd = (s16)IO16(g, o + 6);
-    s32 rx = (s32)((*(u32 *)&g->io[o + 8]) << 4) >> 4, ry = (s32)((*(u32 *)&g->io[o + 12]) << 4) >> 4;
+    s32 rx = (s32)((*(const u32a *)&g->io[o + 8]) << 4) >> 4;
+    s32 ry = (s32)((*(const u32a *)&g->io[o + 12]) << 4) >> 4;
     int size = 128 << (cnt >> 14);
-    s32 tx = (rx + pa * x + pb * y) >> 8, ty = (ry + pc * x + pd * y) >> 8;
-    if (cnt & 0x2000) { tx &= size - 1; ty &= size - 1; }
-    else if (tx < 0 || ty < 0 || tx >= size || ty >= size) return false;
+    bool wrap = cnt & 0x2000;
     u32 cbase = ((cnt >> 2) & 3) * 0x4000, sbase = ((cnt >> 8) & 31) * 0x800;
-    u8 tile = g->vram[sbase + (ty >> 3) * (size >> 3) + (tx >> 3)];
-    u8 ci = g->vram[(cbase + tile * 64 + (ty & 7) * 8 + (tx & 7)) & 0xFFFF];
-    if (!ci) return false;
-    *out = pal16(g, ci);
-    return true;
+    s32 sx = rx + pb * y, sy = ry + pd * y;           // x = 0
+    const u8 *vram = g->vram;
+    for (int x = 0; x < W; x++, sx += pa, sy += pc) {
+        s32 tx = sx >> 8, ty = sy >> 8;
+        if (wrap) { tx &= size - 1; ty &= size - 1; }
+        else if (tx < 0 || ty < 0 || tx >= size || ty >= size) continue;
+        u8 tile = vram[sbase + (ty >> 3) * (size >> 3) + (tx >> 3)];
+        u8 ci = vram[(cbase + tile * 64 + (ty & 7) * 8 + (tx & 7)) & 0xFFFF];
+        if (ci) PUT(x, pal16(g, ci), p);
+    }
 }
 
-static const int obj_w[3][4] = { {8,16,32,64}, {16,32,32,64}, {8,8,16,32} };
-static const int obj_h[3][4] = { {8,16,32,64}, {8,8,16,32}, {16,32,32,64} };
+static const u8 obj_w[3][4] = { {8,16,32,64}, {16,32,32,64}, {8,8,16,32} };
+static const u8 obj_h[3][4] = { {8,16,32,64}, {8,8,16,32}, {16,32,32,64} };
 
-static void draw_objs(const gba_t *g, int y, u16 *line, u8 *prio)
+typedef struct {
+    s16 ox, oy, bw, bh;
+    u8 w, h, pr, pb, c256, aff, hf, vf;
+    u16 tile;
+    s16 pa, pbm, pc, pd;
+} obj_t;
+
+static int decode_objs(const gba_t *g, obj_t *list)
 {
-    u16 dc = IO16(g, 0);
-    bool map1d = dc & 0x40;
-    u32 obase = (dc & 7) >= 3 ? 0x14000 : 0x10000;
-    for (int i = 127; i >= 0; i--) {
-        u16 a0 = g->oam[i * 8] | g->oam[i * 8 + 1] << 8;
-        u16 a1 = g->oam[i * 8 + 2] | g->oam[i * 8 + 3] << 8;
-        u16 a2 = g->oam[i * 8 + 4] | g->oam[i * 8 + 5] << 8;
+    int n = 0;
+    for (int i = 127; i >= 0; i--) {                    // draw order: 127 first
+        u16 a0 = *(const u16a *)&g->oam[i * 8];
+        u16 a1 = *(const u16a *)&g->oam[i * 8 + 2];
+        u16 a2 = *(const u16a *)&g->oam[i * 8 + 4];
         bool aff = a0 & 0x100, dbl = aff && (a0 & 0x200);
-        if (!aff && (a0 & 0x200)) continue;                 // hidden
+        if (!aff && (a0 & 0x200)) continue;             // hidden
         int shape = a0 >> 14, sz = a1 >> 14;
         if (shape == 3) continue;
-        int w = obj_w[shape][sz], h = obj_h[shape][sz];
-        int bw = dbl ? 2 * w : w, bh = dbl ? 2 * h : h;
+        obj_t *o = &list[n++];
+        o->w = obj_w[shape][sz]; o->h = obj_h[shape][sz];
+        o->bw = dbl ? 2 * o->w : o->w; o->bh = dbl ? 2 * o->h : o->h;
         int oy = a0 & 0xFF; if (oy >= 160) oy -= 256;
         int ox = a1 & 0x1FF; if (ox >= 240) ox -= 512;
-        if (y < oy || y >= oy + bh) continue;
-        bool c256 = a0 & 0x2000;
-        int tile = a2 & 0x3FF, pr = (a2 >> 10) & 3, pb = a2 >> 12;
-        s16 pa = 256, pbm = 0, pc = 0, pd = 256;
+        o->ox = (s16)ox; o->oy = (s16)oy;
+        o->c256 = (a0 & 0x2000) != 0;
+        o->tile = a2 & 0x3FF; o->pr = (a2 >> 10) & 3; o->pb = a2 >> 12;
+        o->aff = aff; o->hf = (a1 & 0x1000) != 0; o->vf = (a1 & 0x2000) != 0;
+        o->pa = 256; o->pbm = 0; o->pc = 0; o->pd = 256;
         if (aff) {
             int grp = (a1 >> 9) & 31;
-            pa = (s16)(g->oam[grp * 32 + 6] | g->oam[grp * 32 + 7] << 8);
-            pbm = (s16)(g->oam[grp * 32 + 14] | g->oam[grp * 32 + 15] << 8);
-            pc = (s16)(g->oam[grp * 32 + 22] | g->oam[grp * 32 + 23] << 8);
-            pd = (s16)(g->oam[grp * 32 + 30] | g->oam[grp * 32 + 31] << 8);
+            o->pa  = *(const s16 *)&g->oam[grp * 32 + 6];
+            o->pbm = *(const s16 *)&g->oam[grp * 32 + 14];
+            o->pc  = *(const s16 *)&g->oam[grp * 32 + 22];
+            o->pd  = *(const s16 *)&g->oam[grp * 32 + 30];
         }
-        for (int bx = 0; bx < bw; bx++) {
-            int sx, sy;
-            if (aff) {
-                int cx = bx - bw / 2, cy = (y - oy) - bh / 2;
-                sx = ((pa * cx + pbm * cy) >> 8) + w / 2;
-                sy = ((pc * cx + pd * cy) >> 8) + h / 2;
+    }
+    return n;
+}
+
+static void obj_line(const gba_t *g, const obj_t *list, int n, int y, u16 *line, u8 *prio)
+{
+    bool map1d = IO16(g, 0) & 0x40;
+    u32 obase = (IO16(g, 0) & 7) >= 3 ? 0x14000 : 0x10000;
+    const u8 *vram = g->vram;
+    for (int k = 0; k < n; k++) {
+        const obj_t *o = &list[k];
+        if (y < o->oy || y >= o->oy + o->bh) continue;
+        int w = o->w, h = o->h, p = o->pr * 2;
+        int stride = o->c256 ? (map1d ? w / 4 : 32) : (map1d ? w / 8 : 32);
+        u32 pal = o->c256 ? 256 : 256 + o->pb * 16;
+        int x0 = o->ox < 0 ? -o->ox : 0;
+        int x1 = o->bw; if (o->ox + x1 > W) x1 = W - o->ox;
+        if (o->aff) {
+            int cy = (y - o->oy) - o->bh / 2;
+            for (int bx = x0; bx < x1; bx++) {
+                int cx = bx - o->bw / 2;
+                int sx = ((o->pa * cx + o->pbm * cy) >> 8) + w / 2;
+                int sy = ((o->pc * cx + o->pd * cy) >> 8) + h / 2;
                 if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue;
-            } else {
-                sx = bx; sy = y - oy;
-                if (a1 & 0x1000) sx = w - 1 - sx;
-                if (a1 & 0x2000) sy = h - 1 - sy;
+                int t = o->c256 ? o->tile + (sy >> 3) * stride + (sx >> 3) * 2
+                                : o->tile + (sy >> 3) * stride + (sx >> 3);
+                u32 addr = obase + (t & 0x3FF) * 32;
+                u32 ci = o->c256 ? vram[(addr + (sy & 7) * 8 + (sx & 7)) % GBA_VRAM_SIZE]
+                                 : (vram[(addr + (sy & 7) * 4 + (sx & 7) / 2) % GBA_VRAM_SIZE] >> ((sx & 1) * 4)) & 15;
+                if (ci) PUT(o->ox + bx, pal16(g, pal + ci), p);
             }
-            int t = c256 ? tile + ((sy >> 3) * (map1d ? w / 4 : 32)) + (sx >> 3) * 2
-                         : tile + ((sy >> 3) * (map1d ? w / 8 : 32)) + (sx >> 3);
-            u32 addr = obase + (t & 0x3FF) * 32;
-            u32 ci;
-            if (c256) ci = g->vram[(addr + (sy & 7) * 8 + (sx & 7)) % sizeof(g->vram)];
-            else ci = (g->vram[(addr + (sy & 7) * 4 + (sx & 7) / 2) % sizeof(g->vram)] >> ((sx & 1) * 4)) & 15;
-            if (!ci) continue;
-            u16 c = c256 ? pal16(g, 256 + ci) : pal16(g, 256 + pb * 16 + ci);
-            put(line, prio, ox + bx, c, pr * 2);            // OBJ wins ties with BG
+        } else {
+            int sy = y - o->oy;
+            if (o->vf) sy = h - 1 - sy;
+            int rowt = o->tile + (sy >> 3) * stride;
+            for (int bx = x0; bx < x1; bx++) {
+                int sx = o->hf ? w - 1 - bx : bx;
+                int t = o->c256 ? rowt + (sx >> 3) * 2 : rowt + (sx >> 3);
+                u32 addr = obase + (t & 0x3FF) * 32;
+                u32 ci = o->c256 ? vram[(addr + (sy & 7) * 8 + (sx & 7)) % GBA_VRAM_SIZE]
+                                 : (vram[(addr + (sy & 7) * 4 + (sx & 7) / 2) % GBA_VRAM_SIZE] >> ((sx & 1) * 4)) & 15;
+                if (ci) PUT(o->ox + bx, pal16(g, pal + ci), p);
+            }
         }
     }
 }
 
-void gba_render(const gba_t *g, u16 *fb)
+// fb: first pixel of line 0. stride: pixels per output line. or_mask: ORed
+// into every pixel (0x8000 for the DS bitmap "opaque" bit, 0 on the host).
+GBA_HOT void gba_render(const gba_t *g, u16 *fb, int stride, u16 or_mask)
 {
     u16 dc = IO16(g, 0);
     int mode = dc & 7;
-    if (dc & 0x80) {                                        // forced blank: white
-        for (int i = 0; i < W * H; i++) fb[i] = 0x7FFF;
+    if (dc & 0x80) {                                    // forced blank: white
+        u32 v = (u32)(0x7FFF | or_mask) * 0x10001u;
+        for (int y = 0; y < H; y++) {
+            u32 *d = (u32 *)(fb + y * stride);
+            for (int x = 0; x < W / 2; x++) d[x] = v;
+        }
         return;
     }
+    static obj_t objs[128];
+    int nobj = (dc & 0x1000) ? decode_objs(g, objs) : 0;
+    u16 bc = IO16(g, 0x50);
+    int eff = (bc >> 6) & 3, ey = IO16(g, 0x54) & 31;
+    if (ey > 16) ey = 16;
+    bool fade = (eff == 2 || eff == 3) && ey;
+    u16 back = pal16(g, 0);
     for (int y = 0; y < H; y++) {
-        u16 *line = fb + y * W;
-        u8 prio[W];
-        u16 back = pal16(g, 0);
-        for (int x = 0; x < W; x++) { line[x] = back; prio[x] = 0xFF; }
+        u16 line[W] __attribute__((aligned(4)));
+        u8 prio[W] __attribute__((aligned(4)));
+        u32 b2 = back * 0x10001u;
+        for (int x = 0; x < W / 2; x++) { ((u32 *)line)[x] = b2; ((u32 *)prio)[x / 2] = 0xFFFFFFFFu; }
         for (int bg = 3; bg >= 0; bg--) {
             if (!(dc & (0x100 << bg))) continue;
             int p = (IO16(g, 0x08 + 2 * bg) & 3) * 2 + 1;
-            for (int x = 0; x < W; x++) {
-                u16 c;
-                bool ok = false;
-                if (mode == 0 || (mode == 1 && bg < 2)) ok = text_px(g, bg, x, y, &c);
-                else if ((mode == 1 && bg == 2) || (mode == 2 && bg >= 2)) ok = affine_px(g, bg, x, y, &c);
-                else if (mode == 3 && bg == 2) { u32 a = (y * W + x) * 2; c = g->vram[a] | g->vram[a + 1] << 8; ok = true; }
-                else if (mode == 4 && bg == 2) { u32 a = ((dc & 0x10) ? 0xA000 : 0) + y * W + x; u8 i = g->vram[a]; c = pal16(g, i); ok = i != 0; }
-                else if (mode == 5 && bg == 2 && x < 160 && y < 128) { u32 a = ((dc & 0x10) ? 0xA000 : 0) + (y * 160 + x) * 2; c = g->vram[a] | g->vram[a + 1] << 8; ok = true; }
-                if (ok) put(line, prio, x, c, p);
+            if (mode == 0 || (mode == 1 && bg < 2)) text_line(g, bg, y, line, prio, p);
+            else if ((mode == 1 && bg == 2) || (mode == 2 && bg >= 2)) affine_line(g, bg, y, line, prio, p);
+            else if (mode == 3 && bg == 2) {
+                const u16 *s = (const u16 *)&g->vram[y * W * 2];
+                for (int x = 0; x < W; x++) PUT(x, s[x], p);
+            } else if (mode == 4 && bg == 2) {
+                const u8 *s = &g->vram[((dc & 0x10) ? 0xA000 : 0) + y * W];
+                for (int x = 0; x < W; x++) { u8 i = s[x]; if (i) PUT(x, pal16(g, i), p); }
+            } else if (mode == 5 && bg == 2 && y < 128) {
+                const u16 *s = (const u16 *)&g->vram[((dc & 0x10) ? 0xA000 : 0) + y * 160 * 2];
+                for (int x = 0; x < 160; x++) PUT(x, s[x], p);
             }
         }
-        if (dc & 0x1000) draw_objs(g, y, line, prio);
-        // Brightness fade (BLDCNT effect 2 = lighten, 3 = darken). Approximation:
-        // applied to all pixels, not only to the 1st-target layers.
-        u16 bc = IO16(g, 0x50);
-        int eff = (bc >> 6) & 3, ey = IO16(g, 0x54) & 31;
-        if (ey > 16) ey = 16;
-        if ((eff == 2 || eff == 3) && ey) {
+        if (nobj) obj_line(g, objs, nobj, y, line, prio);
+        u16 *d = fb + y * stride;
+        if (fade) {
             for (int x = 0; x < W; x++) {
                 u16 c = line[x];
                 int r = c & 31, gg = (c >> 5) & 31, b = (c >> 10) & 31;
                 if (eff == 2) { r += (31 - r) * ey / 16; gg += (31 - gg) * ey / 16; b += (31 - b) * ey / 16; }
                 else { r -= r * ey / 16; gg -= gg * ey / 16; b -= b * ey / 16; }
-                line[x] = (u16)(r | gg << 5 | b << 10);
+                d[x] = (u16)(r | gg << 5 | b << 10) | or_mask;
             }
+        } else {
+            u32 m = (u32)or_mask * 0x10001u;
+            u32 *dw = (u32 *)d;
+            for (int x = 0; x < W / 2; x++) dw[x] = ((u32 *)line)[x] | m;
         }
     }
 }

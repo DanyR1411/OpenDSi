@@ -62,14 +62,14 @@ typedef struct {
     // is NULL; rom_miss() loads the page and returns its pointer.
     u8 *rom_pages[512];
     u8 *(*rom_miss)(void *ctx, u32 page);
-    u8 ewram[256 * 1024] __attribute__((aligned(4)));
-    u8 iwram[32 * 1024] __attribute__((aligned(4)));
+    u8 *ewram;             // 256 * 1024 bytes, separate buffer (gba_mem_alloc)
+    u8 *iwram;             // 32 * 1024 bytes, separate buffer (gba_mem_alloc)
     u8 io[0x400] __attribute__((aligned(4)));
     u8 pal[1024] __attribute__((aligned(4)));
-    u8 vram[96 * 1024] __attribute__((aligned(4)));
+    u8 *vram;             // 96 * 1024 bytes, separate buffer (gba_mem_alloc)
     u8 oam[1024] __attribute__((aligned(4)));
-    u8 sram[128 * 1024];   // flash 1M max
-    u8 bios[16 * 1024];    // synthetic HLE BIOS (IRQ stub only)
+    u8 *sram;             // 128 * 1024 bytes, separate buffer (gba_mem_alloc)   // flash 1M max
+    u8 *bios;             // 16 * 1024 bytes, separate buffer (gba_mem_alloc)    // synthetic HLE BIOS (IRQ stub only)
 
     // flash state machine
     int flash_state;
@@ -92,8 +92,14 @@ typedef struct {
     // Spin-loop skip (see gba_run). epoch changes at each event, I/O write,
     // IRQ flag change, timer read and BIOS call; mem_writes at each CPU write.
     u32 epoch, mem_writes;
+    u8 brk;                // leave the inner loop (IRQ/halt/limit state may change)
     u32 spin_pc, spin_epoch, spin_writes, spin_cpsr, spin_r[15];
     u64 spin_cycles, spin_ins, spin_skipped;
+    // Optional profile (host or DS): raw clock ticks around the halt path and
+    // the event sync. NULL = off.
+    u32 (*prof_ticks)(void);
+    u64 prof_halt, prof_sync;
+    u32 prof_events, prof_halts;
     u32 vcount;
     u32 frames;
 
@@ -134,6 +140,17 @@ void gba_bios_init(gba_t *g);
 // Aligned word/halfword access to byte arrays (no strict-aliasing fault).
 typedef u32 __attribute__((may_alias, aligned(4))) u32a;
 typedef u16 __attribute__((may_alias, aligned(2))) u16a;
+
+#define GBA_EWRAM_SIZE (256 * 1024)
+#define GBA_IWRAM_SIZE (32 * 1024)
+#define GBA_VRAM_SIZE  (96 * 1024)
+#define GBA_SRAM_SIZE  (128 * 1024)
+#define GBA_BIOS_SIZE  (16 * 1024)
+
+// The large memories are separate buffers, so the core struct (registers,
+// I/O, palette, OAM, page table) is small enough for DTCM on the DS.
+bool gba_mem_alloc(gba_t *g);
+void gba_mem_free(gba_t *g);
 
 #define IO16(g, off) (*(u16 *)&(g)->io[(off)])
 

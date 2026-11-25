@@ -333,7 +333,7 @@ static u32 do_swi(gba_t *g, u32 num, u32 pc, u32 next, u32 op)
 }
 
 // ------------------------------------------------------------------ ARM ---
-GBA_HOT static u32 exec_arm(gba_t *g, u32 pc, u32 op)
+static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 op)
 {
     u32 next = pc + 4;
     g->r[15] = pc + 8;
@@ -506,8 +506,15 @@ GBA_HOT static u32 exec_arm(gba_t *g, u32 pc, u32 op)
         return next;
     }
 not_dp:
+    switch ((op >> 25) & 7) {                   // direct jump per group
+    case 2: case 3: goto arm_ldr;
+    case 4: goto arm_ldm;
+    case 5: goto arm_b;
+    default: break;
+    }
     // LDR / STR
     if ((op & 0x0C000000) == 0x04000000) {
+    arm_ldr:;
         if ((op & 0x02000010) == 0x02000010) {
             stop(g, STOP_UNDEFINED, pc, op, "undefined ARM instruction");
             return pc;
@@ -541,6 +548,7 @@ not_dp:
     }
     // LDM / STM
     if ((op & 0x0E000000) == 0x08000000) {
+    arm_ldm:;
         int rn = (op >> 16) & 15;
         bool P = op & (1 << 24), U = op & (1 << 23), S = op & (1 << 22),
              W = op & (1 << 21), L = op & (1 << 20);
@@ -578,6 +586,7 @@ not_dp:
     }
     // B / BL
     if ((op & 0x0E000000) == 0x0A000000) {
+    arm_b:;
         s32 off = (s32)(op << 8) >> 6;
         if (op & (1 << 24)) g->r[14] = next;
         return pc + 8 + off;
@@ -593,7 +602,7 @@ not_dp:
 // ---------------------------------------------------------------- Thumb ---
 // Thumb decoder. One 256-way jump table on the top opcode byte (all Thumb
 // formats split on byte boundaries): no nested decode for the hot formats.
-static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
+static inline __attribute__((always_inline)) u32 exec_thumb(gba_t *g, u32 pc, u16 op)
 {
     u32 next = pc + 2;
     g->r[15] = pc + 4;
@@ -885,8 +894,15 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                     same = g->r[i] == g->spin_r[i];
                 if (same) {
                     u32 C = (u32)(g->cycles - g->spin_cycles), n = (u32)(g->instructions - g->spin_ins);
-                    if (C && n && g->tick_pending < g->next_event) {
-                        u32 k = (g->next_event - g->tick_pending - 1) / C;
+                    u32 lim = g->next_event;
+                    u32 obs = gba_obs_dist(g);           // a polling loop sees these
+                    if (obs < lim) lim = obs;
+                    if (g->tick_pending >= obs) {
+                        // An observable change is due (no event there now):
+                        // make it real; detection starts again after it.
+                        gba_sync(g);
+                    } else if (C && n && g->tick_pending < lim) {
+                        u32 k = (lim - g->tick_pending - 1) / C;
                         u64 room = max_instructions - g->instructions;
                         if ((u64)k * n >= room) k = room > n ? (u32)((room - 1) / n) : 0;
                         if (k) {

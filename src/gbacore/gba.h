@@ -126,7 +126,8 @@ void gba_write8(gba_t *g, u32 a, u8 v);
 void gba_write16(gba_t *g, u32 a, u16 v);
 void gba_write32(gba_t *g, u32 a, u32 v);
 void gba_tick(gba_t *g, u32 cycles);
-u32  gba_event_dist(gba_t *g);  // cycles to the next video/timer event (>= 1)
+u32  gba_event_dist(gba_t *g);
+u32  gba_obs_dist(gba_t *g);    // cycles to the next change visible by an I/O read  // cycles to the next video/timer event (>= 1)
 void gba_sync(gba_t *g);        // give pending cycles to gba_tick now       // video, timers, DMA timing, IRQ flags
 bool gba_irq_pending(gba_t *g);
 

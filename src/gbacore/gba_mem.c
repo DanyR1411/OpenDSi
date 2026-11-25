@@ -143,15 +143,19 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
     timers_tick(g, cyc);
     u16 *stat = &IO16(g, 0x004);
     g->line_cycle += cyc;
-    if (g->line_cycle >= CYC_HDRAW && !(*stat & 2)) {
-        *stat |= 2;                                         // HBlank start
-        g->epoch++;
-        if (*stat & 0x10)
-            irq_raise(g, 1);
-        if (g->vcount < 160)
-            dma_trigger(g, 2);
-    }
-    while (g->line_cycle >= CYC_LINE) {
+    // Each line in the span: HBlank start, then line end (a span can cover
+    // many lines when events are skipped, see gba_event_dist).
+    for (;;) {
+        if (g->line_cycle >= CYC_HDRAW && !(*stat & 2)) {
+            *stat |= 2;                                     // HBlank start
+            g->epoch++;
+            if (*stat & 0x10)
+                irq_raise(g, 1);
+            if (g->vcount < 160)
+                dma_trigger(g, 2);
+        }
+        if (g->line_cycle < CYC_LINE)
+            break;
         g->line_cycle -= CYC_LINE;
         g->epoch++;
         *stat &= ~2;
@@ -184,7 +188,10 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
 // (HBlank, line end, timer overflow) or before an I/O access. Between events
 // gba_tick() only adds to counters, so the result is identical to a tick
 // after each instruction (checked: state hash, tools/gbaprobe/check.sh).
-GBA_HOT u32 gba_event_dist(gba_t *g)
+// Distance to the next change the CPU could observe by reading I/O (HBlank,
+// line end, any timer overflow). Used by the spin skip: a polling loop must
+// not jump over such a change.
+GBA_HOT u32 gba_obs_dist(gba_t *g)
 {
     u16 stat = IO16(g, 0x004);
     u32 d;
@@ -195,6 +202,54 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
         u16 ctl = IO16(g, 0x102 + 4 * n);
         if (!(ctl & 0x80) || (n > 0 && (ctl & 4)))
             continue;
+        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n];
+        if (t < d) d = (u32)t;
+    }
+    return d ? d : 1;
+}
+
+GBA_HOT u32 gba_event_dist(gba_t *g)
+{
+    u16 stat = IO16(g, 0x004);
+    if (!(stat & 2) && g->line_cycle >= CYC_HDRAW)
+        return 1;                                       // HBlank start is due
+    // HBlank is an event only when it has an effect the CPU can see without
+    // an I/O read (every I/O read syncs first): the HBlank IRQ or HBlank DMA.
+    bool hb = stat & 0x10;
+    for (int n = 0; n < 4 && !hb; n++) {
+        u16 cnt = IO16(g, 0xBA + 12 * n);
+        hb = (cnt & 0x8000) && ((cnt >> 12) & 3) == 2;
+    }
+    u32 d;
+    if (hb) {
+        d = (stat & 2) ? CYC_LINE - g->line_cycle : CYC_HDRAW - g->line_cycle;
+    } else {
+        // Next line that must be an event: 160 (VBlank: IRQ, DMA, frame
+        // count) and the VCount match line when its IRQ is on.
+        u32 lines = (160 + LINES - 1 - g->vcount) % LINES + 1;      // 1..228
+        if (stat & 0x20) {
+            u32 m = (stat >> 8) & 0xFF;
+            if (m < LINES) {
+                u32 lm = (m + LINES - 1 - g->vcount) % LINES + 1;
+                if (lm < lines) lines = lm;
+            }
+        }
+        d = (CYC_LINE - g->line_cycle) + CYC_LINE * (lines - 1);
+    }
+    // Timer overflow is an event only with its IRQ on, or when the next
+    // timer counts its overflows (cascade).
+    for (int n = 0; n < 4; n++) {
+        u16 ctl = IO16(g, 0x102 + 4 * n);
+        if (!(ctl & 0x80) || (n > 0 && (ctl & 4)))
+            continue;
+        bool need = ctl & 0x40;
+        for (int m = n + 1; m < 4 && !need; m++) {
+            u16 c2 = IO16(g, 0x102 + 4 * m);
+            if (!((c2 & 0x80) && (c2 & 4))) break;      // chain ends
+            need = c2 & 0x40;                           // a cascaded timer IRQ
+            if (!need && m == n + 1) need = true;       // keep cascade counts exact
+        }
+        if (!need) continue;
         u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n];
         if (t < d) d = (u32)t;
     }

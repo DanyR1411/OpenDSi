@@ -62,12 +62,12 @@ typedef struct {
     // is NULL; rom_miss() loads the page and returns its pointer.
     u8 *rom_pages[512];
     u8 *(*rom_miss)(void *ctx, u32 page);
-    u8 ewram[256 * 1024];
-    u8 iwram[32 * 1024];
-    u8 io[0x400];
-    u8 pal[1024];
-    u8 vram[96 * 1024];
-    u8 oam[1024];
+    u8 ewram[256 * 1024] __attribute__((aligned(4)));
+    u8 iwram[32 * 1024] __attribute__((aligned(4)));
+    u8 io[0x400] __attribute__((aligned(4)));
+    u8 pal[1024] __attribute__((aligned(4)));
+    u8 vram[96 * 1024] __attribute__((aligned(4)));
+    u8 oam[1024] __attribute__((aligned(4)));
     u8 sram[128 * 1024];   // flash 1M max
     u8 bios[16 * 1024];    // synthetic HLE BIOS (IRQ stub only)
 
@@ -87,6 +87,13 @@ typedef struct {
 
     // video timing
     u32 line_cycle;
+    u32 tick_pending;      // cycles run but not yet given to gba_tick
+    u32 next_event;        // cycles from the last tick to the next event
+    // Spin-loop skip (see gba_run). epoch changes at each event, I/O write,
+    // IRQ flag change, timer read and BIOS call; mem_writes at each CPU write.
+    u32 epoch, mem_writes;
+    u32 spin_pc, spin_epoch, spin_writes, spin_cpsr, spin_r[15];
+    u64 spin_cycles, spin_ins, spin_skipped;
     u32 vcount;
     u32 frames;
 
@@ -110,7 +117,9 @@ u32 gba_read32(gba_t *g, u32 a);
 void gba_write8(gba_t *g, u32 a, u8 v);
 void gba_write16(gba_t *g, u32 a, u16 v);
 void gba_write32(gba_t *g, u32 a, u32 v);
-void gba_tick(gba_t *g, u32 cycles);       // video, timers, DMA timing, IRQ flags
+void gba_tick(gba_t *g, u32 cycles);
+u32  gba_event_dist(gba_t *g);  // cycles to the next video/timer event (>= 1)
+void gba_sync(gba_t *g);        // give pending cycles to gba_tick now       // video, timers, DMA timing, IRQ flags
 bool gba_irq_pending(gba_t *g);
 
 // gba_cpu.c
@@ -121,6 +130,10 @@ void gba_set_mode(gba_t *g, u32 mode);
 // gba_bios.c
 bool gba_hle_swi(gba_t *g, u32 num);       // false = unknown SWI
 void gba_bios_init(gba_t *g);
+
+// Aligned word/halfword access to byte arrays (no strict-aliasing fault).
+typedef u32 __attribute__((may_alias, aligned(4))) u32a;
+typedef u16 __attribute__((may_alias, aligned(2))) u16a;
 
 #define IO16(g, off) (*(u16 *)&(g)->io[(off)])
 

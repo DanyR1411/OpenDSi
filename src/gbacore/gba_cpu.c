@@ -101,8 +101,92 @@ static inline u32 op_sub(gba_t *g, u32 a, u32 b, u32 cin, bool s)
     return op_add(g, a, ~b, cin, s);
 }
 
+
+// ------------------------------------------------ fast memory paths -----
+// Inline paths for ROM pages, EWRAM and IWRAM. All other regions use the
+// full bus functions (I/O sync, flash, VRAM mirror, open bus).
+static inline const u8 *rom_fast(gba_t *g, u32 a, u32 n)
+{
+    u32 o = a & 0x01FFFFFF;
+    if (o + n > g->rom_size) return NULL;
+    if (g->rom) return g->rom + o;
+    const u8 *p = g->rom_pages[o >> 16];
+    return p ? p + (o & 0xFFFF) : NULL;
+}
+
+static inline u32 rd32(gba_t *g, u32 a)
+{
+    a &= ~3u;
+    switch (a >> 24) {
+    case 0x02: return *(const u32a *)&g->ewram[a & 0x3FFFC];
+    case 0x03: return *(const u32a *)&g->iwram[a & 0x7FFC];
+    case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C: case 0x0D: {
+        const u8 *p = rom_fast(g, a, 4);
+        if (p) return *(const u32a *)p;
+        break;
+    }
+    }
+    return gba_read32(g, a);
+}
+
+static inline u32 rd16(gba_t *g, u32 a)
+{
+    a &= ~1u;
+    switch (a >> 24) {
+    case 0x02: return *(const u16a *)&g->ewram[a & 0x3FFFE];
+    case 0x03: return *(const u16a *)&g->iwram[a & 0x7FFE];
+    case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C: case 0x0D: {
+        const u8 *p = rom_fast(g, a, 2);
+        if (p) return *(const u16a *)p;
+        break;
+    }
+    }
+    return gba_read16(g, a);
+}
+
+static inline u32 rd8(gba_t *g, u32 a)
+{
+    switch (a >> 24) {
+    case 0x02: return g->ewram[a & 0x3FFFF];
+    case 0x03: return g->iwram[a & 0x7FFF];
+    }
+    return gba_read8(g, a);
+}
+
+static inline void wr32(gba_t *g, u32 a, u32 v)
+{
+    g->mem_writes++;
+    a &= ~3u;
+    switch (a >> 24) {
+    case 0x02: *(u32a *)&g->ewram[a & 0x3FFFC] = v; return;
+    case 0x03: *(u32a *)&g->iwram[a & 0x7FFC] = v; return;
+    }
+    gba_write32(g, a, v);
+}
+
+static inline void wr16(gba_t *g, u32 a, u32 v)
+{
+    g->mem_writes++;
+    a &= ~1u;
+    switch (a >> 24) {
+    case 0x02: *(u16a *)&g->ewram[a & 0x3FFFE] = (u16)v; return;
+    case 0x03: *(u16a *)&g->iwram[a & 0x7FFE] = (u16)v; return;
+    }
+    gba_write16(g, a, (u16)v);
+}
+
+static inline void wr8(gba_t *g, u32 a, u32 v)
+{
+    g->mem_writes++;
+    switch (a >> 24) {
+    case 0x02: g->ewram[a & 0x3FFFF] = (u8)v; return;
+    case 0x03: g->iwram[a & 0x7FFF] = (u8)v; return;
+    }
+    gba_write8(g, a, (u8)v);
+}
+
 // --------------------------------------------------------- barrel shift --
-static u32 shift(u32 v, int type, u32 amt, bool imm, u32 *carry)
+static inline __attribute__((always_inline)) u32 shift(u32 v, int type, u32 amt, bool imm, u32 *carry)
 {
     switch (type) {
     case 0:   // LSL
@@ -138,7 +222,7 @@ static u32 shift(u32 v, int type, u32 amt, bool imm, u32 *carry)
 
 static inline u32 rot_read32(gba_t *g, u32 a)
 {
-    u32 v = gba_read32(g, a);
+    u32 v = rd32(g, a);
     u32 r = (a & 3) * 8;
     return r ? (v >> r) | (v << (32 - r)) : v;
 }
@@ -160,6 +244,7 @@ static bool pc_valid(u32 pc)
 
 static void enter_irq(gba_t *g, u32 next_pc)
 {
+    g->epoch++;
     u32 old = g->cpsr;
     gba_set_mode(g, M_IRQ);
     g->spsr = old;
@@ -171,6 +256,7 @@ static void enter_irq(gba_t *g, u32 next_pc)
 // HLE BIOS call. Returns the next PC.
 static u32 do_swi(gba_t *g, u32 num, u32 pc, u32 next, u32 op)
 {
+    g->epoch++;
     if (g->on_swi)
         g->on_swi(g->ctx, num, pc);
     g->r[15] = next;
@@ -232,8 +318,8 @@ static u32 exec_arm(gba_t *g, u32 pc, u32 op)
     if ((op & 0x0FB00FF0) == 0x01000090) {
         int rn = (op >> 16) & 15, rd = (op >> 12) & 15, rm = op & 15;
         u32 a = g->r[rn], src = g->r[rm];
-        if (op & (1 << 22)) { u32 t = gba_read8(g, a); gba_write8(g, a, (u8)src); g->r[rd] = t; }
-        else { u32 t = rot_read32(g, a); gba_write32(g, a, src); g->r[rd] = t; }
+        if (op & (1 << 22)) { u32 t = rd8(g, a); wr8(g, a, (u8)src); g->r[rd] = t; }
+        else { u32 t = rot_read32(g, a); wr32(g, a, src); g->r[rd] = t; }
         return next;
     }
     // Halfword / signed transfers
@@ -248,13 +334,13 @@ static u32 exec_arm(gba_t *g, u32 pc, u32 op)
         if (L) {
             u32 v;
             if (sh == 1) {                                      // LDRH
-                v = gba_read16(g, a);
+                v = rd16(g, a);
                 if (a & 1) v = (v >> 8) | (v << 24);
             } else if (sh == 2) {                               // LDRSB
-                v = (u32)(s32)(int8_t)gba_read8(g, a);
+                v = (u32)(s32)(int8_t)rd8(g, a);
             } else {                                            // LDRSH
-                v = (a & 1) ? (u32)(s32)(int8_t)gba_read8(g, a)
-                            : (u32)(s32)(int16_t)gba_read16(g, a);
+                v = (a & 1) ? (u32)(s32)(int8_t)rd8(g, a)
+                            : (u32)(s32)(int16_t)rd16(g, a);
             }
             if (!P) a = U ? base + off : base - off;
             if ((W || !P) && rn != rd) g->r[rn] = a;
@@ -262,7 +348,7 @@ static u32 exec_arm(gba_t *g, u32 pc, u32 op)
             if (rd == 15) return v & ~3u;
         } else {
             u32 v = rd == 15 ? pc + 12 : g->r[rd];
-            if (sh == 1) gba_write16(g, a, (u16)v);
+            if (sh == 1) wr16(g, a, (u16)v);
             if (!P) a = U ? base + off : base - off;
             if (W || !P) g->r[rn] = a;
         }
@@ -373,14 +459,14 @@ static u32 exec_arm(gba_t *g, u32 pc, u32 op)
         u32 a = P ? (U ? base + off : base - off) : base;
         u32 wb = P ? a : (U ? base + off : base - off);
         if (L) {
-            u32 v = B ? gba_read8(g, a) : rot_read32(g, a);
+            u32 v = B ? rd8(g, a) : rot_read32(g, a);
             if (W || !P) g->r[rn] = wb;
             g->r[rd] = v;
             g->cycles += 2;
             if (rd == 15) return v & ~3u;
         } else {
             u32 v = rd == 15 ? pc + 12 : g->r[rd];
-            if (B) gba_write8(g, a, (u8)v); else gba_write32(g, a, v);
+            if (B) wr8(g, a, (u8)v); else wr32(g, a, v);
             if (W || !P) g->r[rn] = wb;
             g->cycles += 1;
         }
@@ -406,7 +492,7 @@ static u32 exec_arm(gba_t *g, u32 pc, u32 op)
         for (int i = 0; i < 16; i++) {
             if (!(list & (1 << i))) continue;
             if (L) {
-                u32 v = gba_read32(g, a);
+                u32 v = rd32(g, a);
                 if (i == 15) {
                     if (S) set_cpsr(g, g->spsr);
                     ret = (g->cpsr & F_T) ? v & ~1u : v & ~3u;
@@ -415,7 +501,7 @@ static u32 exec_arm(gba_t *g, u32 pc, u32 op)
                 }
             } else {
                 u32 v = (i == 15) ? pc + 12 : (i == rn ? (W && (list & ((1 << rn) - 1)) ? newbase : base) : g->r[i]);
-                gba_write32(g, a, v);
+                wr32(g, a, v);
             }
             a += 4;
         }
@@ -514,7 +600,7 @@ static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
         }
         if ((op >> 11) == 0x09) {                             // format 6: PC-relative load
             u32 a = ((pc + 4) & ~3u) + (op & 0xFF) * 4;
-            r[(op >> 8) & 7] = gba_read32(g, a);
+            r[(op >> 8) & 7] = rd32(g, a);
             g->cycles += 2;
             return next;
         }
@@ -523,18 +609,18 @@ static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
         u32 a = r[rb] + r[ro];
         if (!(op & (1 << 9))) {
             switch ((op >> 10) & 3) {
-            case 0: gba_write32(g, a, r[rd]); break;
-            case 1: gba_write8(g, a, (u8)r[rd]); break;
+            case 0: wr32(g, a, r[rd]); break;
+            case 1: wr8(g, a, (u8)r[rd]); break;
             case 2: r[rd] = rot_read32(g, a); break;
-            case 3: r[rd] = gba_read8(g, a); break;
+            case 3: r[rd] = rd8(g, a); break;
             }
         } else {
             switch ((op >> 10) & 3) {
-            case 0: gba_write16(g, a, (u16)r[rd]); break;
-            case 1: r[rd] = (u32)(s32)(int8_t)gba_read8(g, a); break;
-            case 2: { u32 v = gba_read16(g, a); r[rd] = (a & 1) ? (v >> 8) | (v << 24) : v; break; }
-            case 3: r[rd] = (a & 1) ? (u32)(s32)(int8_t)gba_read8(g, a)
-                                    : (u32)(s32)(int16_t)gba_read16(g, a); break;
+            case 0: wr16(g, a, (u16)r[rd]); break;
+            case 1: r[rd] = (u32)(s32)(int8_t)rd8(g, a); break;
+            case 2: { u32 v = rd16(g, a); r[rd] = (a & 1) ? (v >> 8) | (v << 24) : v; break; }
+            case 3: r[rd] = (a & 1) ? (u32)(s32)(int8_t)rd8(g, a)
+                                    : (u32)(s32)(int16_t)rd16(g, a); break;
             }
         }
         g->cycles += 2;
@@ -545,9 +631,9 @@ static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
         u32 off = (op >> 6) & 31;
         bool B = op & (1 << 12), L = op & (1 << 11);
         u32 a = r[rb] + (B ? off : off * 4);
-        if (L) r[rd] = B ? gba_read8(g, a) : rot_read32(g, a);
-        else if (B) gba_write8(g, a, (u8)r[rd]);
-        else gba_write32(g, a, r[rd]);
+        if (L) r[rd] = B ? rd8(g, a) : rot_read32(g, a);
+        else if (B) wr8(g, a, (u8)r[rd]);
+        else wr32(g, a, r[rd]);
         g->cycles += 2;
         return next;
     }
@@ -555,13 +641,13 @@ static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
         if (!(op & (1 << 12))) {                              // format 10: halfword
             int rd = op & 7, rb = (op >> 3) & 7;
             u32 a = r[rb] + ((op >> 6) & 31) * 2;
-            if (op & (1 << 11)) { u32 v = gba_read16(g, a); r[rd] = (a & 1) ? (v >> 8) | (v << 24) : v; }
-            else gba_write16(g, a, (u16)r[rd]);
+            if (op & (1 << 11)) { u32 v = rd16(g, a); r[rd] = (a & 1) ? (v >> 8) | (v << 24) : v; }
+            else wr16(g, a, (u16)r[rd]);
         } else {                                              // format 11: SP-relative
             int rd = (op >> 8) & 7;
             u32 a = r[13] + (op & 0xFF) * 4;
             if (op & (1 << 11)) r[rd] = rot_read32(g, a);
-            else gba_write32(g, a, r[rd]);
+            else wr32(g, a, r[rd]);
         }
         g->cycles += 2;
         return next;
@@ -586,16 +672,16 @@ static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
                 u32 a = r[13] - 4 * n;
                 r[13] = a;
                 for (int i = 0; i < 8; i++)
-                    if (list & (1 << i)) { gba_write32(g, a, r[i]); a += 4; }
-                if (R) gba_write32(g, a, r[14]);
+                    if (list & (1 << i)) { wr32(g, a, r[i]); a += 4; }
+                if (R) wr32(g, a, r[14]);
                 g->cycles += n;
                 return next;
             }
             u32 a = r[13];
             u32 ret = next;
             for (int i = 0; i < 8; i++)
-                if (list & (1 << i)) { r[i] = gba_read32(g, a); a += 4; }
-            if (R) { ret = gba_read32(g, a) & ~1u; a += 4; }
+                if (list & (1 << i)) { r[i] = rd32(g, a); a += 4; }
+            if (R) { ret = rd32(g, a) & ~1u; a += 4; }
             r[13] = a;
             g->cycles += __builtin_popcount(list) + R + 1;
             return ret;
@@ -610,7 +696,7 @@ static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
             bool L = op & (1 << 11);
             for (int i = 0; i < 8; i++) {
                 if (!(list & (1 << i))) continue;
-                if (L) r[i] = gba_read32(g, a); else gba_write32(g, a, r[i]);
+                if (L) r[i] = rd32(g, a); else wr32(g, a, r[i]);
                 a += 4;
             }
             if (!(L && (list & (1 << rb)))) r[rb] = a;
@@ -648,6 +734,8 @@ static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
 GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
 {
     u32 pc = g->r[15];
+    u32 valid_block = ~pc;          // forces a check on the first instruction
+    gba_sync(g);
     while (g->stop == STOP_NONE) {
         if (g->frames >= max_frames || g->instructions >= max_instructions) {
             stop(g, STOP_FRAMES, pc, 0, "frame or instruction limit reached");
@@ -658,32 +746,77 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 stop(g, STOP_HALT_FOREVER, pc, 0, "halt with IE=0: no IRQ can wake the CPU");
                 break;
             }
-            gba_tick(g, 16);
-            g->cycles += 16;
+            // Halt runs in 16-cycle steps. No IRQ flag can change before the
+            // next event, so skip the steps up to the event in one call.
+            gba_sync(g);
+            u32 k = (g->next_event + 15) / 16;
+            gba_tick(g, 16 * k);
+            g->cycles += 16 * k;
+            g->next_event = gba_event_dist(g);
             if (gba_irq_pending(g)) g->halted = false;
             else continue;
         }
-        if ((IO16(g, 0x208) & 1) && !(g->cpsr & F_I) && gba_irq_pending(g)) {
+        if (!(g->cpsr & F_I) && (IO16(g, 0x208) & 1) &&
+            (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF)) {
             enter_irq(g, pc);
             pc = 0x18;
         }
-        if (!pc_valid(pc)) {
-            stop(g, STOP_BAD_PC, pc, 0, "PC outside BIOS, EWRAM, IWRAM, ROM");
-            break;
+        // Check the PC region only when the PC leaves its 16 KB block.
+        if ((pc ^ valid_block) >> 14) {
+            if (!pc_valid(pc)) {
+                stop(g, STOP_BAD_PC, pc, 0, "PC outside BIOS, EWRAM, IWRAM, ROM");
+                break;
+            }
+            valid_block = pc;
         }
         u64 c0 = g->cycles;
+        u32 npc;
         if (g->cpsr & F_T) {
-            u16 op = gba_read16(g, pc);
+            u16 op = rd16(g, pc);
             if (g->on_insn) g->on_insn(g->ctx, pc, op, g->cpsr);
-            pc = exec_thumb(g, pc, op);
+            npc = exec_thumb(g, pc, op);
         } else {
-            u32 op = gba_read32(g, pc);
+            u32 op = rd32(g, pc);
             if (g->on_insn) g->on_insn(g->ctx, pc, op, g->cpsr);
-            pc = exec_arm(g, pc, op);
+            npc = exec_arm(g, pc, op);
         }
         g->cycles += 1;
         g->instructions++;
-        gba_tick(g, (u32)(g->cycles - c0));
+        g->tick_pending += (u32)(g->cycles - c0);
+        if (g->tick_pending >= g->next_event)
+            gba_sync(g);
+        // Spin-loop skip. A short backward branch came back to the same
+        // target with the same registers and flags, no write and no event in
+        // between: each next iteration is identical until the next event.
+        // Add whole iterations (cycles + instructions) up to just before the
+        // event; the last part runs normally. Result: identical state.
+        if (npc < pc && pc - npc <= 32 && !g->on_insn) {
+            if (npc == g->spin_pc && g->epoch == g->spin_epoch &&
+                g->mem_writes == g->spin_writes && g->cpsr == g->spin_cpsr &&
+                !memcmp(g->r, g->spin_r, sizeof(g->spin_r))) {
+                u64 C = g->cycles - g->spin_cycles, n = g->instructions - g->spin_ins;
+                if (C && n && g->tick_pending < g->next_event) {
+                    u64 k = (g->next_event - g->tick_pending - 1) / C;
+                    u64 room = max_instructions - g->instructions;
+                    if (k * n >= room) k = room > n ? (room - 1) / n : 0;
+                    if (k) {
+                        g->cycles += k * C;
+                        g->instructions += k * n;
+                        g->tick_pending += (u32)(k * C);
+                        g->spin_skipped += k * n;
+                    }
+                }
+            }
+            g->spin_pc = npc;
+            g->spin_epoch = g->epoch;
+            g->spin_writes = g->mem_writes;
+            g->spin_cpsr = g->cpsr;
+            memcpy(g->spin_r, g->r, sizeof(g->spin_r));
+            g->spin_cycles = g->cycles;
+            g->spin_ins = g->instructions;
+        }
+        pc = npc;
     }
+    gba_sync(g);
     g->r[15] = pc;
 }

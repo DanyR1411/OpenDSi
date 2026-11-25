@@ -31,6 +31,7 @@ typedef struct {
     u32 dispcnt_logged;
     u32 forced_blank_frames;
     u32 render_every;
+    u32 render_ms, poll_ms, frame_cb_ms;
     u16 *fb;
     u16 *screen;
     bool user_stop;
@@ -84,7 +85,9 @@ static void on_frame(void *ctx, u32 frame)
     crash_main_beat++;
     if (IO16(g, 0) & 0x80)
         r->forced_blank_frames++;
+    u32 t_cb = tm_ms();
     if (frame % r->render_every == 0) {
+        u32 t_r = tm_ms();
         gba_render(g, r->fb);
         for (int y = 0; y < 160; y++) {
             u16 *d = r->screen + (16 + y) * 256 + 8;
@@ -92,16 +95,19 @@ static void on_frame(void *ctx, u32 frame)
             for (int x = 0; x < 240; x++)
                 d[x] = s[x] | 0x8000;
         }
+        r->render_ms += tm_ms() - t_r;
     }
     if (frame % 60 == 0) {
         u32 ms = tm_ms() - r->t0;
         TRAPLOG("GBA_FRAME", "frame=%lu real_ms=%lu fps_x10=%lu dispcnt=%04x bldcnt=%04x bldy=%02x "
-                "pc=%08lx instructions=%llu page_misses=%lu miss_ms=%lu",
+                "pc=%08lx instructions=%llu spin_skipped=%llu page_misses=%lu miss_ms=%lu "
+                "render_ms=%lu poll_ms=%lu frame_cb_ms=%lu",
                 (unsigned long)frame, (unsigned long)ms,
                 (unsigned long)(ms ? frame * 10000ull / ms : 0), IO16(g, 0), IO16(g, 0x50),
                 IO16(g, 0x54) & 31, (unsigned long)g->r[15],
-                (unsigned long long)g->instructions, (unsigned long)r->misses,
-                (unsigned long)r->miss_ms);
+                (unsigned long long)g->instructions, (unsigned long long)g->spin_skipped,
+                (unsigned long)r->misses, (unsigned long)r->miss_ms,
+                (unsigned long)r->render_ms, (unsigned long)r->poll_ms, (unsigned long)r->frame_cb_ms);
     }
     scanKeys();
     if (keysDown() & KEY_B) {
@@ -111,14 +117,17 @@ static void on_frame(void *ctx, u32 frame)
     }
     net_poll();
     cothread_yield();
+    r->frame_cb_ms += tm_ms() - t_cb;
 }
 
 // Every 32 scanlines: let the Wi-Fi/IP threads run. Once per GBA frame is
 // too rare at interpreter speed: the TCP link died (measured in melonDS).
 static void on_poll(void *ctx)
 {
-    (void)ctx;
+    run_t *r = ctx;
+    u32 t = tm_ms();
     cothread_yield();
+    r->poll_ms += tm_ms() - t;
 }
 
 static const char *stop_name(stop_t s)
@@ -179,12 +188,18 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     for (int i = 0; i < 256 * 192; i++) r.screen[i] = 0x8000 | RGB15(2, 2, 3);
 
     gba_reset(g);
-    TRAPLOG("GBA_RUN_BEGIN", "path=%s size=%lu frames=%lu cache_slots=%d cache_kb=%d heap_top=%08lx",
+    // DSi mode: ARM9 at 134 MHz for the run (restored after).
+    bool old_clock = isDSiMode() ? setCpuClock(true) : false;
+    TRAPLOG("GBA_RUN_BEGIN", "path=%s size=%lu frames=%lu cache_slots=%d cache_kb=%d heap_top=%08lx "
+            "arm9_mhz_before=%d arm9_mhz=%d",
             path, (unsigned long)size, (unsigned long)max_frames, r.slots, r.slots * 64,
-            (unsigned long)(uintptr_t)sbrk(0));
+            (unsigned long)(uintptr_t)sbrk(0), old_clock ? 134 : 67,
+            (isDSiMode() && (REG_SCFG_CLK & SCFG_CLK_ARM9_TWL)) ? 134 : 67);
     r.t0 = tm_ms();
     gba_run(g, max_frames, 0xFFFFFFFFFFFFull);
     u32 ms = tm_ms() - r.t0;
+    if (isDSiMode())
+        setCpuClock(old_clock);
 
     out->frames = g->frames;
     out->instructions = g->instructions;
@@ -195,14 +210,15 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     out->page_misses = r.misses;
     snprintf(out->reason, sizeof(out->reason), "%s", r.user_stop ? "user_stop" : stop_name(g->stop));
     TRAPLOG("GBA_RUN_END", "stop=%s pc=%08lx opcode=%08lx thumb=%lu text=\"%s\" frames=%lu "
-            "instructions=%llu real_ms=%lu fps_x10=%lu mips_x10=%lu page_misses=%lu miss_ms=%lu "
-            "forced_blank_frames=%lu",
+            "instructions=%llu spin_skipped=%llu real_ms=%lu fps_x10=%lu mips_x10=%lu page_misses=%lu "
+            "miss_ms=%lu render_ms=%lu poll_ms=%lu frame_cb_ms=%lu forced_blank_frames=%lu",
             out->reason, (unsigned long)g->stop_pc, (unsigned long)g->stop_opcode,
             (unsigned long)((g->cpsr >> 5) & 1), g->stop_text, (unsigned long)g->frames,
-            (unsigned long long)g->instructions, (unsigned long)ms,
-            (unsigned long)out->fps_x10,
+            (unsigned long long)g->instructions, (unsigned long long)g->spin_skipped,
+            (unsigned long)ms, (unsigned long)out->fps_x10,
             (unsigned long)(ms ? g->instructions / 100 / ms : 0),
             (unsigned long)r.misses, (unsigned long)r.miss_ms,
+            (unsigned long)r.render_ms, (unsigned long)r.poll_ms, (unsigned long)r.frame_cb_ms,
             (unsigned long)r.forced_blank_frames);
 
     fclose(r.f);

@@ -221,6 +221,21 @@ int main(int argc, char **argv)
            stop_name(g.stop), g.stop_pc, g.stop_opcode, (g.cpsr >> 5) & 1, g.cpsr & 0x1F,
            g.stop_text, g.frames, (unsigned long long)g.instructions, p.io_writes,
            p.dispcnt_changes, p.forced_blank_frames, p.first_display_frame);
+    {
+        uLong h = crc32(0L, Z_NULL, 0);
+        h = crc32(h, (const Bytef *)g.r, sizeof(g.r));
+        h = crc32(h, (const Bytef *)&g.cpsr, 4);
+        h = crc32(h, (const Bytef *)&g.cycles, sizeof(g.cycles));
+        h = crc32(h, g.ewram, sizeof(g.ewram));
+        h = crc32(h, g.iwram, sizeof(g.iwram));
+        h = crc32(h, g.io, sizeof(g.io));
+        h = crc32(h, g.pal, sizeof(g.pal));
+        h = crc32(h, g.vram, sizeof(g.vram));
+        h = crc32(h, g.oam, sizeof(g.oam));
+        h = crc32(h, g.sram, sizeof(g.sram));
+        printf("STATE_HASH crc=%08lx cycles=%llu\n", (unsigned long)h, (unsigned long long)g.cycles);
+        fprintf(stderr, "SPIN_SKIPPED %llu\n", (unsigned long long)g.spin_skipped);
+    }
     printf("IRQSTATE IE=%04x IF=%04x IME=%04x DISPSTAT=%04x cpsr=%08x user_handler=%08x bios_if=%04x\n",
            IO16(&g, 0x200), IO16(&g, 0x202), IO16(&g, 0x208), IO16(&g, 0x004), g.cpsr,
            *(u32 *)&g.iwram[0x7FFC], *(u16 *)&g.iwram[0x7FF8]);

@@ -10,7 +10,7 @@
 #define CYC_HDRAW  960
 #define LINES      228
 
-static void irq_raise(gba_t *g, int bit) { IO16(g, 0x202) |= (u16)(1u << bit); }
+static void irq_raise(gba_t *g, int bit) { IO16(g, 0x202) |= (u16)(1u << bit); g->epoch++; }
 
 static void io_notify(gba_t *g, u32 a, u32 v, int size)
 {
@@ -103,6 +103,7 @@ static void timers_tick(gba_t *g, u32 cyc)
                 overflows++;
             }
             g->tm_counter[n] = c;
+            if (overflows) g->epoch++;
             if (overflows && (ctl & 0x40))
                 irq_raise(g, 3 + n);
         }
@@ -118,6 +119,7 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
     g->line_cycle += cyc;
     if (g->line_cycle >= CYC_HDRAW && !(*stat & 2)) {
         *stat |= 2;                                         // HBlank start
+        g->epoch++;
         if (*stat & 0x10)
             irq_raise(g, 1);
         if (g->vcount < 160)
@@ -125,6 +127,7 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
     }
     while (g->line_cycle >= CYC_LINE) {
         g->line_cycle -= CYC_LINE;
+        g->epoch++;
         *stat &= ~2;
         g->vcount = (g->vcount + 1) % LINES;
         IO16(g, 0x006) = (u16)g->vcount;
@@ -151,6 +154,37 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
     }
 }
 
+// Event scheduling. gba_tick() is called only when the next event comes
+// (HBlank, line end, timer overflow) or before an I/O access. Between events
+// gba_tick() only adds to counters, so the result is identical to a tick
+// after each instruction (checked: state hash, tools/gbaprobe/check.sh).
+GBA_HOT u32 gba_event_dist(gba_t *g)
+{
+    u16 stat = IO16(g, 0x004);
+    u32 d;
+    if (stat & 2) d = CYC_LINE - g->line_cycle;
+    else if (g->line_cycle >= CYC_HDRAW) return 1;
+    else d = CYC_HDRAW - g->line_cycle;
+    for (int n = 0; n < 4; n++) {
+        u16 ctl = IO16(g, 0x102 + 4 * n);
+        if (!(ctl & 0x80) || (n > 0 && (ctl & 4)))
+            continue;
+        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n];
+        if (t < d) d = (u32)t;
+    }
+    return d ? d : 1;
+}
+
+GBA_HOT void gba_sync(gba_t *g)
+{
+    if (g->tick_pending) {
+        u32 p = g->tick_pending;
+        g->tick_pending = 0;               // first: gba_tick can do DMA to I/O
+        gba_tick(g, p);
+    }
+    g->next_event = gba_event_dist(g);
+}
+
 bool gba_irq_pending(gba_t *g)
 {
     return (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF) != 0;
@@ -162,6 +196,7 @@ static u16 io_read16(gba_t *g, u32 off)
     off &= 0x3FE;
     if (off >= 0x100 && off < 0x110 && !(off & 2)) {        // timer counter
         int n = (off - 0x100) >> 2;
+        g->epoch++;                                         // value changes with time
         return (u16)g->tm_counter[n];
     }
     if (off == 0x130)
@@ -177,6 +212,7 @@ static void io_write16(gba_t *g, u32 off, u16 v)
     if (off >= 0x400)
         return;
     u16 old = IO16(g, off);
+    g->epoch++;
     switch (off) {
     case 0x004: IO16(g, off) = (old & 7) | (v & 0xFFF8); return;   // DISPSTAT
     case 0x006: return;                                             // VCOUNT
@@ -214,6 +250,7 @@ static u8 flash_read(gba_t *g, u32 a)
 
 static void flash_write(gba_t *g, u32 a, u8 v)
 {
+    g->epoch++;
     a &= 0xFFFF;
     u8 *bank = &g->sram[g->flash_bank << 16];
     if (g->flash_cmd == 0xA0) {                             // program byte
@@ -286,6 +323,7 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
         return o < g->rom_size ? *rom_at(g, o) : (u8)((o >> 1) >> ((o & 1) * 8));
     }
     if ((a >> 24) == 0x04) {
+        gba_sync(g);
         u16 v = io_read16(g, a & 0x3FF);
         return (a & 1) ? v >> 8 : v & 0xFF;
     }
@@ -306,8 +344,10 @@ GBA_HOT u16 gba_read16(gba_t *g, u32 a)
         if (o + 1 < g->rom_size) { const u8 *p = rom_at(g, o); return p[0] | p[1] << 8; }
         return (u16)(o >> 1);
     }
-    if ((a >> 24) == 0x04)
+    if ((a >> 24) == 0x04) {
+        gba_sync(g);
         return io_read16(g, a & 0x3FF);
+    }
     if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)
         return flash_read(g, a) * 0x0101;
     if ((a >> 24) == 0x06) {
@@ -328,15 +368,18 @@ GBA_HOT u32 gba_read32(gba_t *g, u32 a)
 
 GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
 {
+    g->mem_writes++;
     switch (a >> 24) {
     case 0x02: g->ewram[a & 0x3FFFF] = v; return;
     case 0x03: g->iwram[a & 0x7FFF] = v; return;
     case 0x04: {
+        gba_sync(g);
         u32 off = a & 0x3FF;
         if (off == 0x301) {                                 // HALTCNT (byte)
             g->io[0x301] = v;
             g->halted = true;
             io_notify(g, a, v, 1);
+            g->next_event = gba_event_dist(g);
             return;
         }
         if (off == 0x202 || off == 0x203) {                 // IF byte ack
@@ -347,6 +390,7 @@ GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
         u16 nv = (off & 1) ? (cur & 0x00FF) | (v << 8) : (cur & 0xFF00) | v;
         io_write16(g, off & ~1u, nv);
         io_notify(g, a, v, 1);
+        g->next_event = gba_event_dist(g);
         return;
     }
     case 0x05: { u32 o = a & 0x3FE; g->pal[o] = v; g->pal[o + 1] = v; return; }
@@ -359,11 +403,17 @@ GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
 
 GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
 {
+    g->mem_writes++;
     a &= ~1u;
     switch (a >> 24) {
     case 0x02: memcpy(&g->ewram[a & 0x3FFFE], &v, 2); return;
     case 0x03: memcpy(&g->iwram[a & 0x7FFE], &v, 2); return;
-    case 0x04: io_write16(g, a & 0x3FF, v); io_notify(g, a, v, 2); return;
+    case 0x04:
+        gba_sync(g);
+        io_write16(g, a & 0x3FF, v);
+        io_notify(g, a, v, 2);
+        g->next_event = gba_event_dist(g);
+        return;
     case 0x05: memcpy(&g->pal[a & 0x3FE], &v, 2); return;
     case 0x06: memcpy(&g->vram[vram_off(a)], &v, 2); return;
     case 0x07: memcpy(&g->oam[a & 0x3FE], &v, 2); return;
@@ -374,11 +424,14 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
 
 GBA_HOT void gba_write32(gba_t *g, u32 a, u32 v)
 {
+    g->mem_writes++;
     a &= ~3u;
     if ((a >> 24) == 0x04) {
+        gba_sync(g);
         io_write16(g, a & 0x3FF, (u16)v);
         io_write16(g, (a + 2) & 0x3FF, (u16)(v >> 16));
         io_notify(g, a, v, 4);
+        g->next_event = gba_event_dist(g);
         return;
     }
     gba_write16(g, a, (u16)v);

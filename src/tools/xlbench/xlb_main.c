@@ -5,6 +5,7 @@
 #include <string.h>
 #include "gba.h"
 double xlb_bench(gba_t *g, const u32 *keys, int n, int reps);
+void xlb_coverage(gba_t *g, const u32 *keys, int n);
 static u32 *keys; static int nkeys, cap; static u32 prev_pc = 0xFFFFFFFF;
 static u8 *seen;
 static void on_insn(void *ctx, u32 pc, u32 op, u32 cpsr)
@@ -32,6 +33,7 @@ int main(int argc, char **argv)
     gba_run(&g, (u32)atoi(argv[2]), 4000000000ull);
     g.on_insn = NULL;
     printf("unique Thumb ROM branch targets: %d\n", nkeys);
+    xlb_coverage(&g, keys, nkeys);
     xlb_bench(&g, keys, nkeys, argc > 3 ? atoi(argv[3]) : 3);
     return 0;
 }

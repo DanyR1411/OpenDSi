@@ -20,3 +20,29 @@ double xlb_bench(gba_t *g, const u32 *keys, int n, int reps)
            ok, n, reps, us / (n * reps), aused, (unsigned long)jita_stats.recs);
     return us;
 }
+
+// Duplication: instructions translated over all blocks vs distinct addresses.
+void xlb_coverage(gba_t *g, const u32 *keys, int n)
+{
+    tg = g;
+    static u8 cov[1 << 24];                  // 2 bytes per bit: 32 MB ROM / 2 = 16 M halfwords -> 2 MB bitmap
+    memset(cov, 0, sizeof(cov));
+    long total = 0, uniq = 0;
+    for (int i = 0; i < n; i++) {
+        u32 start = keys[i] & ~1u;
+        int nunits = rom_thumb(g, start, tsrc, AMAX + 1);
+        if (!nunits) continue;
+        memset(hmap, NOMAP, sizeof(hmap));
+        for (int r = 0; r < 8; r++) hmap[r] = (u8)r;
+        hmap[13] = 8; hmap[14] = 9;
+        int nr = scan(g, start, true, true, tsrc, (u32)nunits, true);
+        for (int k = 0; k < nr; k++)
+            for (u32 u = 0; u < rec[k].n; u++) {
+                u32 o = ((rec[k].pc + 2 * u) & 0x01FFFFFF) >> 1;
+                total++;
+                if (!(cov[o >> 3] & (1 << (o & 7)))) { cov[o >> 3] |= 1 << (o & 7); uniq++; }
+            }
+    }
+    printf("coverage: %ld instructions translated in %d blocks, %ld distinct (duplication x%.2f)\n",
+           total, n, uniq, uniq ? (double)total / uniq : 0);
+}

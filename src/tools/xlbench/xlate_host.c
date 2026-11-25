@@ -50,7 +50,7 @@
 #define RG 12                          // g
 #define NOMAP 0xFF
 #define AMAX 64                        // GBA instructions per block
-#define A_ARENA_WORDS (256 * 1024)     // 1 MB: straight-line Thumb working set (256 KB: 239 flushes)
+#define A_ARENA_WORDS (256 * 1024)     // 1 MB (3 MB tested on Lazarus: 394 vs 471 evictions, +0.8 fps: not worth 2 MB of ROM cache)
 #define A_HASH_BITS 13                  // 8K blocks (2K: collisions -> 102k retranslations)
 // XL_PROF: per-run timing and exit histogram (costs ~150 cycles per run; off).
 #ifndef XL_THUMB_STRAIGHT
@@ -67,6 +67,7 @@ typedef struct {
     u16 hits;                          // entries before translation, then runs (ITCM promotion)
     u8 bad, store, itcm;               // itcm: 1 = in ITCM, 2 = no room
     u8 fixed;                          // Thumb: fixed mapping, entered via tx_entry
+    u16 nwords;                        // arena words (code, literals, source copy): FIFO eviction
 #ifdef ODSI_DEV
     u32 runs, insns;
 #endif
@@ -1078,6 +1079,7 @@ __attribute__((noinline)) static bool xtranslate(gba_t *g, u32 key, ablock_t *b,
     b->nsrc = (u16)(rom ? 0 : (end - start));                    // bytes to compare
     b->maxc = (u16)maxc;
     b->store = store;
+    b->nwords = (u16)cn;
     b->itcm = to_itcm;
     b->fixed = thumb;
     b->hits = 0;
@@ -1163,8 +1165,12 @@ static void ensure_room(void)
         u32 lo = evict_pos, hi = lo + EVICT_CHUNK;
         if (hi > RING_END) hi = RING_END;
         const u32 *clo = arena + lo, *chi = arena + hi;
-        for (u32 i = 0; i < (1u << A_HASH_BITS); i++)
-            if (atab[i].code >= clo && atab[i].code < chi) { atab[i].code = NULL; atab[i].hits = 0; }
+        // Every block that overlaps the chunk (a block that starts before it
+        // and ends inside it would run overwritten code: DSi crash, 1q).
+        for (u32 i = 0; i < (1u << A_HASH_BITS); i++) {
+            const u32 *c = atab[i].code;
+            if (c && c < chi && c + atab[i].nwords > clo && c >= arena + ring_lo) { atab[i].code = NULL; atab[i].hits = 0; }
+        }
         evict_pos = hi;
         jita_stats.flushes++;
     }
@@ -1332,6 +1338,15 @@ void jita_log(void)
 }
 #endif
 
+// Arena and block table: allocated before the ROM cache (the translator is
+// worth ~3x speed; the cache only saves SD stalls). Once per session.
+bool jita_alloc(void)
+{
+    if (!arena) arena = aligned_alloc(32, A_ARENA_WORDS * 4);
+    if (!atab) atab = calloc(1u << A_HASH_BITS, sizeof(ablock_t));
+    return arena && atab;
+}
+
 bool jita_init(gba_t *g)
 {
     memset(exit_pc, 0, sizeof(exit_pc)); memset(exit_n, 0, sizeof(exit_n));
@@ -1377,4 +1392,30 @@ double xlb_bench(gba_t *g, const u32 *keys, int n, int reps)
     printf("translated %ld of %d x %d blocks, %.2f us per block, words used %u, recs %lu\n",
            ok, n, reps, us / (n * reps), aused, (unsigned long)jita_stats.recs);
     return us;
+}
+
+// Duplication: instructions translated over all blocks vs distinct addresses.
+void xlb_coverage(gba_t *g, const u32 *keys, int n)
+{
+    tg = g;
+    static u8 cov[1 << 24];                  // 2 bytes per bit: 32 MB ROM / 2 = 16 M halfwords -> 2 MB bitmap
+    memset(cov, 0, sizeof(cov));
+    long total = 0, uniq = 0;
+    for (int i = 0; i < n; i++) {
+        u32 start = keys[i] & ~1u;
+        int nunits = rom_thumb(g, start, tsrc, AMAX + 1);
+        if (!nunits) continue;
+        memset(hmap, NOMAP, sizeof(hmap));
+        for (int r = 0; r < 8; r++) hmap[r] = (u8)r;
+        hmap[13] = 8; hmap[14] = 9;
+        int nr = scan(g, start, true, true, tsrc, (u32)nunits, true);
+        for (int k = 0; k < nr; k++)
+            for (u32 u = 0; u < rec[k].n; u++) {
+                u32 o = ((rec[k].pc + 2 * u) & 0x01FFFFFF) >> 1;
+                total++;
+                if (!(cov[o >> 3] & (1 << (o & 7)))) { cov[o >> 3] |= 1 << (o & 7); uniq++; }
+            }
+    }
+    printf("coverage: %ld instructions translated in %d blocks, %ld distinct (duplication x%.2f)\n",
+           total, n, uniq, uniq ? (double)total / uniq : 0);
 }

@@ -358,6 +358,8 @@ New benchmark `src/tools/lzbench.sh`: Lazarus, A every 40 frames from 1900, 1200
 
 Lazarus costs (267 s run): translation 31.8 s (45k blocks: Lazarus runs far more distinct code than FireRed), halt steps 22 s (424k steps, ~1 per scanline: HBlank DMA), SD 1.3 s. The 3 MB arena was not worth 2 MB of ROM cache: back to 1 MB.
 
+**Direct block linking (tried, reverted):** linkable exits (branch/fallthrough/BL to ROM blocks) with a flag-free budget check and a patchable branch; C patched the site when the target ran next; one budget bound (every Thumb block <= 256 cycles); all links undone before code memory was reused. Exact (melonDS, FireRed bench 656b1297). FireRed bench: 18k links made, C-level block entries 4.5 M -> 2.3 M, but 74.7-74.9 fps vs 76.2-76.9 without links (p10 55.7 vs 58): with profiling off a C entry is cheap, and the per-exit check, the 256-cycle cap and undoing links at 128 evictions cost as much. Reverted (right-sizing: no gain, no complexity). Duplication from overlapping blocks (host harness): FireRed x2.37, Lazarus x1.81.
+
 DSi regression with the night build (1800 frames, exact): Lazarus 48.4 fps (07aa0186), Seaglass 78.5 (fe934084), FireRed 75.3 (49d0475b).
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)

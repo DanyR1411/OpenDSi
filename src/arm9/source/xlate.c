@@ -50,10 +50,11 @@ _Static_assert(offsetof(gba_t, rom_size) < 4096 && offsetof(gba_t, iwram) < 4096
 #define RG 12                          // g
 #define NOMAP 0xFF
 #define AMAX 64                        // GBA instructions per block
-#define A_ARENA_WORDS (64 * 1024)      // 256 KB (64 KB: 94 flushes in Lazarus 1800)
-#define A_HASH_BITS 11
+#define A_ARENA_WORDS (256 * 1024)     // 1 MB: straight-line Thumb working set (256 KB: 239 flushes)
+#define A_HASH_BITS 13                  // 8K blocks (2K: collisions -> 102k retranslations)
+// XL_PROF: per-run timing and exit histogram (costs ~150 cycles per run; off).
 #ifndef XL_THUMB_STRAIGHT
-#define XL_THUMB_STRAIGHT 0             // straight-line Thumb blocks: off (code size, TEST_LOG 1n)
+#define XL_THUMB_STRAIGHT 1             // straight-line Thumb blocks (fixed mapping, 8K table: TEST_LOG 1n)
 #endif
 #define XL_THUMB_MIN 8                  // ... if at least this many instructions
 #define CAP 30000                      // cycles per run (16-bit counts)
@@ -65,6 +66,7 @@ typedef struct {
     u16 nsrc, maxc;                    // source words (0 = ROM, no check), max cycles between checks
     u16 hits;                          // entries before translation, then runs (ITCM promotion)
     u8 bad, store, itcm;               // itcm: 1 = in ITCM, 2 = no room
+    u8 fixed;                          // Thumb: fixed mapping, entered via tx_entry
 #ifdef ODSI_DEV
     u32 runs, insns;
 #endif
@@ -570,6 +572,11 @@ static struct { u32 at, cond, idx; } fwd[AMAX];
 static int nfwd;
 static s32 label_at[AMAX];
 static u32 epi_at;
+static u32 *epi_abs;                    // shared exit (fixed-mapping Thumb blocks), else NULL
+// Thumb blocks use a fixed mapping: GBA r0-r7 -> host r0-r7, SP -> r8,
+// LR -> r9. One shared entry/exit loads/stores them, so a block holds only
+// its body (TEST_LOG 1n: per-block prologue/epilogue made blocks ~170 words).
+static u32 *tx_entry, *tx_exit;
 
 static void flush(void)
 {
@@ -580,10 +587,16 @@ static void flush(void)
 
 static void add_extra(u32 cond, u32 x) { if (x) E((cond << 28) | 0x028AA800 | x); }
 
+static u32 epi_branch(u32 cond)         // branch to the block's epilogue
+{
+    if (epi_abs) return (cond << 28) | 0x0A000000 | (((s32)(epi_abs - (cb + cn + 2))) & 0x00FFFFFF);
+    return b_word(cond, cn, epi_at);
+}
+
 static void exit_to(u32 cond, u32 pc)   // counts must be flushed
 {
     ldr_const(cond, SA, pc);
-    E(b_word(cond, cn, epi_at));
+    E(epi_branch(cond));
 }
 
 static void add_miss(u32 pc)            // the next word: branch to the miss exit
@@ -800,7 +813,7 @@ static bool emit_multi(const rec_t *rc)
         pn += rc->n; px += rc->extra;
         flush();
         E(0xE3CEB001);                                           // bic r11, lr, #1
-        E(b_word(0xE, cn, epi_at));
+        E(epi_branch(0xE));
         return true;
     }
     return false;
@@ -878,20 +891,28 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         nunits = maxb / unit;
         if (nunits > AMAX + 1) nunits = AMAX + 1;
     }
-    int nr = scan(g, start, thumb, rom, src, nunits, false);
-    if (!nr) { b->bad = 1; return true; }
-    u8 use[16] = { 0 };
-    for (int i = 0; i < nr; i++) count_uses(&rec[i], use);
-    memset(hmap, NOMAP, sizeof(hmap));
-    for (u32 h = 0; h < 10; h++) {
-        int best = -1;
-        for (int r = 0; r < 15; r++)
-            if (use[r] && hmap[r] == NOMAP && (best < 0 || use[r] > use[best])) best = r;
-        if (best < 0) break;
-        hmap[best] = (u8)h;
+    int nr;
+    if (thumb) {                                             // fixed mapping: one scan
+        memset(hmap, NOMAP, sizeof(hmap));
+        for (int i = 0; i < 8; i++) hmap[i] = (u8)i;
+        hmap[13] = 8; hmap[14] = 9;
+        nr = scan(g, start, thumb, rom, src, nunits, true);
+    } else {
+        nr = scan(g, start, thumb, rom, src, nunits, false);
+        if (!nr) { b->bad = 1; return true; }
+        u8 use[16] = { 0 };
+        for (int i = 0; i < nr; i++) count_uses(&rec[i], use);
+        memset(hmap, NOMAP, sizeof(hmap));
+        for (u32 h = 0; h < 10; h++) {
+            int best = -1;
+            for (int r = 0; r < 15; r++)
+                if (use[r] && hmap[r] == NOMAP && (best < 0 || use[r] > use[best])) best = r;
+            if (best < 0) break;
+            hmap[best] = (u8)h;
+        }
+        u32 last = rec[nr - 1].pc + unit * rec[nr - 1].n;
+        nr = scan(g, start, thumb, rom, src, (last - start) / unit, true);
     }
-    u32 last = rec[nr - 1].pc + unit * rec[nr - 1].n;
-    nr = scan(g, start, thumb, rom, src, (last - start) / unit, true);
     if (!nr) { b->bad = 1; return true; }
     u32 end = rec[nr - 1].pc + unit * rec[nr - 1].n;
     if (thumb) {
@@ -916,21 +937,26 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     if (to_itcm) { cb = itcm_base + itcm_used; climit = itcm_used + 8 < itcm_words ? itcm_words - itcm_used - 8 : 0; }
     else { cb = arena + aused; climit = A_ARENA_WORDS - 64 - aused; }
     cn = 0; nlit = 0; ovf = false; nmiss = 0; nfwd = 0; pn = px = 0;
-    E(0xE92D4FF0);                      // push {r4-r11, lr}
-    E(0xE1A0C000);                      // mov r12, r0
-    ldr_g(SB, OFF_NZCV);
-    E(0xE128F00E);                      // msr cpsr_f, lr
-    for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) ldr_g(hmap[r], r * 4);
-    E(0xE3A0A000);                      // mov r10, #0
-    u32 bbody = cn; E(0);
-    epi_at = cn;                        // epilogue: r11 = next pc
-    for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) str_g(0xE, hmap[r], r * 4);
-    str_g(0xE, RC, OFF_DN);
-    E(0xE10F0000);                      // mrs r0, cpsr
-    str_g(0xE, 0, OFF_NZCV);
-    E(0xE1A0000B);                      // mov r0, r11
-    E(0xE8BD8FF0);                      // pop {r4-r11, pc}
-    cb[bbody] = b_word(0xE, bbody, cn);
+    if (thumb) {
+        epi_abs = tx_exit;                                   // body only (shared entry/exit)
+    } else {
+        epi_abs = NULL;
+        E(0xE92D4FF0);                  // push {r4-r11, lr}
+        E(0xE1A0C000);                  // mov r12, r0
+        ldr_g(SB, OFF_NZCV);
+        E(0xE128F00E);                  // msr cpsr_f, lr
+        for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) ldr_g(hmap[r], r * 4);
+        E(0xE3A0A000);                  // mov r10, #0
+        u32 bbody = cn; E(0);
+        epi_at = cn;                    // epilogue: r11 = next pc
+        for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) str_g(0xE, hmap[r], r * 4);
+        str_g(0xE, RC, OFF_DN);
+        E(0xE10F0000);                  // mrs r0, cpsr
+        str_g(0xE, 0, OFF_NZCV);
+        E(0xE1A0000B);                  // mov r0, r11
+        E(0xE8BD8FF0);                  // pop {r4-r11, pc}
+        cb[bbody] = b_word(0xE, bbody, cn);
+    }
 
     u32 maxc = 0;
     bool store = false, fall = true;
@@ -1026,6 +1052,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     b->maxc = (u16)maxc;
     b->store = store;
     b->itcm = to_itcm;
+    b->fixed = thumb;
     b->hits = 0;
     jita_stats.blocks++;
     if (to_itcm) {
@@ -1056,17 +1083,38 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     memset(atab, 0, sizeof(ablock_t) << A_HASH_BITS);
     if (xg) memset(xg->xl_hot, 0, sizeof(xg->xl_hot));
     itcm_used = itcm_stub_end;                               // ITCM blocks go too
-    if (!itcm_stub_end) {                                    // stubs in the main arena
-        cb = arena; cn = 0; nlit = 0; ovf = false; climit = A_ARENA_WORDS;
-        emit_stubs();
-        aused = cn;
-        DC_FlushRange(arena, aused * 4);
-        IC_InvalidateRange(arena, aused * 4);
-    }
+    cb = arena; cn = 0; nlit = 0; ovf = false; climit = A_ARENA_WORDS;
+    if (!itcm_stub_end) emit_stubs();                        // stubs in the main arena
+    // Shared Thumb entry: r0 = g, r1 = block. Loads the fixed mapping.
+    tx_entry = cb + cn;
+    E(0xE92D4FF0);                      // push {r4-r11, lr}
+    E(0xE52D1004);                      // str r1, [sp, #-4]!  (block address)
+    E(0xE1A0C000);                      // mov r12, r0
+    ldr_g(SB, OFF_NZCV);
+    E(0xE128F00E);                      // msr cpsr_f, lr
+    E(0xE89C00FF);                      // ldmia r12, {r0-r7}
+    ldr_g(8, 13 * 4);                   // SP
+    ldr_g(9, 14 * 4);                   // LR
+    E(0xE3A0A000);                      // mov r10, #0
+    E(0xE49DF004);                      // ldr pc, [sp], #4  (into the block)
+    // Shared Thumb exit: r11 = next pc.
+    tx_exit = cb + cn;
+    E(0xE88C00FF);                      // stmia r12, {r0-r7}
+    str_g(0xE, 8, 13 * 4);
+    str_g(0xE, 9, 14 * 4);
+    str_g(0xE, RC, OFF_DN);
+    E(0xE10F0000);                      // mrs r0, cpsr
+    str_g(0xE, 0, OFF_NZCV);
+    E(0xE1A0000B);                      // mov r0, r11
+    E(0xE8BD8FF0);                      // pop {r4-r11, pc}
+    aused = cn;
+    DC_FlushRange(arena, aused * 4);
+    IC_InvalidateRange(arena, aused * 4);
     jita_stats.flushes++;
 }
 
 typedef u32 (*ablock_fn)(gba_t *g);
+typedef u32 (*tentry_fn)(gba_t *g, u32 *code);
 static u32 exit_pc[16], exit_n[16];
 
 static inline u32 hslot(u32 key) { return ((key >> 1) ^ (key >> 13)) & ((1u << A_HASH_BITS) - 1); }
@@ -1120,7 +1168,7 @@ __attribute__((section(".itcm.text.jita"), target("arm"), noinline))
 static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *x_out)
 {
     u32 tn = 0, tx = 0, t = key & 1, pc = key & ~1u;
-#ifdef ODSI_DEV
+#ifdef XL_PROF
     u32 ta = cpuGetTiming();
 #endif
     for (int chain = 0; chain < 64; chain++) {
@@ -1144,26 +1192,33 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         if (lim > CAP) lim = CAP;
         if (b->maxc > lim) { jita_stats.declined++; break; }
         g->jit_dyn_lim = (lim - b->maxc) << 16;
-        ablock_fn f = (ablock_fn)(uintptr_t)b->code;
-        asm volatile("" : "+r"(f));                              // indirect call (ARM)
-#ifdef ODSI_DEV
+        u32 npc;
+#ifdef XL_PROF
         u32 tb = cpuGetTiming();
 #endif
-        u32 npc = f(g);
-#ifdef ODSI_DEV
+        if (b->fixed) {
+            tentry_fn te = (tentry_fn)(uintptr_t)tx_entry;
+            asm volatile("" : "+r"(te));                         // indirect call (ARM)
+            npc = te(g, b->code);
+        } else {
+            ablock_fn f = (ablock_fn)(uintptr_t)b->code;
+            asm volatile("" : "+r"(f));
+            npc = f(g);
+        }
+#ifdef XL_PROF
         jita_stats.nat_t += cpuGetTiming() - tb;
 #endif
         u32 v = g->jit_dyn_n, n = v & 0xFFFF;
         if (!n) break;                                           // first instruction missed
         tn += n; tx += v >> 16;
         if (b->store) g->mem_writes++;
-#ifdef ODSI_DEV
+#ifdef XL_PROF
         jita_stats.runs++;
         b->runs++; b->insns += n;
 #endif
         pc = npc;
     }
-#ifdef ODSI_DEV
+#ifdef XL_PROF
     if (tn) {
         int k, lo = 0;                                           // exit pc histogram
         for (k = 0; k < 16 && exit_pc[k] != (pc | t); k++) if (exit_n[k] < exit_n[lo]) lo = k;

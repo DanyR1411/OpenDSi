@@ -298,6 +298,11 @@ User verdict after playing FireRed (DEV build, Wi-Fi on): audio dropouts and stu
 
 Breakdown of the 66.7 fps run (128.9 s): native code 17.3 s for 236 M instructions (69 %, 9.8 cycles each); translator entry 5.4 s (667 k runs); translation 2.6 s; event processing incl. frame callback 15.5 s; interpreter about 80 s for 108 M instructions (about 100 cycles each: memory latency, not the dispatch tail).
 
+| + fixed Thumb mapping (shared entry/exit), straight-line on | 49.7 | 18 % | 29.1 / 42.2 | 106,987 translations, 239 flushes: blocks only 170 -> 146 words |
+| + 1 MB arena (ROM cache reserve 2 MB) | 50.4 | 33 % | 29.5 / 41.8 | still 102,130 translations: |
+| + block table 2K -> 8K slots | 67.2 | 75 % | 35.6 / 52.6 | 16,106 translations, 7 flushes: the 2K table collisions caused the churn |
+| + per-run DEV profiling off (XL_PROF) | **76.6** | **89 %** | **41.2 / 59.0** | median 89.7 fps; the profiling itself cost ~13 % |
+
 Finding: native code is 7-10x faster than the interpreter, and straight-line Thumb code would pay off if its code were small. A Thumb block is about 170 ARM words (prologue/epilogue load/store 10 registers per block, literals). Next: fixed Thumb register mapping (GBA r0-r7 -> host r0-r7, SP -> r8, LR -> r9), one shared entry/exit stub, so blocks hold only their body.
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)

@@ -301,7 +301,7 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
         cache_slots = isDSiMode() ? 200 : 12;
         while (cache_slots >= 12) {
             cache_pool = malloc((size_t)cache_slots * PAGE);
-            void *reserve = cache_pool ? malloc(1024 * 1024) : NULL;
+            void *reserve = cache_pool ? malloc(2 * 1024 * 1024) : NULL;   // translator arena + rest
             if (reserve) { free(reserve); break; }
             free(cache_pool);
             cache_pool = NULL;

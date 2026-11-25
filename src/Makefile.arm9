@@ -112,14 +112,27 @@ ASFLAGS		:= -x assembler-with-cpp $(INCLUDEFLAGS) $(DEFINES) \
 		   $(ARCH) -ffunction-sections -fdata-sections \
 		   -specs=$(SPECS) $(ASFLAGS)
 
+# -Os: cold code (UI, loader, Wi-Fi link, telemetry) small. The GBA core
+# hot files set #pragma GCC optimize("O3") themselves.
+# DEV=1 adds development tools (benchmarks, JIT proof of concept, block
+# translator).
+ifeq ($(DEV),1)
+DEFINES		+= -DODSI_DEV
+endif
+
 CFLAGS		:= $(WARNFLAGS) $(INCLUDEFLAGS) $(DEFINES) \
-		   $(ARCH) -O2 -ffunction-sections -fdata-sections \
+		   $(ARCH) -Os -ffunction-sections -fdata-sections \
 		   -specs=$(SPECS) $(CFLAGS)
 
 CXXFLAGS	:= $(WARNFLAGS) $(INCLUDEFLAGS) $(DEFINES) \
 		   $(ARCH) -O2 -ffunction-sections -fdata-sections \
 		   -fno-exceptions -fno-rtti \
 		   -specs=$(SPECS) $(CXXFLAGS)
+
+# Hot code at -O3 on the command line (a pragma alone keeps some -Os limits,
+# measured: the core ran 14 % slower). Target-specific: the last -O wins.
+$(BUILDDIR)/gbacore/%.c.o: CFLAGS += -O3
+$(BUILDDIR)/arm9/source/gba_run.c.o: CFLAGS += -O3
 
 LDFLAGS		:= $(ARCH) $(LIBDIRSFLAGS) -Wl,-Map,$(MAP) $(DEFINES) \
 		   -Wl,--start-group $(LIBS) -Wl,--end-group -specs=$(SPECS) \

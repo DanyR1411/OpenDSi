@@ -20,13 +20,14 @@
 #define MAX_ENTRIES 512
 #define LIST_ROWS   20
 
-typedef struct {
-    char name[96];
-    bool dir;
-} entry_t;
+// Directory list: names packed in one heap pool (flag byte 'D'/'F', name,
+// NUL) plus 16-bit offsets. Uses only what the folder needs (was a fixed
+// 512 x 97 byte array, 49.7 KB of BSS).
+static char *dpool;
+static u32 dpool_len, dpool_cap;
+static u16 *doff;
 
 static PrintConsole top, bot;
-static entry_t entries[MAX_ENTRIES];
 static int n_entries, cursor, scroll;
 static char cwd[256] = "/";
 static char message[160] = "";
@@ -40,12 +41,15 @@ static bool has_ext(const char *n, const char *ext)
     return a > b && !strcasecmp(n + a - b, ext);
 }
 
+static inline const char *ent_name(int i) { return dpool + doff[i] + 1; }
+static inline bool ent_dir(int i) { return dpool[doff[i]] == 'D'; }
+
 static int entry_cmp(const void *a, const void *b)
 {
-    const entry_t *x = a, *y = b;
-    if (x->dir != y->dir)
-        return x->dir ? -1 : 1;
-    return strcasecmp(x->name, y->name);
+    const char *x = dpool + *(const u16 *)a, *y = dpool + *(const u16 *)b;
+    if (*x != *y)
+        return *x == 'D' ? -1 : 1;
+    return strcasecmp(x + 1, y + 1);
 }
 
 static void join(char *out, size_t n, const char *dir, const char *name)
@@ -61,6 +65,7 @@ static void set_msg(const char *s)
 static void read_dir(void)
 {
     n_entries = 0;
+    dpool_len = 0;
     cursor = scroll = 0;
     tm_fs_busy = true;
     DIR *d = opendir(cwd);
@@ -73,14 +78,31 @@ static void read_dir(void)
             if (!dir && !has_ext(e->d_name, ".nds") && !has_ext(e->d_name, ".gba") &&
                 !has_ext(e->d_name, ".dsi") && !has_ext(e->d_name, ".srl"))
                 continue;
-            snprintf(entries[n_entries].name, sizeof(entries[0].name), "%s", e->d_name);
-            entries[n_entries].dir = dir;
-            n_entries++;
+            size_t len = strlen(e->d_name);
+            if (len > 95) len = 95;
+            if (dpool_len + len + 2 > dpool_cap || dpool_len + len + 2 > 0xFFFF) {
+                u32 cap = dpool_cap ? dpool_cap * 2 : 1024;
+                if (cap > 0x10000) cap = 0x10000;
+                char *np = realloc(dpool, cap);
+                if (!np || dpool_len + len + 2 > cap) break;
+                dpool = np;
+                dpool_cap = cap;
+            }
+            if (!(n_entries & 31)) {
+                u16 *no = realloc(doff, sizeof(u16) * (n_entries + 32));
+                if (!no) break;
+                doff = no;
+            }
+            doff[n_entries++] = (u16)dpool_len;
+            dpool[dpool_len++] = dir ? 'D' : 'F';
+            memcpy(dpool + dpool_len, e->d_name, len);
+            dpool_len += len;
+            dpool[dpool_len++] = 0;
         }
         closedir(d);
     }
     tm_fs_busy = false;
-    qsort(entries, n_entries, sizeof(entry_t), entry_cmp);
+    if (n_entries) qsort(doff, n_entries, sizeof(u16), entry_cmp);
 }
 
 // ------------------------------------------------------------- drawing --
@@ -117,8 +139,7 @@ static void draw_list(void)
     if (cursor >= scroll + LIST_ROWS)
         scroll = cursor - LIST_ROWS + 1;
     for (int i = scroll; i < n_entries && i < scroll + LIST_ROWS; i++) {
-        printf("%c%c%.29s\n", i == cursor ? '>' : ' ', entries[i].dir ? '/' : ' ',
-               entries[i].name);
+        printf("%c%c%.29s\n", i == cursor ? '>' : ' ', ent_dir(i) ? '/' : ' ', ent_name(i));
     }
     printf("\x1b[23;0H%d/%d", n_entries ? cursor + 1 : 0, n_entries);
 }
@@ -268,6 +289,7 @@ static void autorun_one(const char *line)
         run_file(line + 4, false);
     else if (!strncmp(line, "EXAMINE ", 8))
         run_file(line + 8, true);
+#ifdef ODSI_DEV
     else if (!strcmp(line, "BENCH"))
         bench_run();
     else if (!strcmp(line, "BENCH2"))
@@ -280,6 +302,7 @@ static void autorun_one(const char *line)
         gba_jit_on = false;
     else if (!strcmp(line, "JIT ON"))
         gba_jit_on = true;
+#endif
     else if (!strncmp(line, "GBAPROBE ", 9)) {
         // GBAPROBE <frames> <path>
         char *sp = strchr(line + 9, ' ');
@@ -310,7 +333,8 @@ static void autorun(void)
     FILE *f = fopen(p, "r");
     if (!f)
         return;
-    static char lines[16][256];
+    char (*lines)[256] = malloc(16 * 256);         // heap while the autorun runs (was static)
+    if (!lines) { fclose(f); return; }
     int n = 0;
     while (n < 16 && fgets(lines[n], sizeof(lines[0]), f)) {
         size_t k = strlen(lines[n]);
@@ -336,6 +360,7 @@ static void autorun(void)
         }
         autorun_one(lines[i]);
     }
+    free(lines);
 }
 
 // ---------------------------------------------------------------- main --
@@ -422,10 +447,9 @@ int main(int argc, char **argv)
             dirty = true;
         }
         if ((k & (KEY_A | KEY_X)) && n_entries) {
-            entry_t *e = &entries[cursor];
             char path[256];
-            join(path, sizeof(path), cwd, e->name);
-            if (e->dir) {
+            join(path, sizeof(path), cwd, ent_name(cursor));
+            if (ent_dir(cursor)) {
                 if (k & KEY_A) {
                     snprintf(cwd, sizeof(cwd), "%s", path);
                     read_dir();

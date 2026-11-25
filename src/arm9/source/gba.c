@@ -3,6 +3,7 @@
 // Stage 2 (gba_run.c + ../gbacore): run the clean-room core.
 #include <nds.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "crash.h"
@@ -81,12 +82,13 @@ bool gba_analyze(const char *path, gba_result_t *r)
 
     // Scan the whole ROM for save library tags. 32 KB blocks with overlap.
     crash_stage = "gba_scan";
-    static uint8_t buf[32768 + 16];
+    // Temporary heap buffer (was 32 KB of static BSS for the whole session).
+    uint8_t *buf = malloc(32768 + 16);
     uint32_t off = 0;
     size_t keep = 0;
     uint32_t t_scan = tm_ms();
     r->save_type = "NONE";
-    while (1) {
+    while (buf) {
         tm_fs_busy = true;
         size_t n = fread(buf + keep, 1, 32768, f);
         tm_fs_busy = false;
@@ -116,6 +118,7 @@ bool gba_analyze(const char *path, gba_result_t *r)
         if (r->save_found)
             break;
     }
+    free(buf);
     fclose(f);
     r->scan_ms = tm_ms() - t_scan;
     TRAPLOG("GBA_SAVE", "type=%s tag=%s tag_off=%08lx bytes=%lu scan_ms=%lu",

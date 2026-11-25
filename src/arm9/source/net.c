@@ -181,16 +181,10 @@ static bool recv_exact(void *dst, size_t len)
     return true;
 }
 
-static uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n)
-{
-    crc = ~crc;
-    while (n--) {
-        crc ^= *p++;
-        for (int k = 0; k < 8; k++)
-            crc = (crc >> 1) ^ (0xEDB88320u & -(crc & 1));
-    }
-    return ~crc;
-}
+#define crc32_update(c, p, n) odsi_crc32((c), (p), (n))
+
+// One transfer buffer for GET and PUT (never used at the same time).
+static uint8_t xfer_buf[8192];           // 8 KB: TCP segments are ~1.5 KB
 
 // ----------------------------------------------------------- commands --
 
@@ -229,10 +223,10 @@ static void cmd_get(const char *path)
     fseek(f, 0, SEEK_SET);
     sendf("DATA %ld", size);
     crash_wd_pause = true;
-    static uint8_t buf[16384];
+    uint8_t *buf = xfer_buf;
     long left = size;
     while (left > 0) {
-        size_t n = fread(buf, 1, left < (long)sizeof(buf) ? (size_t)left : sizeof(buf), f);
+        size_t n = fread(buf, 1, left < (long)sizeof(xfer_buf) ? (size_t)left : sizeof(xfer_buf), f);
         if (n == 0)
             break;
         if (!send_all(buf, n))
@@ -263,13 +257,13 @@ static void cmd_put(char *args)
     }
     sendf("READY");
     crash_wd_pause = true;
-    static uint8_t buf[16384];
+    uint8_t *buf = xfer_buf;
     long left = size;
     uint32_t crc = 0;
     uint32_t t0 = tm_ms();
     bool ok = true;
     while (left > 0) {
-        size_t want = left < (long)sizeof(buf) ? (size_t)left : sizeof(buf);
+        size_t want = left < (long)sizeof(xfer_buf) ? (size_t)left : sizeof(xfer_buf);
         if (!recv_exact(buf, want)) { ok = false; break; }
         crc = crc32_update(crc, buf, want);
         if (fwrite(buf, 1, want, f) != want) { ok = false; break; }

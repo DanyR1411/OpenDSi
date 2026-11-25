@@ -679,7 +679,7 @@ static void fwin_fill(gba_t *g, fwin_t *w, u32 pc)
     w->gen = g->rom_gen;
     switch (pc >> 24) {
     case 0x00:
-        if (pc < 0x4000) { w->lo = 0; w->base = g->bios; w->lim = 0x4000 - 3; }
+        if (pc < GBA_BIOS_SIZE) { w->lo = 0; w->base = g->bios; w->lim = GBA_BIOS_SIZE - 3; }
         return;
     case 0x02: w->lo = pc & ~0x3FFFFu; w->base = g->ewram; w->lim = 0x40000 - 3; return;
     case 0x03: w->lo = pc & ~0x7FFFu; w->base = g->iwram; w->lim = 0x8000 - 3; return;

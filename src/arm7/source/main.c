@@ -91,7 +91,6 @@ static void do_boot_handoff(void)
 
 int main(void)
 {
-    enableSound();
     readUserSettings();
     ledBlink(0);
     touchInit();
@@ -99,10 +98,7 @@ int main(void)
     fifoInit();
 
     installWifiFIFO();
-    installSoundFIFO();
     installSystemFIFO();
-    if (isDSiMode())
-        installCameraFIFO();
 
     setExceptionHandler(arm7_exception_handler);
 

@@ -38,27 +38,19 @@ typedef struct {
 
 static run_t *R;
 
+#ifdef ODSI_DEV
 bool jit_init(gba_t *g);
 void jit_log_stats(void);
 extern jit_stats_t jit_stats;
 bool gba_jit_on = false;   // v1 is exact but not yet faster (see TEST_LOG 1d)
+#else
+static jit_stats_t jit_stats;   // zero: no translator in this build
+#define gba_jit_on false
+#endif
 
-// CRC-32 (zlib polynomial), the same as the host probe's STATE_HASH: the
-// DSi run must give the host's value (exactness on the device itself).
-static u32 crc_tab[256];
-static u32 crc32_buf(u32 crc, const void *p, u32 n)
-{
-    if (!crc_tab[1])
-        for (u32 i = 0; i < 256; i++) {
-            u32 c = i;
-            for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            crc_tab[i] = c;
-        }
-    const u8 *b = p;
-    crc = ~crc;
-    while (n--) crc = crc_tab[(crc ^ *b++) & 0xFF] ^ (crc >> 8);
-    return ~crc;
-}
+// State CRC: zlib CRC-32, the same as the host probe's STATE_HASH: the DSi
+// run must give the host's value (exactness on the device itself).
+#define crc32_buf(c, p, n) odsi_crc32((c), (p), (n))
 
 static u32 state_crc(const gba_t *g)
 {
@@ -221,8 +213,10 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     g->on_frame = on_frame;
     g->on_poll = on_poll;
     g->prof_ticks = prof_ticks;
+#ifdef ODSI_DEV
     if (gba_jit_on && !jit_init(g))
         TRAPLOG("GBA_JIT", "init_failed=1");
+#endif
     memset(g->sram, 0xFF, GBA_SRAM_SIZE);
     r.last_dispcnt = 0xFFFFFFFF;
     r.render_every = 4;
@@ -249,7 +243,9 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     if (isDSiMode())
         setCpuClock(old_clock);
 
+#ifdef ODSI_DEV
     if (gba_jit_on) jit_log_stats();
+#endif
     out->frames = g->frames;
     out->instructions = g->instructions;
     out->real_ms = ms;
@@ -285,6 +281,7 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     return g->stop == STOP_FRAMES && !r.user_stop;
 }
 
+#ifdef ODSI_DEV
 // ---- CORE_BENCH: the core alone on a synthetic program in IWRAM ----
 // Thumb loop (registers change each pass: no spin skip):
 //   loop: adds r0,#1 ; adds r1,r1,r0 ; lsls r2,r1,#3 ; eors r3,r2 ;
@@ -357,3 +354,4 @@ void gba_core_bench(void)
                 off, (unsigned long)us, (unsigned long)((u64)us * 1340 / 10000000), (unsigned long)r);
     }
 }
+#endif // ODSI_DEV

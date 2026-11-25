@@ -4,6 +4,10 @@
 #include <string.h>
 #include "gba.h"
 
+#if defined(ARM9) && defined(__NDS__)
+#pragma GCC optimize("O3", "no-tree-loop-distribute-patterns")  // hot: BIOS calls (CpuSet, LZ77, Div)
+#endif
+
 // IRQ entry at 0x18. Hand-assembled ARM (GBATEK describes the behavior):
 //   stmfd sp!,{r0-r3,r12,lr}; mov r0,#0x04000000; add lr,pc,#0
 //   ldr pc,[r0,#-4]            ; user handler pointer at 0x03FFFFFC
@@ -63,7 +67,8 @@ static void lz77(gba_t *g, u32 src, u32 dst, bool vram)
     src += 4;
     out_t o = { g, dst, vram, 0, 0 };
     // Keep a copy of output for back-references (VRAM writes are 16-bit).
-    static u8 win[0x40000];
+    // GBA LZ77: displacement <= 4096, so a 4 KB ring is enough (was 256 KB).
+    static u8 win[0x1000];
     while (done < size) {
         u8 flags = gba_read8(g, src++);
         for (int i = 0; i < 8 && done < size; i++, flags <<= 1) {
@@ -71,13 +76,13 @@ static void lz77(gba_t *g, u32 src, u32 dst, bool vram)
                 u8 b1 = gba_read8(g, src++), b2 = gba_read8(g, src++);
                 u32 len = (b1 >> 4) + 3, disp = (((b1 & 15) << 8) | b2) + 1;
                 for (u32 k = 0; k < len && done < size; k++, done++) {
-                    u8 v = win[(done - disp) & 0x3FFFF];
-                    win[done & 0x3FFFF] = v;
+                    u8 v = win[(done - disp) & 0xFFF];
+                    win[done & 0xFFF] = v;
                     out_byte(&o, v);
                 }
             } else {
                 u8 v = gba_read8(g, src++);
-                win[done & 0x3FFFF] = v;
+                win[done & 0xFFF] = v;
                 out_byte(&o, v);
                 done++;
             }

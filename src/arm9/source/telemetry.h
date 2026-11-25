@@ -4,6 +4,7 @@
 #define ODSI_TELEMETRY_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define ODSI_DIR        "/OpenDSi"
@@ -18,6 +19,7 @@ extern bool tm_sd_ok;
 
 void tm_init(bool sd_ok);
 uint32_t tm_ms(void);
+uint32_t odsi_crc32(uint32_t crc, const void *p, size_t n);   // zlib CRC-32
 uint32_t tm_us(void);
 
 // Append one line to a log file. Also echo to the network link.

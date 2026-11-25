@@ -1,3 +1,5 @@
+// Development tool: built only with make DEV=1 (ODSI_DEV).
+#ifdef ODSI_DEV
 // OpenDSi memory benchmark (DSi): cost of loads/stores per memory type.
 // Clean-room code. Results go to TRAP.LOG as BENCH lines.
 #include <nds.h>
@@ -131,3 +133,5 @@ void bench2_run(void)
     TRAPLOG("BENCH2", "restored region=%d value=%08lx", rn, (unsigned long)CP15_GetRegion(rn));
     free(buf);
 }
+
+#endif // ODSI_DEV

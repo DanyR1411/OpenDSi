@@ -393,7 +393,7 @@ static void flash_write(gba_t *g, u32 a, u8 v)
 static u8 *region(gba_t *g, u32 a, u32 *mask)
 {
     switch (a >> 24) {
-    case 0x00: if (a < 0x4000) { *mask = 0x3FFF; return g->bios; } return NULL;
+    case 0x00: if (a < GBA_BIOS_SIZE) { *mask = GBA_BIOS_SIZE - 1; return g->bios; } return NULL;   // rest reads 0
     case 0x02: *mask = 0x3FFFF; return g->ewram;
     case 0x03: *mask = 0x7FFF; return g->iwram;
     case 0x05: *mask = 0x3FF; return g->pal;

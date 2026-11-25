@@ -1,3 +1,5 @@
+// Development tool: built only with make DEV=1 (ODSI_DEV).
+#ifdef ODSI_DEV
 // OpenDSi: native-execution feasibility test (JIT_POC). Clean-room code.
 // Translates a small GBA Thumb loop into ARM9 code and runs it natively.
 // GBA r0-r7 live in host r4-r11; GBA NZCV live in the host CPSR (the ARM9
@@ -5,6 +7,7 @@
 // inline path. The result (registers, IWRAM) is compared with the
 // interpreter on the same program. This is a measurement, not the core.
 #include <nds.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../../gbacore/gba.h"
@@ -13,7 +16,7 @@
 
 #define H(r) ((u32)(r) + 4)           // GBA r0-r7 -> host r4-r11
 
-static u32 code_buf[256] __attribute__((aligned(32)));
+static u32 *code_buf;                   // heap, only while JIT_POC runs
 static int n_code;
 
 static void emit(u32 w) { code_buf[n_code++] = w; }
@@ -117,13 +120,15 @@ void gba_jit_poc(void)
     // lsls r2,r1,#3 ; eors r3,r2 ; ldr r4,[r5,#0] ; str r3,[r5,#4] ; b loop
     static const u16 prog[] = { 0x3001, 0x1809, 0x00CA, 0x4053, 0x682C, 0x606B, 0xE7F8 };
     int ipp = 0;
-    if (!translate(prog, 7, &ipp)) { TRAPLOG("JIT_POC", "translate_failed=1"); return; }
+    code_buf = aligned_alloc(32, 256 * 4);
+    gba_t *pair = malloc(2 * sizeof(gba_t));             // heap (was 2 x 5.8 KB static)
+    if (!code_buf || !pair) { free(code_buf); free(pair); code_buf = NULL; return; }
+    if (!translate(prog, 7, &ipp)) { TRAPLOG("JIT_POC", "translate_failed=1"); free(code_buf); free(pair); code_buf = NULL; return; }
     TRAPLOG("JIT_POC", "host_words=%d gba_insn_per_pass=%d", n_code, ipp);
 
     const u32 passes = 1000000 / 7;
-    static gba_t ref, nat;                              // main RAM is fine here
     for (int k = 0; k < 2; k++) {
-        gba_t *g = k ? &nat : &ref;
+        gba_t *g = &pair[k];
         memset(g, 0, sizeof(*g));
         if (!gba_mem_alloc(g)) { TRAPLOG("JIT_POC", "alloc_failed=1"); return; }
         gba_reset(g);
@@ -157,4 +162,9 @@ void gba_jit_poc(void)
                 (unsigned long)*(u32 *)&g->iwram[0x1004], (unsigned long)h);
         gba_mem_free(g);
     }
+    free(code_buf);
+    free(pair);
+    code_buf = NULL;
 }
+
+#endif // ODSI_DEV

@@ -1,3 +1,5 @@
+// Development tool: built only with make DEV=1 (ODSI_DEV).
+#ifdef ODSI_DEV
 // OpenDSi GBA block translator (Thumb, v1). Clean-room code.
 //
 // Translates GBA Thumb code from ROM into ARM9 code. The result must be
@@ -61,7 +63,7 @@ static u32 arena_used;
 static jblock_t *table;
 static u32 epilogue_at;                  // word index of the shared epilogue
 jit_stats_t jit_stats;
-static u32 stop_op[256];          // why blocks end (top opcode byte), dynamic count
+static u32 *stop_op;               // why blocks end (top opcode byte), dynamic count (heap, JIT only)
 static u8 *blk_stop;               // per hash slot: opcode byte that ended the block
 static u8 *blk_miss;               // per hash slot: runs that left at once (n = 0)
 
@@ -669,7 +671,7 @@ static u32 jit_enter(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *cyc
     g->jit_dyn_lim = left >= avail ? avail : 0;          // n <= cycles: left bounds n; 0 = no chaining
     u64 r = f(g);
     u32 info = (u32)(r >> 32);
-    if (blk_stop && blk_stop[b - table] != 0xFF && (u32)r == pc + 2 * (info & 0xFFFF))
+    if (blk_stop && stop_op && blk_stop[b - table] != 0xFF && (u32)r == pc + 2 * (info & 0xFFFF))
         stop_op[blk_stop[b - table]]++;
     *n_out = (info & 0xFFFF) + g->jit_dyn_n;
     *cyc_out = (info >> 16) + g->jit_dyn_cyc;
@@ -686,7 +688,8 @@ bool jit_init(gba_t *g)
     if (!table) table = calloc(1u << HASH_BITS, sizeof(jblock_t));
     if (!blk_stop) blk_stop = calloc(1u << HASH_BITS, 1);
     if (!blk_miss) blk_miss = calloc(1u << HASH_BITS, 1);
-    memset(stop_op, 0, sizeof(stop_op));
+    if (!stop_op) stop_op = calloc(256, sizeof(u32));
+    if (stop_op) memset(stop_op, 0, 256 * sizeof(u32));
     if (!arena || !table) return false;
     memset(&jit_stats, 0, sizeof(jit_stats));
     arena_reset();
@@ -700,6 +703,7 @@ bool jit_init(gba_t *g)
 // Log the 10 most frequent opcode bytes that ended blocks (run time count).
 void jit_log_stats(void)
 {
+    if (!stop_op) return;
     char buf[200];
     int len = 0;
     for (int k = 0; k < 10; k++) {
@@ -712,3 +716,5 @@ void jit_log_stats(void)
     }
     TRAPLOG("GBA_JIT_STOPS", "top=%s", buf);
 }
+
+#endif // ODSI_DEV

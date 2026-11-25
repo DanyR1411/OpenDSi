@@ -45,7 +45,7 @@
 <body>
 <main>
 <h1>OpenDSi Test Report</h1>
-<p class="sub">Version 0.3.20 &middot; 2026-11-25 &middot; Nintendo DSi (DSi mode, Unlaunch) and melonDS 1.1. All values come from device and emulator logs.</p>
+<p class="sub">Version 0.4.0 &middot; 2026-11-25 &middot; Nintendo DSi (DSi mode, Unlaunch) and melonDS 1.1. All values come from device and emulator logs.</p>
 
 <div class="tiles">
   <div class="tile"><div class="v">48 ms</div><div class="k">boot to menu (DSi, typical)</div></div>
@@ -56,6 +56,9 @@
   <div class="tile"><div class="v">3 / 3</div><div class="k">crash PCs match disassembly</div></div>
   <div class="tile"><div class="v">22.2 / 20.8 fps</div><div class="k">GBA core on DSi: FireRed / Seaglass (was 1.7 / 6.7)</div></div>
   <div class="tile"><div class="v">bit-exact</div><div class="k">GBA core: DSi = Mac (instructions, stop PC)</div></div>
+  <div class="tile"><div class="v">266 KB</div><div class="k">OpenDSi.nds (was 347 KB)</div></div>
+  <div class="tile"><div class="v">19.8 KB</div><div class="k">ARM9 static RAM (was 419 KB)</div></div>
+  <div class="tile"><div class="v">45</div><div class="k">ARM9 instr. per GBA Thumb ADDS (was 96)</div></div>
 </div>
 
 <h2>Timings</h2>
@@ -136,7 +139,7 @@ document.getElementById("timings").innerHTML = timings.map(([k, d, e]) => `
   ${e != null ? `<div class="bar-row"><div></div><div><div class="bar emu" style="width:${scale(e)}%"></div></div><div class="num">${e >= 1000 ? (e/1000).toFixed(1)+' s' : e+' ms'}</div></div>` : ''}`).join("")
   + '<div class="legend">Bar length uses a square-root scale so that ms and s values fit on one chart.</div>';
 
-const speed = [["0.3.3 baseline",1.7,6.7],["0.3.4 event scheduling",3.1,10.6],["0.3.6 spin skip",10.4,10.6],["0.3.9 DTCM + renderer",12.6,14.8],["0.3.12 ITCM, no libc calls",14.1,15.8],["0.3.15 inner loop",15.7,17.5],["0.3.17 jump table, fetch window",17.9,19.2],["0.3.20 sparse events, I/O-aware spin",22.2,20.8]];
+const speed = [["0.3.3 baseline",1.7,6.7],["0.3.4 event scheduling",3.1,10.6],["0.3.6 spin skip",10.4,10.6],["0.3.9 DTCM + renderer",12.6,14.8],["0.3.12 ITCM, no libc calls",14.1,15.8],["0.3.15 inner loop",15.7,17.5],["0.3.17 jump table, fetch window",17.9,19.2],["0.3.20 sparse events, I/O-aware spin",22.2,20.8],["0.3.23 ARM fast paths, pools",22.5,21.1]];
 document.getElementById("speed").innerHTML = speed.map(([k,f,sg]) => `
   <div class="bar-row"><div>${k}</div><div><div class="bar" style="width:${f/60*100}%"></div></div><div class="num">FR ${f}</div></div>
   <div class="bar-row"><div></div><div><div class="bar emu" style="width:${sg/60*100}%"></div></div><div class="num">SG ${sg}</div></div>`).join("")

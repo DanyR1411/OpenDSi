@@ -123,3 +123,7 @@ void tm_capture_screen_state(const char *why)
             why, (unsigned long)hm, same_main, BG_PALETTE[0],
             (unsigned long)hs, same_sub, BG_PALETTE_SUB[0]);
 }
+
+// The DSi has no time zone. An empty tzset() keeps libc's TZ parser (sscanf,
+// vfscanf and the float-parse engines, about 4 KB) out of the binary.
+void tzset(void) {}

@@ -1,6 +1,5 @@
 // OpenDSi GBA core: HLE BIOS. Clean-room code. No BIOS dump is used.
 // Function behavior from the public GBATEK "BIOS Functions" chapter.
-#include <math.h>
 #include <string.h>
 #include "gba.h"
 
@@ -166,8 +165,69 @@ static void bit_unpack(gba_t *g, u32 src, u32 dst, u32 info)
     }
 }
 
-static inline s16 fx_sin(u32 theta) { return (s16)lround(sin(theta * 2.0 * M_PI / 65536.0) * 16384.0); }
-static inline s16 fx_cos(u32 theta) { return (s16)lround(cos(theta * 2.0 * M_PI / 65536.0) * 16384.0); }
+// Sine for the 256 BIOS angles (theta & 0xFF00), 1.14 fixed: quarter wave,
+// 65 entries. Same values as lround(sin(x) * 16384) for every angle
+// (checked), so no floating point and no libm.
+static const s16 qsin[65] = { 0,402,804,1205,1606,2006,2404,2801,3196,3590,3981,4370,4756,5139,5520,5897,6270,6639,7005,7366,7723,8076,8423,8765,9102,9434,9760,10080,10394,10702,11003,11297,11585,11866,12140,12406,12665,12916,13160,13395,13623,13842,14053,14256,14449,14635,14811,14978,15137,15286,15426,15557,15679,15791,15893,15986,16069,16143,16207,16261,16305,16340,16364,16379,16384 };
+
+static inline s16 sin256(u32 i)
+{
+    i &= 255;
+    if (i <= 64) return qsin[i];
+    if (i < 128) return qsin[128 - i];
+    if (i <= 192) return (s16)-qsin[i - 128];
+    return (s16)-qsin[256 - i];
+}
+static inline s16 fx_sin(u32 theta) { return sin256(theta >> 8); }
+static inline s16 fx_cos(u32 theta) { return sin256((theta >> 8) + 64); }
+
+// Integer square root: floor(sqrt(x)) for every 32-bit x.
+static u32 isqrt32(u32 x)
+{
+    u32 r = 0, bit = 1u << 30;
+    while (bit > x) bit >>= 2;
+    while (bit) {
+        if (x >= r + bit) { x -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+        bit >>= 2;
+    }
+    return r;
+}
+
+// ArcTan as described for the BIOS (GBATEK): fixed-point polynomial.
+// In: tan in 1.14. Out: angle, 0x10000 = full turn (signed).
+static s32 bios_atan(s32 i)
+{
+    s32 a = -((i * i) >> 14);
+    s32 b = ((0xA9 * a) >> 14) + 0x390;
+    b = ((b * a) >> 14) + 0x91C;
+    b = ((b * a) >> 14) + 0xFB6;
+    b = ((b * a) >> 14) + 0x16AA;
+    b = ((b * a) >> 14) + 0x2081;
+    b = ((b * a) >> 14) + 0x3651;
+    b = ((b * a) >> 14) + 0xA2F9;
+    return (i * b) >> 16;
+}
+
+// ArcTan2 (x, y) -> 0..0xFFFF, quadrant logic around bios_atan.
+static u32 bios_atan2(s32 x, s32 y)
+{
+    if (y == 0) return x >= 0 ? 0 : 0x8000;
+    if (x == 0) return y >= 0 ? 0x4000 : 0xC000;
+    s32 r;
+    if (y >= 0) {
+        if (x >= 0) r = x >= y ? bios_atan((y << 14) / x) : 0x4000 - bios_atan((x << 14) / y);
+        else r = -x >= y ? 0x8000 + bios_atan((y << 14) / x) : 0x4000 - bios_atan((x << 14) / y);
+    } else {
+        if (x <= 0) r = -x > -y ? 0x8000 + bios_atan((y << 14) / x) : 0xC000 - bios_atan((x << 14) / y);
+        else r = x >= -y ? 0x10000 + bios_atan((y << 14) / x) : 0xC000 - bios_atan((x << 14) / y);
+    }
+    return (u32)r & 0xFFFF;
+}
+
+// 2^(k/12) for k = 0..12 in 16.16 (semitone steps of one octave).
+static const u32 semi16[13] = { 65536, 69433, 73562, 77936, 82570, 87480, 92682,
+                                98193, 104032, 110218, 116772, 123715, 131072 };
 
 // ---------------------------------------------------------------- main ---
 bool gba_hle_swi(gba_t *g, u32 n)
@@ -213,17 +273,14 @@ bool gba_hle_swi(gba_t *g, u32 n)
         return true;
     }
     case 0x08:                                              // Sqrt
-        r[0] = (u32)sqrt((double)r[0]);
+        r[0] = isqrt32(r[0]);
         return true;
     case 0x09: {                                            // ArcTan (1.14 in, 0..0xFFFF out)
-        double t = atan((s16)r[0] / 16384.0);
-        r[0] = (u32)((s32)lround(t * 65536.0 / (2 * M_PI)) & 0xFFFF);
+        r[0] = (u32)bios_atan((s16)r[0]) & 0xFFFF;
         return true;
     }
     case 0x0A: {                                            // ArcTan2
-        double t = atan2((double)(s16)r[1], (double)(s16)r[0]);
-        if (t < 0) t += 2 * M_PI;
-        r[0] = (u32)lround(t * 65536.0 / (2 * M_PI)) & 0xFFFF;
+        r[0] = bios_atan2((s16)r[0], (s16)r[1]);
         return true;
     }
     case 0x0B: cpu_set(g, r[0], r[1], r[2], false); return true;
@@ -267,9 +324,14 @@ bool gba_hle_swi(gba_t *g, u32 n)
     case 0x15: rle(g, r[0], r[1], true); return true;
     case 0x19: return true;                                 // SoundBias: no audio yet
     case 0x1F: {                                            // MidiKey2Freq
+        // freq / 2^((180 - key - fp/256) / 12), integer: octaves + semitone
+        // table with linear steps of 1/256 semitone.
         u32 freq = gba_read32(g, r[0] + 4);
-        double e = (180.0 - (double)r[1] - (double)r[2] / 256.0) / 12.0;
-        r[0] = (u32)((double)freq / pow(2.0, e));
+        s32 p = 180 * 256 - (s32)r[1] * 256 - (s32)(r[2] & 0xFF);   // 1/256 semitones
+        if (p < 0) p = 0;
+        u32 oct = (u32)p / 3072, rem = (u32)p % 3072, k = rem >> 8, f = rem & 255;
+        u32 m = semi16[k] + (((semi16[k + 1] - semi16[k]) * f) >> 8);   // 2^(rem/3072), 16.16
+        r[0] = oct >= 32 ? 0 : (u32)((((u64)freq << 16) / m) >> oct);
         return true;
     }
     default:

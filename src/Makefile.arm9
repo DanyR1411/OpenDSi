@@ -137,6 +137,8 @@ $(BUILDDIR)/arm9/source/gba_run.c.o: CFLAGS += -O3
 LDFLAGS		:= $(ARCH) $(LIBDIRSFLAGS) -Wl,-Map,$(MAP) $(DEFINES) \
 		   -Wl,--start-group $(LIBS) -Wl,--end-group -specs=$(SPECS) \
 		   $(LDFLAGS)
+# printf without float support (OpenDSi prints no floats; %llu stays).
+LDFLAGS		+= -Wl,-u,__l_vfprintf -Wl,--defsym=vfprintf=__l_vfprintf
 
 # Intermediate build files
 # ------------------------

@@ -66,7 +66,12 @@ clean:
 	$(V)$(MAKE) -f Makefile.arm7 clean --no-print-directory
 	$(V)$(RM) $(ROM) build $(SDIMAGE) compile_commands.json
 
+# Release and DEV objects differ (ODSI_DEV): a mode change cleans the ARM9 build.
+BUILD_MODE := $(if $(DEV),dev,release)
 arm9:
+	$(V)if [ -f build/.mode ] && [ "$$(cat build/.mode)" != "$(BUILD_MODE)" ]; then \
+		echo "  MODE $(BUILD_MODE): clean ARM9 objects"; $(MAKE) -f Makefile.arm9 clean --no-print-directory >/dev/null; fi
+	$(V)mkdir -p build && echo $(BUILD_MODE) > build/.mode
 	$(V)+$(MAKE) -f Makefile.arm9 COMPDB=$(COMPDB) --no-print-directory
 
 arm7:

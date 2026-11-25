@@ -4,7 +4,7 @@
 #  2. installs src/OpenDSi.nds as /OpenDSi.nds and /boot.nds, reboots
 #  3. runs FireRed + Seaglass 300 frames (autorun), streams the live log
 #  4. pulls the logs and prints: boot timings, fps, state CRC check
-# Expected state CRCs (host reference): FireRed 54246bc8, Seaglass 6472c2a8.
+# Expected state CRCs (host reference): FireRed 2fe9d890, Seaglass 7c666d41 (with sound DMA, 2026-11-25).
 # Usage: src/tools/device_session.sh [wait_seconds]   (default 3 hours)
 set -u
 cd "$(dirname "$0")/../.."
@@ -25,7 +25,7 @@ grep -hE " BOOT | BOOT_DONE " "$OUT/after/BOOT.LOG" 2>/dev/null | tail -4 | cut 
 echo "== GBA runs"
 grep -h "GBA_RUN_END" "$OUT/after/TRAP.LOG" 2>/dev/null | tail -2 | \
     grep -oE "frames=[0-9]+|real_ms=[0-9]+|fps_x10=[0-9]+|state_crc=[0-9a-f]+" | paste - - - -
-for c in 54246bc8 6472c2a8; do
+for c in 2fe9d890 7c666d41; do
     grep -q "state_crc=$c" "$OUT/after/TRAP.LOG" 2>/dev/null && echo "CRC $c: EXACT" || echo "CRC $c: MISSING/DIFFERENT"
 done
 echo "== crash log (last lines)"

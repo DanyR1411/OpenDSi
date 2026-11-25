@@ -38,6 +38,8 @@ static void vblank_handler(void)
     m->arm7_heartbeat++;
 }
 
+static bool sound_on;
+
 static void odsi_fifo_handler(u32 value, void *userdata)
 {
     (void)userdata;
@@ -50,6 +52,25 @@ static void odsi_fifo_handler(u32 value, void *userdata)
         break;
     case ODSI_CMD_CRASHTEST:
         crash_request = true;
+        break;
+    case ODSI_CMD_SND_START: {                     // two looped 8-bit PCM channels
+        odsi_mbox_t *m = ODSI_MBOX;
+        if (!sound_on) { enableSound(); sound_on = true; }
+        for (int ch = 0; ch < 2; ch++) {
+            SCHANNEL_CR(ch) = 0;
+            SCHANNEL_SOURCE(ch) = m->snd_src[ch];
+            SCHANNEL_TIMER(ch) = (u16)m->snd_timer;
+            SCHANNEL_REPEAT_POINT(ch) = 0;
+            SCHANNEL_LENGTH(ch) = m->snd_words;
+        }
+        for (int ch = 0; ch < 2; ch++)
+            SCHANNEL_CR(ch) = SCHANNEL_ENABLE | SOUND_REPEAT | SOUND_FORMAT_8BIT |
+                              SOUND_VOL(m->snd_vol[ch]) | SOUND_PAN(m->snd_pan[ch]);
+        break;
+    }
+    case ODSI_CMD_SND_STOP:
+        SCHANNEL_CR(0) = 0;
+        SCHANNEL_CR(1) = 0;
         break;
     default:
         break;
@@ -119,10 +140,6 @@ int main(void)
             // Execute an undefined ARM instruction to test the handler.
             __builtin_trap();
         }
-        const uint16_t key_mask = KEY_SELECT | KEY_START | KEY_L | KEY_R;
-        uint16_t keys_pressed = ~REG_KEYINPUT;
-        if ((keys_pressed & key_mask) == key_mask)
-            exit_loop = true;
         swiWaitForVBlank();
     }
     return 0;

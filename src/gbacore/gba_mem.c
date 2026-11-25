@@ -60,6 +60,8 @@ static void dma_run(gba_t *g, int n)
     u32 count = g->dma_cnt[n];
     if (count == 0)
         count = dma_count_mask[n] + 1;
+    bool fifo = ((cnt >> 12) & 3) == 3 && (n == 1 || n == 2);
+    if (fifo) { count = 4; word = true; dctl = 2; }         // sound FIFO: 4 words, fixed destination
     int step = word ? 4 : 2;
     u32 s = g->dma_src[n], d = g->dma_dst[n];
     for (u32 i = 0; i < count; i++) {
@@ -78,7 +80,7 @@ static void dma_run(gba_t *g, int n)
     int timing = (cnt >> 12) & 3;
     if ((cnt & (1 << 9)) && timing != 0) {                  // repeat
         g->dma_cnt[n] = IO16(g, 0xB8 + 12 * n) & dma_count_mask[n];
-        if (dctl == 3) {
+        if (dctl == 3 && !fifo) {
             u32 dad = *(const u32a *)&g->io[0xB4 + 12 * n];
             g->dma_dst[n] = dad;
         }
@@ -107,6 +109,51 @@ static void dma_control_write(gba_t *g, int n, u16 old, u16 v)
         g->dma_cnt[n] = IO16(g, 0xB8 + 12 * n) & dma_count_mask[n];
         if (((v >> 12) & 3) == 0)
             dma_run(g, n);
+    }
+}
+
+// ---------------------------------------------------------- Direct Sound --
+static void snd_push(gba_t *g, int ch, u16 v)
+{
+    for (int i = 0; i < 2; i++, v >>= 8) {
+        if (g->snd_n[ch] >= 32) return;                     // full: byte lost
+        g->snd_fifo[ch][(g->snd_r[ch] + g->snd_n[ch]) & 31] = (u8)v;
+        g->snd_n[ch]++;
+    }
+}
+
+// FIFO at 16 bytes or less: the sound DMA (DMA1/2, special timing, aimed at
+// this FIFO) moves 4 words.
+static void snd_refill(gba_t *g, int ch)
+{
+    u32 dst = 0x040000A0u + 4 * (u32)ch;
+    for (int n = 1; n <= 2; n++) {
+        u16 cnt = IO16(g, 0xBA + 12 * n);
+        if ((cnt & 0x8000) && ((cnt >> 12) & 3) == 3 && (g->dma_dst[n] & ~3u) == dst) {
+            dma_run(g, n);
+            return;
+        }
+    }
+}
+
+// Timer t overflowed 'ovf' times: each FIFO driven by it plays one byte per
+// overflow.
+static void snd_timer(gba_t *g, int t, u32 ovf)
+{
+    u16 h = IO16(g, 0x82);
+    if (!(IO16(g, 0x84) & 0x80)) return;                    // sound master off
+    for (int ch = 0; ch < 2; ch++) {
+        if (((h >> (10 + 4 * ch)) & 1) != (u32)t) continue;
+        for (u32 k = 0; k < ovf; k++) {
+            s8 v = 0;
+            if (g->snd_n[ch]) {
+                v = (s8)g->snd_fifo[ch][g->snd_r[ch]];
+                g->snd_r[ch] = (g->snd_r[ch] + 1) & 31;
+                g->snd_n[ch]--;
+            }
+            if (g->on_sample) g->on_sample(g->ctx, ch, v);
+            if (g->snd_n[ch] <= 16) snd_refill(g, ch);
+        }
     }
 }
 
@@ -139,6 +186,7 @@ static void timers_tick(gba_t *g, u32 cyc)
             if (overflows) g->epoch++;
             if (overflows && (ctl & 0x40))
                 irq_raise(g, 3 + n);
+            if (overflows && n < 2) snd_timer(g, n, overflows);
         }
         prev_overflows = overflows;
     }
@@ -321,6 +369,13 @@ static void io_write16(gba_t *g, u32 off, u16 v)
     case 0x006: return;                                             // VCOUNT
     case 0x202: IO16(g, off) = old & ~v; return;                    // IF: ack
     case 0x130: return;
+    case 0x0A0: case 0x0A2: snd_push(g, 0, v); return;              // FIFO A
+    case 0x0A4: case 0x0A6: snd_push(g, 1, v); return;              // FIFO B
+    case 0x082:                                                     // SOUNDCNT_H
+        if (v & 0x0800) g->snd_r[0] = g->snd_n[0] = 0;              // FIFO A reset
+        if (v & 0x8000) g->snd_r[1] = g->snd_n[1] = 0;              // FIFO B reset
+        IO16(g, off) = v & 0x770F;
+        return;
     case 0x300:
         g->io[0x300] = v & 0xFF;
         if (!(v & 0x8000)) g->halted = true;                         // HALTCNT

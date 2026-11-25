@@ -11,6 +11,7 @@
 #include "crash.h"
 #include "gba_run.h"
 #include "gba_video.h"
+#include "gba_audio.h"
 #include "net.h"
 #include "telemetry.h"
 
@@ -211,6 +212,7 @@ static void on_frame(void *ctx, u32 frame)
         gbav_present(g);
         r->render_ms += tm_ms() - t_r;
     }
+    gbaa_frame();
 #ifdef ODSI_DEV
     if (gba_shot_frames) {                              // SHOTS: ",600,1200,"
         char key[16];
@@ -331,6 +333,7 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     // Top screen: the DS 2D engine shows the GBA picture. The console comes
     // back after the run (video_init).
     gbav_start(g);
+    gbaa_begin(g);
 
     gba_reset(g);
     // DSi mode: ARM9 at 134 MHz for the run (restored after).
@@ -345,6 +348,7 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     r.play_t0 = r.t0;
     gba_run(g, max_frames, 0xFFFFFFFFFFFFull);
     gbav_stop();
+    gbaa_end();
     if (play) save_flush(&r);
     u32 ms = tm_ms() - r.t0;
     if (isDSiMode())

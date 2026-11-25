@@ -266,6 +266,20 @@ Also fixed: the "10 connect timeouts" recovery called `net_reinit` (reboot + sta
 
 Screenshots (DSi, display capture): title, intro, overworld, indoor scenes with text boxes and name tags, naming screen: correct. A black band and a black strip in two indoor frames are part of the game (same in the Mac software render). Known limits: per-scanline effects (HBlank DMA, mid-frame register writes) use the register state at frame end; with game windows on, the 8-pixel left/right border can show outside-window layers.
 
+## 1m. Sound: Direct Sound FIFOs -> DS Channels (2026-11-25, DSi hardware)
+
+Core: FIFO A/B (32 bytes each), one byte played per overflow of the selected timer (SOUNDCNT_H bits 10/14), refill by DMA1/2 with special timing (4 words, fixed destination) at 16 bytes or less, FIFO writes at 0x040000A0-A7, reset bits 11/15. This changes the emulated timing, so all reference CRCs changed (Mac flat = Mac paged = DSi):
+
+| Run | Old CRC | New CRC (sound DMA) | DSi |
+|---|---|---|---|
+| FireRed 300 / 1800 | 54246bc8 / 28b38309 | 2fe9d890 / 49d0475b | 2fe9d890 exact, 39.9 fps |
+| Seaglass 300 / 1800 | 6472c2a8 / 31eac65b | 7c666d41 / fe934084 | 7c666d41 exact, 40.2 fps |
+| Lazarus 600 / 1800 | 5e6ffe52 / e488b4cd | 4f65643a / 07aa0186 | both exact, 54.1 / 46.6 fps |
+
+Frontend (`gba_audio.c`): the played bytes go into two looped 4 KB rings; the ARM7 plays them on DS channels 0/1 (new mailbox fields + ODSI_CMD_SND_START/STOP, no libnds sound FIFO module). Play position from the bus clock; the writer stays 1200 samples ahead and re-syncs (short silence) when the game runs slower than real time: Lazarus title 600 frames at 54 fps = 90 re-syncs. Not heard yet (remote test). PSG channels (square/wave/noise) not emulated yet.
+
+Also: the libnds template rule "L+R+START+SELECT = leave" removed from the ARM7 loop (it was the same as the play-mode exit combo). The Makefile now cleans the ARM9 objects when the build mode (release/DEV) changes.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

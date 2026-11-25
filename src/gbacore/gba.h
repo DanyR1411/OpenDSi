@@ -20,6 +20,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef int32_t s32;
 typedef int16_t s16;
+typedef int8_t s8;
 typedef uint64_t u64;
 
 // CPU modes
@@ -83,7 +84,12 @@ typedef struct gba_s {
     u16 keys;              // KEYINPUT (active low, 0x3FF = none); frontend sets it, then epoch++
     u8 save_type;          // GBA_SAVE_*: set by the frontend before gba_reset
     u8 save_dirty;
-    u32 vram_dirty[3];     // 1 KB VRAM blocks written since the frontend copied them (96 bits)         // set on every save-chip write (frontend writes the .sav, clears it)
+    u32 vram_dirty[3];
+    // Direct Sound FIFOs A/B: 32 bytes each, one byte played per overflow of
+    // the selected timer, DMA1/2 (special timing) refills 16 bytes.
+    u8 snd_fifo[2][32];
+    u8 snd_r[2], snd_n[2];
+    void (*on_sample)(void *ctx, int ch, s8 v);   // frontend audio (NULL = none)     // 1 KB VRAM blocks written since the frontend copied them (96 bits)         // set on every save-chip write (frontend writes the .sav, clears it)
     bool flash_id_mode;
     int flash_bank;
     int flash_cmd;

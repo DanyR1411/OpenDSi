@@ -11,6 +11,8 @@
 #define ODSI_CMD_PING       0x01  // ARM7 answers with heartbeat value
 #define ODSI_CMD_BOOT       0x02  // ARM7 moves to the VRAM stub and boots
 #define ODSI_CMD_CRASHTEST  0x03  // ARM7 executes an undefined instruction
+#define ODSI_CMD_SND_START  0x04  // ARM7 starts the two GBA sound streams (mailbox snd_*)
+#define ODSI_CMD_SND_STOP   0x05  // ARM7 stops them
 
 // Mailbox in main RAM. ARM7 has no cache. ARM9 must flush the range.
 // DSi mode (16 MB): above the ARM9 heap end (0x02E80000) and the ARM7 TWL
@@ -48,6 +50,11 @@ typedef struct {
     uint32_t mbk9;
     uint32_t apply_mbk;        // 1 = apply DSi MBK settings
     uint32_t stub7_errors;
+    // GBA Direct Sound streams (ARM9 writes, flushes, then ODSI_CMD_SND_START).
+    uint32_t snd_src[2];       // ring buffers: 8-bit signed PCM, looped
+    uint32_t snd_words;        // ring length in words
+    uint32_t snd_timer;        // DS channel timer value (0x10000 - period)
+    uint8_t snd_vol[2], snd_pan[2];
 } odsi_mbox_t;
 
 #define ODSI_MBOX ((odsi_mbox_t *)ODSI_MBOX_ADDR)

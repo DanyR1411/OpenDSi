@@ -84,6 +84,7 @@ typedef struct gba_s {
     u16 keys;              // KEYINPUT (active low, 0x3FF = none); frontend sets it, then epoch++
     u8 save_type;          // GBA_SAVE_*: set by the frontend before gba_reset
     u8 save_dirty;
+    u8 in_dma;             // a DMA transfer is running (dma_run): I/O fast path for display registers
     u32 vram_dirty[3];
     // Direct Sound FIFOs A/B: 32 bytes each, one byte played per overflow of
     // the selected timer, DMA1/2 (special timing) refills 16 bytes.

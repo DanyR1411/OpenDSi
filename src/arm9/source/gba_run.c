@@ -52,6 +52,7 @@ static run_t *R;
 #endif
 
 bool jita_init(gba_t *g);
+bool jita_alloc(void);
 bool gba_jita_on = true;   // block translator, ARM + Thumb (TEST_LOG 1i, 1j), exact
 #ifdef ODSI_DEV
 void jita_log(void);
@@ -86,6 +87,24 @@ static u32 prof_ticks(void) { return (u32)cpuGetTiming(); }
 // registers, I/O, palette, OAM and page table). Large memories: main RAM.
 static gba_t gba_core DTCM_BSS;
 _Static_assert(sizeof(gba_t) <= 7 * 1024, "gba_t too large for DTCM");
+
+// The GBA run gets its own 32 KB stack in main RAM. DMA to I/O syncs
+// events, and those can start more DMA (sound FIFO, HBlank DMA): the
+// recursion overflowed the 8.6 KB DTCM stack into the core struct (Lazarus,
+// frame ~1930: crash in dma_run, sp inside gba_core; TEST_LOG 1r).
+#define RUN_STACK_BYTES (32 * 1024)
+typedef struct { gba_t *g; u32 frames; u64 max_ins; } run_args_t;
+static void run_entry(void *arg) { run_args_t *a = arg; gba_run(a->g, a->frames, a->max_ins); }
+__attribute__((naked, target("arm"), noinline))
+static void call_on_stack(void *arg, void (*fn)(void *), void *sp_top)
+{
+    asm volatile("push {r4, lr}\n\t"
+                 "mov r4, sp\n\t"
+                 "mov sp, r2\n\t"
+                 "blx r1\n\t"
+                 "mov sp, r4\n\t"
+                 "pop {r4, pc}\n\t");
+}
 
 static u8 *page_miss(void *ctx, u32 page)
 {
@@ -308,6 +327,8 @@ static void on_frame(void *ctx, u32 frame)
         g->stop = STOP_FRAMES;
         snprintf(g->stop_text, sizeof(g->stop_text), "stopped by user (B)");
     }
+    tm_flush();                                         // log lines of this frame (deferred: no SD writes
+                                                        // from deep callbacks; DTCM stack overflow, 1r)
     net_poll();
     cothread_yield();
     r->frame_cb_ms += tm_ms() - t_cb;
@@ -355,11 +376,13 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     // left for the rest (FireRed 16 MB: 8 MB cache gave SD stalls in play).
     static u8 *cache_pool;
     static int cache_slots;
+    if (gba_jita_on && !jita_alloc())                   // translator memory first (Lazarus: 3 MB arena
+        TRAPLOG("GBA_JITA", "alloc_failed=1");          // failed after the cache: 16.8 instead of ~45 fps)
     if (!cache_pool) {
         cache_slots = isDSiMode() ? 200 : 12;
         while (cache_slots >= 12) {
             cache_pool = malloc((size_t)cache_slots * PAGE);
-            void *reserve = cache_pool ? malloc(2 * 1024 * 1024) : NULL;   // translator arena + rest
+            void *reserve = cache_pool ? malloc(1024 * 1024) : NULL;   // heap for the rest of the run
             if (reserve) { free(reserve); break; }
             free(cache_pool);
             cache_pool = NULL;
@@ -427,10 +450,34 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
             (unsigned long)(uintptr_t)sbrk(0), old_clock ? 134 : 67,
             (isDSiMode() && (REG_SCFG_CLK & SCFG_CLK_ARM9_TWL)) ? 134 : 67,
             (unsigned)sizeof(gba_t), (unsigned long)(uintptr_t)&gba_core);
+#ifdef ODSI_DEV
+    // Stack watermark: paint the run stack (allocated below on first use).
+    static u8 *wm_stack;
+    if (!wm_stack) wm_stack = NULL;
+    u32 *paint_lo = NULL, *paint_hi = NULL;
+#endif
+    tm_defer(true);
     r.t0 = tm_ms();
     r.play_t0 = r.t0;
     r.last_vbl = gbav_vblanks;
-    gba_run(g, max_frames, 0xFFFFFFFFFFFFull);
+    static u8 *run_stack;
+    if (!run_stack) run_stack = aligned_alloc(8, RUN_STACK_BYTES);
+    run_args_t ra = { g, max_frames, 0xFFFFFFFFFFFFull };
+#ifdef ODSI_DEV
+    if (run_stack) for (u32 *p = (u32 *)run_stack; p < (u32 *)(run_stack + RUN_STACK_BYTES); p++) *p = 0x57AC57ACu;
+#endif
+    if (run_stack) call_on_stack(&ra, run_entry, run_stack + RUN_STACK_BYTES);
+    else gba_run(g, max_frames, 0xFFFFFFFFFFFFull);
+    tm_defer(false);
+#ifdef ODSI_DEV
+    {
+        (void)paint_lo; (void)paint_hi; (void)wm_stack;
+        u32 *lo = (u32 *)run_stack, *p = lo;
+        while (p && p < lo + RUN_STACK_BYTES / 4 && *p == 0x57AC57ACu) p++;
+        TRAPLOG("GBA_STACK", "run_stack_used_bytes=%lu of %u",
+                (unsigned long)(RUN_STACK_BYTES - ((uintptr_t)p - (uintptr_t)lo)), RUN_STACK_BYTES);
+    }
+#endif
     gbav_stop();
     gbaa_end();
     if (play) {

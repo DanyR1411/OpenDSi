@@ -1,0 +1,22 @@
+#!/bin/bash
+# Lazarus gameplay benchmark on the DSi: scripted A every 40 frames from 1900
+# (intro, overworld, indoor scenes, starter), 12000 frames, no speed cap.
+# Expected state CRC: see TEST_LOG 1r (Mac core, with sound DMA).
+cd "$(dirname "$0")/../.."
+OUT="device_logs/lzbench_$(date +%H%M%S)_${1:-run}"; mkdir -p "$OUT"
+printf 'WIFIOFF ON\nKEYS A@1900/40*253:4\nGBAPROBE 12000 /roms/gba/Pokemon Lazarus v2.0.gba\n' > "$OUT/autorun.txt"
+timeout 400 python3 -u src/tools/opendsi.py --wait 300 ping push:src/OpenDSi.nds:/OpenDSi.nds push:src/OpenDSi.nds:/boot.nds reboot ping \
+    push:"$OUT/autorun.txt":/OpenDSi/autorun.txt reboot ping > "$OUT/l1.txt" 2>&1
+timeout 900 python3 -u src/tools/opendsi.py --wait 850 ping logs:"$OUT/after" > "$OUT/l2.txt" 2>&1
+python3 - "$OUT/after/TRAP.LOG" "$2" <<'PY'
+import sys,re
+L=open(sys.argv[1]).read().splitlines()
+start=max(i for i,l in enumerate(L) if 'GBA_RUN_BEGIN' in l)
+end=[l for l in L[start:] if 'GBA_RUN_END' in l][-1]
+g=lambda k,l: int(re.search(k+r'=(\d+)',l).group(1))
+fr=[l for l in L[start:] if 'GBA_FRAME' in l]
+w=sorted(60000/(g('real_ms',b)-g('real_ms',a)) for a,b in zip(fr,fr[1:]) if g('real_ms',b)>g('real_ms',a))
+crc=re.search(r'state_crc=([0-9a-f]+)',end).group(1)
+print(f"frames={g('frames',end)} avg_fps={g('fps_x10',end)/10} min={w[0]:.1f} p10={w[len(w)//10]:.1f} median={w[len(w)//2]:.1f} full60={sum(x>=59 for x in w)*100//len(w)}% crc={crc} {'EXACT' if crc==sys.argv[2] else 'DIFF'}")
+PY
+echo "$OUT"

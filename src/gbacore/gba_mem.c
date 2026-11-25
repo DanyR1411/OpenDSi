@@ -54,6 +54,7 @@ static const u32 dma_count_mask[4] = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
 
 static void dma_run(gba_t *g, int n)
 {
+    g->in_dma++;
     u16 cnt = IO16(g, 0xBA + 12 * n);
     bool word = cnt & (1 << 10);
     int dctl = (cnt >> 5) & 3, sctl = (cnt >> 7) & 3;
@@ -87,6 +88,7 @@ static void dma_run(gba_t *g, int n)
     } else {
         IO16(g, 0xBA + 12 * n) &= 0x7FFF;                   // disable
     }
+    g->in_dma--;
 }
 
 static void dma_trigger(gba_t *g, int timing)
@@ -620,6 +622,10 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
     case 0x02: *(u16a *)&g->ewram[a & 0x3FFFE] = v; return;
     case 0x03: *(u16a *)&g->iwram[a & 0x7FFE] = v; return;
     case 0x04:
+        // DMA into display registers (scroll, affine, windows, blending:
+        // 0x08-0x55; HBlank DMA does this every line): they change nothing
+        // but the picture, and the DMA already runs in event order: no sync.
+        if (g->in_dma && (a & 0x3FE) >= 0x08 && (a & 0x3FE) < 0x56) { IO16(g, a & 0x3FE) = v; g->epoch++; return; }
         gba_sync(g);
         g->brk = 1;                     // timing moved: interpreters reload their event countdown
         io_write16(g, a & 0x3FF, v);
@@ -642,6 +648,9 @@ GBA_HOT void gba_write32(gba_t *g, u32 a, u32 v)
     }
     a &= ~3u;
     if ((a >> 24) == 0x04) {
+        if (g->in_dma && (a & 0x3FC) >= 0x08 && (a & 0x3FC) < 0x54) {   // see gba_write16
+            IO16(g, a & 0x3FC) = (u16)v; IO16(g, (a & 0x3FC) + 2) = (u16)(v >> 16); g->epoch += 2; return;
+        }
         gba_sync(g);
         g->brk = 1;                     // timing moved: interpreters reload their event countdown
         io_write16(g, a & 0x3FF, (u16)v);

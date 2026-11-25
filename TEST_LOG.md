@@ -337,6 +337,29 @@ Now: pitch = GBA rate; the emulator refills the buffer instead: an early frame s
 
 Open: one DSi run stopped at frame 8580 of 8600 with no log after it (radio off; suspected ARM7 stop, the old freeze class); the preceding host script had been cut off mid-run.
 
+## 1r. Lazarus Gameplay: Stack Overflow Fixed, Robustness (2026-11-25/26 night, DSi hardware)
+
+New benchmark `src/tools/lzbench.sh`: Lazarus, A every 40 frames from 1900, 12000 frames, no speed cap. Mac reference (with sound DMA): **1cee621f**.
+
+**Crash (deterministic, frame ~1930):** ARM9 data abort in `dma_run`, then a prefetch abort at 0, with the stack pointer **inside the core struct** (sp 0x02FF57A0 / 0x02FF56A0; `gba_core` 0x02FF4100-0x02FF5C20, DTCM stack top 0x02FF7DC0 = 8.6 KB of stack). The stack showed `dma_run` / `gba_write16` frames repeating: DMA to I/O (sound FIFO, HBlank DMA into scroll registers) syncs events, which can start more DMA. Not a problem on the Mac (large stack). Fixes:
+- the GBA run gets its own 32 KB stack in main RAM (trampoline `call_on_stack`; IRQs and cothreads use the current sp). Watermark: Lazarus gameplay needs **9200 bytes** (more than the old 8.6 KB);
+- logging is deferred during runs (RAM buffer 8 KB) and flushed once per frame: no SD writes from deep core callbacks.
+
+**FIFO eviction bug:** only blocks that *started* in the evicted chunk were forgotten; a block starting before the chunk and ending inside it kept running overwritten code. Now every overlapping block is forgotten (blocks store their length).
+
+**Translator memory first:** with a 3 MB arena the allocation failed after the ROM cache and Lazarus ran without the translator (16.8 fps instead of ~45, silently). The arena and table are now allocated before the ROM cache, which takes what is left (1 MB heap reserve).
+
+**DMA fast path:** writes by a DMA into display registers (0x08-0x55: scroll, affine, windows, blending) skip the event sync, the frontend notify and the next-event computation (HBlank DMA does this every line). CPU writes keep the full path (a DMA write earlier in emulated time must not come after them). All Mac references unchanged (check.sh, FireRed bench 656b1297, Lazarus 1800 07aa0186, Lazarus 12000 1cee621f).
+
+| Lazarus gameplay (DSi) | avg fps | p10 | median | 60-fps windows | translations / evictions | CRC |
+|---|---|---|---|---|---|---|
+| 32 KB run stack, 1 MB arena | 44.8 | 41.2 | 47.0 | 21 % | 45,350 / 471 | exact |
+| + DMA fast path, 3 MB arena | 45.6 | 41.6 | 47.8 | 24 % | 40,342 / 394 | exact |
+
+Lazarus costs (267 s run): translation 31.8 s (45k blocks: Lazarus runs far more distinct code than FireRed), halt steps 22 s (424k steps, ~1 per scanline: HBlank DMA), SD 1.3 s. The 3 MB arena was not worth 2 MB of ROM cache: back to 1 MB.
+
+DSi regression with the night build (1800 frames, exact): Lazarus 48.4 fps (07aa0186), Seaglass 78.5 (fe934084), FireRed 75.3 (49d0475b).
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

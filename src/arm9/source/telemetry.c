@@ -73,7 +73,7 @@ void tm_init(bool sd_ok)
 // Deferred lines (boot): one heap buffer per log, written in one open/append/
 // close instead of one per line. Flushed before anything risky (crash log,
 // end of boot).
-#define DEFER_CAP 1536
+#define DEFER_CAP 8192                   // GBA runs defer all lines (no SD writes in deep callbacks)
 static char *dbuf[2];
 static int dlen[2];
 static const char *const dpath[2] = { LOG_BOOT, LOG_TRAP };

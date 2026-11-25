@@ -132,6 +132,8 @@ Faults found on the way: (1) without spin skip the VBlank wait loop ran natively
 
 0.4.1 (melonDS, state CRC = reference for both games): direct block chaining (static and dynamic targets, budget-checked in native code), shared memory stubs (code size per access 40 -> 12 words), PUSH/POP inline (IWRAM stack, `pop {pc}` chains), counted short loops run natively (polling loops stay in the interpreter), blocks whose first access is I/O fall back after 4 misses. Spin skip bound by what the loop read (VCOUNT only: line ends; DISPSTAT: HBlank + line; other I/O: events). DSi measurement pending (see below).
 
+**Freeze stress test (0.4.0, DSi, 2026-11-25 afternoon): not reproduced.** 16 back-to-back 16 MB ROM scans with 1,501 pings during them, then 3 repeats of the exact freeze flow (reboot, link, autorun GBA runs, host only listening): all clean (about 22 heavy SD sessions). The 0.4.1 freeze log ends at `GBA_HEADER` (start of the scan) with the link up and quiet mode on, so a Wi-Fi join was not the cause there. Status: open, not reproducible on 0.4.0; a race between SD and Wi-Fi traffic on the ARM7 (both on the DSi SDIO controllers) is a hypothesis, not proven.
+
 **DSi freeze during the 0.4.1 test (open).** After the upload of the shared-stub build the DSi stopped answering (no link for > 6 min, no CRASH.LOG entry pulled yet). The same build passes in melonDS with exact CRCs. The Mac tool closed the link during the run (its wait was shorter than the run), so the DSi made TCP reconnect attempts during ROM reads; a DSi-only translator fault is also possible. Next step: power cycle, pull the logs, then decide. Until then no device runs.
 
 ## 1e. Memory and Size (2026-11-25)

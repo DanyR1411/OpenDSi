@@ -126,6 +126,14 @@ static inline __attribute__((always_inline)) u32 op_add(gba_t *g, u32 a, u32 b, 
 {
 #if defined(ARM9) && defined(__NDS__)
     // The ARM9 computes NZCV like the ARM7TDMI: let the hardware do it.
+    if (s && __builtin_constant_p(cin) && cin == 0) {   // ADDS: no carry-in to set
+        u32 r, f;
+        asm("adds %[r], %[a], %[b]\n\t"
+            "mrs %[f], cpsr"
+            : [r] "=&r"(r), [f] "=&r"(f) : [a] "r"(a), [b] "r"(b) : "cc");
+        g->cpsr = (g->cpsr & 0x0FFFFFFFu) | (f & 0xF0000000u);
+        return r;
+    }
     if (s) {
         u32 r, f;
         asm("msr cpsr_f, %[c]\n\t"
@@ -152,6 +160,17 @@ static inline __attribute__((always_inline)) u32 op_add(gba_t *g, u32 a, u32 b, 
 
 static inline __attribute__((always_inline)) u32 op_sub(gba_t *g, u32 a, u32 b, u32 cin, bool s)
 {
+#if defined(ARM9) && defined(__NDS__)
+    // a + ~b + 1 == a - b with the same NZCV (ARM C = NOT borrow): SUBS.
+    if (s && __builtin_constant_p(cin) && cin == 1) {
+        u32 r, f;
+        asm("subs %[r], %[a], %[b]\n\t"
+            "mrs %[f], cpsr"
+            : [r] "=&r"(r), [f] "=&r"(f) : [a] "r"(a), [b] "r"(b) : "cc");
+        g->cpsr = (g->cpsr & 0x0FFFFFFFu) | (f & 0xF0000000u);
+        return r;
+    }
+#endif
     // a - b - !cin  ==  a + ~b + cin
     return op_add(g, a, ~b, cin, s);
 }
@@ -678,6 +697,74 @@ static void fwin_fill(gba_t *g, fwin_t *w, u32 pc)
 }
 
 // ------------------------------------------------------------------ run ---
+// Spin-loop skip (called on a short backward branch). A loop that came back
+// to the same target with the same registers and flags, no write and no
+// event in between, repeats identically until the next event: add whole
+// iterations (cycles + instructions) up to just before it. Identical state.
+GBA_HOT static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
+{
+    gba_fold(g);
+    bool same = npc == g->spin_pc && g->epoch == g->spin_epoch &&
+                g->mem_writes == g->spin_writes && g->cpsr == g->spin_cpsr;
+    for (int i = 0; i < 15 && same; i++)
+        same = g->r[i] == g->spin_r[i];
+    if (same) {
+        u32 C = (u32)(g->cycles - g->spin_cycles), n = (u32)(g->instructions - g->spin_ins);
+        // A loop that reads I/O can see line/timer changes: stop
+        // at the next one. A loop without I/O reads can only be
+        // woken by an event (IRQ, DMA, frame): skip to it.
+        u32 lim = g->next_event;
+        u32 obs = 0xFFFFFFFFu;
+        if (g->io_reads != g->spin_ioreads) {
+            // What the loop read decides what it can see change.
+            u32 m = g->io_mask;
+            if (m & 4) obs = gba_obs_dist(g);            // other I/O: all changes
+            else if (m & 1) obs = gba_line_dist(g, true); // DISPSTAT: HBlank + line
+            else if (m & 2) obs = gba_line_dist(g, false);// VCOUNT only: line ends
+        }
+        if (obs < lim) lim = obs;
+        if (g->tick_pending >= obs) {
+            // An observable change is due (no event there now):
+            // make it real; detection starts again after it.
+            g->in_loop_sync = 1;
+            gba_sync(g);
+            g->in_loop_sync = 0;
+        } else if (C && n && g->tick_pending < lim) {
+            u32 k = (lim - g->tick_pending - 1) / C;
+            u64 room = max_instructions - g->instructions;
+            if ((u64)k * n >= room) k = room > n ? (u32)((room - 1) / n) : 0;
+            if (k) {
+                g->cycles += (u64)k * C;
+                g->instructions += (u64)k * n;
+                g->tick_pending += k * C;
+                g->spin_skipped += (u64)k * n;
+                g->brk = 1;             // 'left' is stale now
+            }
+        }
+    }
+    g->spin_pc = npc;
+    g->spin_epoch = g->epoch;
+    g->spin_writes = g->mem_writes;
+    g->spin_ioreads = g->io_reads;
+    g->io_mask = 0;
+    g->spin_cpsr = g->cpsr;
+    for (int i = 0; i < 15; i++)
+        g->spin_r[i] = g->r[i];
+    g->spin_cycles = g->cycles;
+    g->spin_ins = g->instructions;
+}
+
+// Event sync after an instruction (outside the instruction: DMA cycles of
+// this sync are not ticked, as before).
+GBA_HOT static void loop_sync(gba_t *g)
+{
+    u32 t0 = g->prof_ticks ? g->prof_ticks() : 0;
+    g->in_loop_sync = 1;
+    gba_sync(g);
+    g->in_loop_sync = 0;
+    if (g->prof_ticks) { g->prof_sync += g->prof_ticks() - t0; g->prof_events++; }
+}
+
 GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
 {
     u32 pc = g->r[15];
@@ -731,10 +818,11 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             left = 1;
         }
         if (fw.gen != g->rom_gen) fw.lim = 0;           // a ROM page load (sets brk) may evict
+        if (thumb) {
         do {
             // Native block (Thumb, ROM). It runs only if it ends before the
             // next event, so the state is the same as interpreting it.
-            if (jit && thumb) {
+            if (jit) {
                 u32 jn, jc;
                 u32 jpc = g->jit_enter(g, pc, g->next_event - g->tick_pending - g->ins_pending, left, &jn, &jc);
                 if (jn) {
@@ -761,7 +849,6 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 fwin_fill(g, &fw, pc);
                 woff = pc - fw.lo;
             }
-            if (thumb) {
                 u32 op = woff < fw.lim ? *(const u16a *)(fw.base + woff) : rd16(g, pc);
             {   // Thumb decode: computed goto (no table bounds check)
             u32 next = pc + 2;
@@ -961,74 +1048,16 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 npc = pc;
             }
             thumb_done:;
-            } else {
-                u32 op = woff < fw.lim ? *(const u32a *)(fw.base + woff) : rd32(g, pc);
-                npc = exec_arm(g, pc, op);
-            }
             g->ins_pending++;
-            if (g->tick_pending + g->ins_pending >= g->next_event) {
-                u32 t0 = g->prof_ticks ? g->prof_ticks() : 0;
-                g->in_loop_sync = 1;
-                gba_sync(g);
-                g->in_loop_sync = 0;
-                if (g->prof_ticks) { g->prof_sync += g->prof_ticks() - t0; g->prof_events++; }
-            }
+            if (g->tick_pending + g->ins_pending >= g->next_event)
+                loop_sync(g);
             // Spin-loop skip. A short backward branch came back to the same
             // target with the same registers and flags, no write and no event
             // in between: each next iteration is identical until the next
             // event. Add whole iterations (cycles + instructions) up to just
             // before the event; the last part runs normally. Identical state.
-            if (npc < pc && pc - npc <= 32 && !trace) {
-                gba_fold(g);
-                bool same = npc == g->spin_pc && g->epoch == g->spin_epoch &&
-                            g->mem_writes == g->spin_writes && g->cpsr == g->spin_cpsr;
-                for (int i = 0; i < 15 && same; i++)
-                    same = g->r[i] == g->spin_r[i];
-                if (same) {
-                    u32 C = (u32)(g->cycles - g->spin_cycles), n = (u32)(g->instructions - g->spin_ins);
-                    // A loop that reads I/O can see line/timer changes: stop
-                    // at the next one. A loop without I/O reads can only be
-                    // woken by an event (IRQ, DMA, frame): skip to it.
-                    u32 lim = g->next_event;
-                    u32 obs = 0xFFFFFFFFu;
-                    if (g->io_reads != g->spin_ioreads) {
-                        // What the loop read decides what it can see change.
-                        u32 m = g->io_mask;
-                        if (m & 4) obs = gba_obs_dist(g);            // other I/O: all changes
-                        else if (m & 1) obs = gba_line_dist(g, true); // DISPSTAT: HBlank + line
-                        else if (m & 2) obs = gba_line_dist(g, false);// VCOUNT only: line ends
-                    }
-                    if (obs < lim) lim = obs;
-                    if (g->tick_pending >= obs) {
-                        // An observable change is due (no event there now):
-                        // make it real; detection starts again after it.
-                        g->in_loop_sync = 1;
-                        gba_sync(g);
-                        g->in_loop_sync = 0;
-                    } else if (C && n && g->tick_pending < lim) {
-                        u32 k = (lim - g->tick_pending - 1) / C;
-                        u64 room = max_instructions - g->instructions;
-                        if ((u64)k * n >= room) k = room > n ? (u32)((room - 1) / n) : 0;
-                        if (k) {
-                            g->cycles += (u64)k * C;
-                            g->instructions += (u64)k * n;
-                            g->tick_pending += k * C;
-                            g->spin_skipped += (u64)k * n;
-                            g->brk = 1;             // 'left' is stale now
-                        }
-                    }
-                }
-                g->spin_pc = npc;
-                g->spin_epoch = g->epoch;
-                g->spin_writes = g->mem_writes;
-                g->spin_ioreads = g->io_reads;
-                g->io_mask = 0;
-                g->spin_cpsr = g->cpsr;
-                for (int i = 0; i < 15; i++)
-                    g->spin_r[i] = g->r[i];
-                g->spin_cycles = g->cycles;
-                g->spin_ins = g->instructions;
-            }
+            if (npc < pc && pc - npc <= 32 && !trace)
+                spin_check(g, npc, max_instructions);
             pc = npc;
 #ifdef GBA_BRK_DEBUG
             if (!g->brk && !g->halted && !(g->cpsr & F_I) && (IO16(g, 0x208) & 1) &&
@@ -1044,6 +1073,51 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
 #endif
         next_insn:;
         } while (!g->brk && --left);
+        } else {
+        do {
+            // Base cycle: ins_pending (folded at sync). Extra cycles: GBA_CYC.
+            u32 npc;
+            // Fetch window. Its regions (BIOS, EWRAM, IWRAM, ROM) are the valid
+            // PC regions, so a window hit also proves the PC is valid.
+            u32 woff = pc - fw.lo;
+            if (woff >= fw.lim) {
+                if ((pc ^ valid_block) >> 14) {
+                    if (!pc_valid(pc)) {
+                        stop(g, STOP_BAD_PC, pc, 0, "PC outside BIOS, EWRAM, IWRAM, ROM");
+                        goto out;
+                    }
+                    valid_block = pc;
+                }
+                fwin_fill(g, &fw, pc);
+                woff = pc - fw.lo;
+            }
+                u32 op = woff < fw.lim ? *(const u32a *)(fw.base + woff) : rd32(g, pc);
+                npc = exec_arm(g, pc, op);
+            g->ins_pending++;
+            if (g->tick_pending + g->ins_pending >= g->next_event)
+                loop_sync(g);
+            // Spin-loop skip. A short backward branch came back to the same
+            // target with the same registers and flags, no write and no event
+            // in between: each next iteration is identical until the next
+            // event. Add whole iterations (cycles + instructions) up to just
+            // before the event; the last part runs normally. Identical state.
+            if (npc < pc && pc - npc <= 32 && !trace)
+                spin_check(g, npc, max_instructions);
+            pc = npc;
+#ifdef GBA_BRK_DEBUG
+            if (!g->brk && !g->halted && !(g->cpsr & F_I) && (IO16(g, 0x208) & 1) &&
+                (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF)) {
+                static int shown;
+                if (shown++ < 5) printf("BRK_MISS pc=%08x ins=%llu cpsr=%08x IE=%04x IF=%04x\n", pc,
+                                        (unsigned long long)g->instructions, g->cpsr, IO16(g, 0x200), IO16(g, 0x202));
+            }
+            if (!g->brk && g->halted) {
+                static int shown2;
+                if (shown2++ < 5) printf("HALT_MISS pc=%08x ins=%llu\n", pc, (unsigned long long)g->instructions);
+            }
+#endif
+        } while (!g->brk && --left);
+        }
         gba_fold(g);
     }
 out:

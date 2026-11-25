@@ -239,6 +239,19 @@ Chaining: entries per run 76 -> about 1,200 GBA instructions (Seaglass: 27,613 -
 
 Why straight-line Thumb is not translated: translated code is in main RAM and the ARM9 I-cache is 8 KB; a block entry costs many line fills, while the interpreter runs from ITCM. Loops amortize this, straight code does not. Remaining native cost is mostly data access (GBA RAM in main RAM, stubs); next ideas: inline IWRAM fast path for predictable bases, direct block linking without C, software return stack for Thumb returns.
 
+## 1k. Play Mode (2026-11-25, DSi hardware)
+
+Before: choosing a .gba ran a fixed number of frames with no input (a test run). Now (`gba_play`): DS buttons -> GBA KEYINPUT every frame (same bit layout), exit = hold L+R+START+SELECT, `<rom>.sav` loaded at start and written when the game has not touched the save chip for 60 frames (only if the CRC changed) and at exit, speed limit 59.73 fps, screen drawn every 2nd frame. Release: Wi-Fi radio off while a game runs (`net_pause` / `net_resume`, no re-init). DEV commands: `KEYS A@1900/40*253:4` (scripted buttons), `GBAPLAY <frames> <rom>`, `WIFIOFF ON`.
+
+| Test (DSi) | Result |
+|---|---|
+| Lazarus, scripted A presses to frame 12,000 (same as the Mac probe run) | game saved: `.sav` 131,072 bytes written in 1.04 s, CRC 76d07e15 = Mac core save memory (exact) |
+| Gameplay speed (frames 10,860-11,040) | 26.3 fps, render 48 % of the time (about 36 ms per drawn frame on gameplay screens; title screen: 8 ms) |
+| Same run, log pull over Wi-Fi during ROM page reads | ARM7 hang (ARM9 waits in swiIntrWait for the ARM7), watchdog rebooted after 10 s. Reproduces the freeze class: SD + Wi-Fi traffic together |
+| Radio off during play (WIFIOFF ON), 600 frames | no hang; radio on after exit, AP joined again in 11 s, Mac link back |
+
+Also fixed: the "10 connect timeouts" recovery called `net_reinit` (reboot + static IP off); now it only joins the AP again. Open: EEPROM save type not emulated yet.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

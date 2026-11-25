@@ -10,6 +10,8 @@ void net_start(net_run_cb_t run_cb);
 void net_poll(void);
 void net_close(void);
 void net_shutdown(void);
+void net_pause(void);     // radio off while a game runs
+void net_resume(void);    // radio on, join again
 bool net_linked(void);
 bool net_settled(void);
 bool net_failed_or_waiting(void);

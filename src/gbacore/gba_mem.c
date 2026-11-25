@@ -406,6 +406,7 @@ static u8 save_read8(gba_t *g, u32 a)
 
 static void save_write8(gba_t *g, u32 a, u8 v)
 {
+    g->save_dirty = 1;
     switch (g->save_type) {
     case GBA_SAVE_SRAM: g->epoch++; g->sram[a & 0x7FFF] = v; return;
     case GBA_SAVE_FLASH64: case GBA_SAVE_FLASH128: flash_write(g, a, v); return;

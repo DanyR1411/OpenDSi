@@ -166,9 +166,14 @@ static void video_init(void)
     BG_PALETTE_SUB[0] = RGB15(2, 2, 3);
 }
 
-#define GBA_PROBE_FRAMES 1800
 
 static void run_gba_inner(const char *path, bool examine_only, uint32_t frames);
+static uint32_t play_frames = 0xFFFFFFFF;   // DEV GBAPLAY: frame limit for play mode
+#ifdef ODSI_DEV
+static bool play_wifi_off = false;          // DEV: keep the debug link (WIFIOFF ON to test)
+#else
+static const bool play_wifi_off = true;     // release: radio off while a game runs
+#endif
 
 // SD-heavy work: no Wi-Fi join meanwhile (see net_set_quiet).
 static void run_gba(const char *path, bool examine_only, uint32_t frames)
@@ -192,11 +197,20 @@ static void run_gba_inner(const char *path, bool examine_only, uint32_t frames)
                  examine_only ? "Push A to run the core." : "Header check failed.");
         return;
     }
-    set_msg("Run the GBA core. Push B to stop.");
-    draw_top();
+    int st = g.save_found ? gba_save_type_from_tag(g.save_tag) : GBA_SAVE_NONE;
     gba_run_result_t r;
-    bool ok = gba_run_probe(path, frames,
-                            g.save_found ? gba_save_type_from_tag(g.save_tag) : GBA_SAVE_NONE, &r);
+    bool ok;
+    if (frames) {                                       // test run (autorun GBAPROBE)
+        set_msg("Run the GBA core. Push B to stop.");
+        draw_top();
+        ok = gba_run_probe(path, frames, st, &r);
+    } else {                                            // play
+        set_msg("Exit: hold L+R+START+SELECT.");
+        draw_top();
+        if (play_wifi_off) net_pause();
+        ok = gba_play(path, st, play_frames, &r);
+        net_resume();
+    }
     video_init();
     snprintf(message, sizeof(message),
              "GBA %.4s core run: %s\nFrames %lu in %lu ms\nSpeed %lu.%lu fps (GBA: 59.7)\nStop: %s",
@@ -207,7 +221,7 @@ static void run_gba_inner(const char *path, bool examine_only, uint32_t frames)
 static void run_file(const char *path, bool examine_only)
 {
     if (has_ext(path, ".gba")) {
-        run_gba(path, examine_only, GBA_PROBE_FRAMES);
+        run_gba(path, examine_only, 0);                 // 0 = play
         return;
     }
     nds_result_t r;
@@ -300,6 +314,22 @@ static void autorun_one(const char *line)
         gba_core_bench();
     else if (!strcmp(line, "JIT_POC"))
         gba_jit_poc();
+    else if (!strcmp(line, "WIFIOFF ON"))
+        play_wifi_off = true;
+    else if (!strcmp(line, "WIFIOFF OFF"))
+        play_wifi_off = false;
+    else if (!strncmp(line, "KEYS ", 5)) {
+        static char ks[256];
+        snprintf(ks, sizeof(ks), "%s", line + 5);
+        gba_key_script = ks;
+    } else if (!strncmp(line, "GBAPLAY ", 8)) {         // GBAPLAY <frames> <path>
+        char *sp = strchr(line + 8, ' ');
+        if (sp) {
+            play_frames = (uint32_t)atoi(line + 8);
+            run_gba(sp + 1, false, 0);
+            play_frames = 0xFFFFFFFF;
+        }
+    }
     else if (!strcmp(line, "JITA OFF"))
         gba_jita_on = false;
     else if (!strcmp(line, "JITA ON"))

@@ -401,6 +401,7 @@ void net_start(net_run_cb_t cb)
 }
 
 static void net_retry(const char *why);
+static bool paused;                      // radio off while a game runs (net_pause)
 static void net_reinit(void);
 
 static void join_ap(void)
@@ -459,8 +460,7 @@ static void connect_failed(int err)
     if (connect_timeouts >= 10) {
         BOOTLOG("NET", "state=rejoin reason=connect_timeouts n=%d", connect_timeouts);
         connect_timeouts = 0;
-        net_reinit();
-        net_retry("rejoin");
+        net_retry("rejoin");                             // scan + join again (no re-init)
         return;
     }
     st = NS_CONNECT;
@@ -581,6 +581,7 @@ void net_set_quiet(bool on)
 
 void net_poll(void)
 {
+    if (paused) return;
     switch (st) {
     case NS_RETRY:
         if (!quiet && tm_ms() >= retry_at) {
@@ -745,6 +746,27 @@ bool net_settled(void)
 {
     return st == NS_LINKED || st == NS_CONNECT || st == NS_CONNECTING ||
            st == NS_RETRY || st == NS_FAILED || st == NS_OFF;
+}
+
+// Game running: radio off (no ARM7 Wi-Fi traffic next to SD access; the
+// ARM7 hung when both ran together: TEST_LOG 1k). No deinit: a second
+// Wi-Fi init in one session hangs.
+void net_pause(void)
+{
+    if (paused || !Wifi_CheckInit()) return;
+    net_close();
+    Wifi_DisableWifi();
+    paused = true;
+    BOOTLOG("NET", "state=paused");
+}
+
+void net_resume(void)
+{
+    if (!paused) return;
+    paused = false;
+    Wifi_EnableWifi();
+    BOOTLOG("NET", "state=resumed");
+    net_retry("resume");
 }
 
 void net_shutdown(void)

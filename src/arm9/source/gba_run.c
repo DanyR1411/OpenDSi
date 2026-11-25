@@ -34,6 +34,10 @@ typedef struct {
     u32 render_ms, poll_ms, frame_cb_ms;
     u16 *screen;
     bool user_stop;
+    bool play;                  // interactive (gba_play)
+    char save_path[260];
+    u32 save_bytes, save_crc, save_quiet;
+    u32 play_t0;                // pacing: real ms at frame 0
 } run_t;
 
 static run_t *R;
@@ -113,6 +117,86 @@ static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
 
 static void on_swi(void *ctx, u32 num, u32 pc) { (void)ctx; (void)num; (void)pc; }
 
+static u32 save_size(int type)
+{
+    switch (type) {
+    case GBA_SAVE_FLASH128: return 128 * 1024;
+    case GBA_SAVE_FLASH64: return 64 * 1024;
+    case GBA_SAVE_SRAM: return 32 * 1024;
+    default: return 0;                                  // EEPROM: not emulated yet
+    }
+}
+
+// Write the .sav if its content changed since the last load/write.
+static void save_flush(run_t *r)
+{
+    gba_t *g = r->g;
+    g->save_dirty = 0;
+    r->save_quiet = 0;
+    if (!r->save_bytes) return;
+    u32 crc = odsi_crc32(0, g->sram, r->save_bytes);
+    if (crc == r->save_crc) return;
+    u32 t = tm_ms();
+    FILE *f = fopen(r->save_path, "wb");
+    size_t n = f ? fwrite(g->sram, 1, r->save_bytes, f) : 0;
+    if (f) fclose(f);
+    if (n == r->save_bytes) r->save_crc = crc;
+    TRAPLOG("GBA_SAVE_WRITE", "path=%s bytes=%lu ok=%d crc=%08lx ms=%lu", r->save_path,
+            (unsigned long)r->save_bytes, n == r->save_bytes, (unsigned long)crc, (unsigned long)(tm_ms() - t));
+}
+
+#ifdef ODSI_DEV
+// Scripted buttons for device tests (autorun KEYS): "BTN@start[/period*count][:len],..."
+// e.g. "A@1900/40*250:4" = A for 4 frames at 1900, 1940, ... (250 times).
+const char *gba_key_script;
+static u32 script_keys(u32 frame)
+{
+    static const char *names[10] = { "A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L" };
+    u32 held = 0;
+    const char *p = gba_key_script;
+    while (p && *p) {
+        char btn[8] = ""; unsigned st = 0, per = 0, cnt = 1, len = 4;
+        int i = 0;
+        while (*p && *p != '@' && i < 7) btn[i++] = *p++;
+        if (*p == '@') p++;
+        st = (unsigned)strtoul(p, (char **)&p, 10);
+        if (*p == '/') { per = (unsigned)strtoul(p + 1, (char **)&p, 10); if (*p == '*') cnt = (unsigned)strtoul(p + 1, (char **)&p, 10); }
+        if (*p == ':') len = (unsigned)strtoul(p + 1, (char **)&p, 10);
+        if (*p == ',') p++;
+        if (frame >= st) {
+            u32 d = frame - st, k = per ? d / per : 0;
+            if (k < cnt && d - k * per < len)
+                for (int b = 0; b < 10; b++) if (!strcmp(btn, names[b])) held |= 1u << b;
+        }
+    }
+    return held;
+}
+#endif
+
+// Play mode, once per GBA frame: buttons, exit combo, save, speed limit.
+static void play_frame(run_t *r, u32 frame)
+{
+    gba_t *g = r->g;
+    u32 held = keysHeld();
+#ifdef ODSI_DEV
+    if (gba_key_script) held = script_keys(frame);
+#endif
+    u16 k = (u16)(~held & 0x3FF);                       // DS and GBA: same bit layout, active low
+    if (k != g->keys) { g->keys = k; g->epoch++; }
+    const u32 quit = KEY_L | KEY_R | KEY_START | KEY_SELECT;
+    if ((held & quit) == quit) {
+        r->user_stop = true;
+        g->stop = STOP_FRAMES;
+        snprintf(g->stop_text, sizeof(g->stop_text), "exit (L+R+START+SELECT)");
+    }
+    // Save: write when the game has not touched the chip for 60 frames.
+    if (g->save_dirty) { g->save_dirty = 0; r->save_quiet = 1; }
+    else if (r->save_quiet && ++r->save_quiet > 60) save_flush(r);
+    // Speed limit: GBA frame = 280896 cycles / 16.78 MHz = 16.743 ms.
+    u32 due = r->play_t0 + (u32)((u64)frame * 16743 / 1000);
+    while ((s32)(due - tm_ms()) > 0) cothread_yield();
+}
+
 static void on_frame(void *ctx, u32 frame)
 {
     run_t *r = ctx;
@@ -139,7 +223,8 @@ static void on_frame(void *ctx, u32 frame)
                 (unsigned long)r->render_ms, (unsigned long)r->poll_ms, (unsigned long)r->frame_cb_ms);
     }
     scanKeys();
-    if (keysDown() & KEY_B) {
+    if (r->play) play_frame(r, frame);
+    else if (keysDown() & KEY_B) {
         r->user_stop = true;
         g->stop = STOP_FRAMES;
         snprintf(g->stop_text, sizeof(g->stop_text), "stopped by user (B)");
@@ -171,7 +256,7 @@ static const char *stop_name(stop_t s)
     }
 }
 
-bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_result_t *out)
+static bool run_common(const char *path, u32 max_frames, int save_type, bool play, gba_run_result_t *out)
 {
     memset(out, 0, sizeof(*out));
     run_t r;
@@ -217,6 +302,20 @@ bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_resu
     g->save_type = (u8)save_type;
     r.last_dispcnt = 0xFFFFFFFF;
     r.render_every = 4;
+    r.play = play;
+    if (play) {
+        r.render_every = 2;                             // software renderer: every 2nd frame
+        r.save_bytes = save_size(save_type);
+        const char *dot = strrchr(path, '.');
+        int stem = dot ? (int)(dot - path) : (int)strlen(path);
+        snprintf(r.save_path, sizeof(r.save_path), "%.*s.sav", stem, path);
+        FILE *sf = r.save_bytes ? fopen(r.save_path, "rb") : NULL;
+        size_t got = sf ? fread(g->sram, 1, r.save_bytes, sf) : 0;
+        if (sf) fclose(sf);
+        r.save_crc = odsi_crc32(0, g->sram, r.save_bytes);
+        TRAPLOG("GBA_SAVE_LOAD", "path=%s bytes=%lu loaded=%lu", r.save_path,
+                (unsigned long)r.save_bytes, (unsigned long)got);
+    }
 
     // Top screen: 16-bit bitmap. The console comes back after the run.
     videoSetMode(MODE_5_2D);
@@ -235,7 +334,9 @@ bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_resu
             (isDSiMode() && (REG_SCFG_CLK & SCFG_CLK_ARM9_TWL)) ? 134 : 67,
             (unsigned)sizeof(gba_t), (unsigned long)(uintptr_t)&gba_core);
     r.t0 = tm_ms();
+    r.play_t0 = r.t0;
     gba_run(g, max_frames, 0xFFFFFFFFFFFFull);
+    if (play) save_flush(&r);
     u32 ms = tm_ms() - r.t0;
     if (isDSiMode())
         setCpuClock(old_clock);
@@ -363,3 +464,14 @@ void gba_core_bench(void)
     }
 }
 #endif // ODSI_DEV
+
+bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_result_t *out)
+{
+    return run_common(path, max_frames, save_type, false, out);
+}
+
+bool gba_play(const char *path, int save_type, u32 max_frames, gba_run_result_t *out)
+{
+    run_common(path, max_frames, save_type, true, out);
+    return out->stop == STOP_FRAMES;                    // exit by the player, no fault
+}

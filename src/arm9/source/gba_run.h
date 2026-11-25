@@ -16,8 +16,14 @@ typedef struct {
     char reason[48];
 } gba_run_result_t;
 
-// Runs the GBA core for max_frames frames. B stops it.
+// Runs the GBA core for max_frames frames, no input (test runs; B stops).
 // Returns true when the frame limit was reached without a fault.
 bool gba_run_probe(const char *path, uint32_t max_frames, int save_type, gba_run_result_t *out);
+
+// Plays a game: DS buttons -> GBA buttons, <rom>.sav loaded and written back
+// when the game saves, speed limited to the GBA's 59.73 fps.
+// Exit: hold L + R + START + SELECT.
+bool gba_play(const char *path, int save_type, uint32_t max_frames, gba_run_result_t *out);  // max 0xFFFFFFFF = endless
+extern const char *gba_key_script;   // DEV: scripted buttons
 
 #endif

@@ -204,6 +204,7 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
 GBA_HOT void gba_sync(gba_t *g)
 {
     g->brk = 1;
+    gba_fold(g);
     if (g->tick_pending) {
         u32 p = g->tick_pending;
         g->tick_pending = 0;               // first: gba_tick can do DMA to I/O

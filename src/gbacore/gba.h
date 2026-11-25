@@ -93,6 +93,7 @@ typedef struct {
     // IRQ flag change, timer read and BIOS call; mem_writes at each CPU write.
     u32 epoch, mem_writes;
     u8 brk;                // leave the inner loop (IRQ/halt/limit state may change)
+    u32 ins_pending;       // instructions run but not yet added to cycles/instructions
     u32 spin_pc, spin_epoch, spin_writes, spin_cpsr, spin_r[15];
     u64 spin_cycles, spin_ins, spin_skipped;
     // Optional profile (host or DS): raw clock ticks around the halt path and
@@ -151,6 +152,15 @@ typedef u16 __attribute__((may_alias, aligned(2))) u16a;
 // I/O, palette, OAM, page table) is small enough for DTCM on the DS.
 bool gba_mem_alloc(gba_t *g);
 void gba_mem_free(gba_t *g);
+
+// Add the pending instruction count to cycles and instructions (1 cycle
+// each). Called before anything reads them.
+static inline void gba_fold(gba_t *g)
+{
+    g->cycles += g->ins_pending;
+    g->instructions += g->ins_pending;
+    g->ins_pending = 0;
+}
 
 #define IO16(g, off) (*(u16 *)&(g)->io[(off)])
 

@@ -38,6 +38,39 @@ typedef struct {
 
 static run_t *R;
 
+// CRC-32 (zlib polynomial), the same as the host probe's STATE_HASH: the
+// DSi run must give the host's value (exactness on the device itself).
+static u32 crc_tab[256];
+static u32 crc32_buf(u32 crc, const void *p, u32 n)
+{
+    if (!crc_tab[1])
+        for (u32 i = 0; i < 256; i++) {
+            u32 c = i;
+            for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            crc_tab[i] = c;
+        }
+    const u8 *b = p;
+    crc = ~crc;
+    while (n--) crc = crc_tab[(crc ^ *b++) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+
+static u32 state_crc(const gba_t *g)
+{
+    u32 h = 0;
+    h = crc32_buf(h, g->r, sizeof(g->r));
+    h = crc32_buf(h, &g->cpsr, 4);
+    h = crc32_buf(h, &g->cycles, sizeof(g->cycles));
+    h = crc32_buf(h, g->ewram, GBA_EWRAM_SIZE);
+    h = crc32_buf(h, g->iwram, GBA_IWRAM_SIZE);
+    h = crc32_buf(h, g->io, sizeof(g->io));
+    h = crc32_buf(h, g->pal, sizeof(g->pal));
+    h = crc32_buf(h, g->vram, GBA_VRAM_SIZE);
+    h = crc32_buf(h, g->oam, sizeof(g->oam));
+    h = crc32_buf(h, g->sram, GBA_SRAM_SIZE);
+    return h;
+}
+
 // Raw bus ticks (33.5 MHz) from the telemetry timers 0+1.
 static u32 prof_ticks(void) { return (u32)cpuGetTiming(); }
 
@@ -218,7 +251,7 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     TRAPLOG("GBA_RUN_END", "stop=%s pc=%08lx opcode=%08lx thumb=%lu text=\"%s\" frames=%lu "
             "instructions=%llu spin_skipped=%llu real_ms=%lu fps_x10=%lu mips_x10=%lu page_misses=%lu "
             "miss_ms=%lu render_ms=%lu poll_ms=%lu frame_cb_ms=%lu forced_blank_frames=%lu "
-            "halt_ms=%lu halts=%lu sync_ms=%lu events=%lu",
+            "halt_ms=%lu halts=%lu sync_ms=%lu events=%lu state_crc=%08lx cycles=%llu",
             out->reason, (unsigned long)g->stop_pc, (unsigned long)g->stop_opcode,
             (unsigned long)((g->cpsr >> 5) & 1), g->stop_text, (unsigned long)g->frames,
             (unsigned long long)g->instructions, (unsigned long long)g->spin_skipped,
@@ -228,7 +261,8 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
             (unsigned long)r.render_ms, (unsigned long)r.poll_ms, (unsigned long)r.frame_cb_ms,
             (unsigned long)r.forced_blank_frames,
             (unsigned long)(g->prof_halt / (BUS_CLOCK / 1000)), (unsigned long)g->prof_halts,
-            (unsigned long)(g->prof_sync / (BUS_CLOCK / 1000)), (unsigned long)g->prof_events);
+            (unsigned long)(g->prof_sync / (BUS_CLOCK / 1000)), (unsigned long)g->prof_events,
+            (unsigned long)state_crc(g), (unsigned long long)g->cycles);
 
     fclose(r.f);
     if (r.g)

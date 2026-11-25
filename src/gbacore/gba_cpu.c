@@ -122,8 +122,23 @@ static inline void set_nz(gba_t *g, u32 r)
     g->cpsr = (g->cpsr & ~(F_N | F_Z)) | (r & F_N) | (r ? 0 : F_Z);
 }
 
-static inline u32 op_add(gba_t *g, u32 a, u32 b, u32 cin, bool s)
+static inline __attribute__((always_inline)) u32 op_add(gba_t *g, u32 a, u32 b, u32 cin, bool s)
 {
+#if defined(ARM9) && defined(__NDS__)
+    // The ARM9 computes NZCV like the ARM7TDMI: let the hardware do it.
+    if (s) {
+        u32 r, f;
+        asm("msr cpsr_f, %[c]\n\t"
+            "adcs %[r], %[a], %[b]\n\t"
+            "mrs %[f], cpsr"
+            : [r] "=&r"(r), [f] "=&r"(f)
+            : [a] "r"(a), [b] "r"(b), [c] "r"(cin << 29)
+            : "cc");
+        g->cpsr = (g->cpsr & 0x0FFFFFFFu) | (f & 0xF0000000u);
+        return r;
+    }
+    return a + b + cin;
+#else
     u64 r64 = (u64)a + b + cin;
     u32 r = (u32)r64;
     if (s) {
@@ -132,9 +147,10 @@ static inline u32 op_add(gba_t *g, u32 a, u32 b, u32 cin, bool s)
                   ((~(a ^ b) & (a ^ r) & 0x80000000u) ? F_V : 0);
     }
     return r;
+#endif
 }
 
-static inline u32 op_sub(gba_t *g, u32 a, u32 b, u32 cin, bool s)
+static inline __attribute__((always_inline)) u32 op_sub(gba_t *g, u32 a, u32 b, u32 cin, bool s)
 {
     // a - b - !cin  ==  a + ~b + cin
     return op_add(g, a, ~b, cin, s);
@@ -832,7 +848,10 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 }
                 valid_block = pc;
             }
-            u32 c0 = (u32)g->cycles;
+            // Extra cycles (waits, DMA) go to g->cycles during exec; the base
+            // cycle is counted in ins_pending. cycles + ins_pending does not
+            // change when gba_sync folds inside exec.
+            u32 c0 = (u32)g->cycles + g->ins_pending;
             u32 npc;
             if (g->cpsr & F_T) {
                 u16 op = rd16(g, pc);
@@ -843,9 +862,8 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 if (g->on_insn) g->on_insn(g->ctx, pc, op, g->cpsr);
                 npc = exec_arm(g, pc, op);
             }
-            g->cycles += 1;
-            g->instructions++;
-            g->tick_pending += (u32)g->cycles - c0;
+            g->tick_pending += 1 + ((u32)g->cycles + g->ins_pending - c0);
+            g->ins_pending++;
             if (g->tick_pending >= g->next_event) {
                 if (g->prof_ticks) {
                     u32 t0 = g->prof_ticks();
@@ -862,6 +880,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             // event. Add whole iterations (cycles + instructions) up to just
             // before the event; the last part runs normally. Identical state.
             if (npc < pc && pc - npc <= 32 && !g->on_insn) {
+                gba_fold(g);
                 bool same = npc == g->spin_pc && g->epoch == g->spin_epoch &&
                             g->mem_writes == g->spin_writes && g->cpsr == g->spin_cpsr;
                 for (int i = 0; i < 15 && same; i++)
@@ -904,8 +923,10 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             }
 #endif
         } while (!g->brk && --left);
+        gba_fold(g);
     }
 out:
+    gba_fold(g);
     gba_sync(g);
     g->r[15] = pc;
 }

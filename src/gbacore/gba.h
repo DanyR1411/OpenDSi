@@ -85,6 +85,7 @@ typedef struct gba_s {
 
     // flash state machine
     int flash_state;
+    u16 keys;              // KEYINPUT (active low, 0x3FF = none); frontend sets it, then epoch++
     u8 save_type;          // GBA_SAVE_*: set by the frontend before gba_reset
     bool flash_id_mode;
     int flash_bank;

@@ -125,6 +125,7 @@ static u32 hash(const u8 *d, size_t n)
 
 static uLong fbh_crc; static unsigned long long fbh_ns; static unsigned fbh_n;
 
+static const char *key_script;
 static void on_frame(void *ctx, u32 frame)
 {
     probe_t *p = ctx;
@@ -142,6 +143,20 @@ static void on_frame(void *ctx, u32 frame)
         fbh_ns += (t1.tv_sec - t0.tv_sec) * 1000000000ull + (t1.tv_nsec - t0.tv_nsec);
         fbh_n++;
         fbh_crc = crc32(fbh_crc, (const Bytef *)fbh, sizeof(fbh));
+    }
+    if (key_script) {   // KEYS=frame:BTN[+BTN]:len,...  (hold from frame for len frames)
+        static const char *names[10] = { "A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L" };
+        u16 k = 0x3FF;
+        char *buf = strdup(key_script), *sv0;          // full length (a fixed buffer cut long scripts)
+        for (char *e = strtok_r(buf, ",", &sv0); e; e = strtok_r(NULL, ",", &sv0)) {
+            unsigned f0 = 0, len = 1; char btn[64] = "";
+            if (sscanf(e, "%u:%63[^:]:%u", &f0, btn, &len) < 2) continue;
+            if (frame < f0 || frame >= f0 + len) continue;
+            for (char *t = btn, *sv; (t = strtok_r(t, "+", &sv)); t = NULL)
+                for (int i = 0; i < 10; i++) if (!strcmp(t, names[i])) k &= ~(1u << i);
+        }
+        free(buf);
+        if (k != g->keys) { g->keys = k; g->epoch++; }
     }
     if (snap_list[0]) {
         char key[16];
@@ -242,6 +257,7 @@ int main(int argc, char **argv)
     gba_reset(&g);
     printf("PROBE_BEGIN rom=%s size=%ld title=%.12s code=%.4s frames=%u\n", argv[1], size,
            (char *)(g.rom ? g.rom : backing) + 0xA0, (char *)(g.rom ? g.rom : backing) + 0xAC, frames);
+    key_script = getenv("KEYS");
     gba_run(&g, frames, 4000000000ull);
     printf("PROBE_END stop=%s pc=%08x opcode=%08x thumb=%d mode=%02x text=\"%s\" frames=%u "
            "instructions=%llu io_writes=%u dispcnt_changes=%u forced_blank_frames=%u "
@@ -264,6 +280,12 @@ int main(int argc, char **argv)
         printf("STATE_HASH crc=%08lx cycles=%llu\n", (unsigned long)h, (unsigned long long)g.cycles);
         if (fbh_n) printf("FB_HASH crc=%08lx renders=%u us_per_render=%llu\n", (unsigned long)fbh_crc, fbh_n, fbh_ns / fbh_n / 1000);
         fprintf(stderr, "SPIN_SKIPPED %llu\n", (unsigned long long)g.spin_skipped);
+    }
+    if (getenv("DUMP")) {   // DUMP=prefix: write EWRAM and IWRAM at the end
+        char fn[400]; FILE *f;
+        snprintf(fn, sizeof(fn), "%s.ewram", getenv("DUMP")); if ((f = fopen(fn, "wb"))) { fwrite(g.ewram, 1, GBA_EWRAM_SIZE, f); fclose(f); }
+        snprintf(fn, sizeof(fn), "%s.sram", getenv("DUMP")); if ((f = fopen(fn, "wb"))) { fwrite(g.sram, 1, GBA_SRAM_SIZE, f); fclose(f); }
+        snprintf(fn, sizeof(fn), "%s.iwram", getenv("DUMP")); if ((f = fopen(fn, "wb"))) { fwrite(g.iwram, 1, GBA_IWRAM_SIZE, f); fclose(f); }
     }
     printf("REGS r0=%08x r1=%08x r12=%08x lr=%08x cpsr=%08x\n", g.r[0], g.r[1], g.r[12], g.r[14], g.cpsr);
     printf("IRQSTATE IE=%04x IF=%04x IME=%04x DISPSTAT=%04x cpsr=%08x user_handler=%08x bios_if=%04x\n",

@@ -176,6 +176,21 @@ Public hardware test ROMs (MIT, github.com/jsmolka/gba-tests), run on the host p
 
 FireRed/Seaglass reference (state hash, 300/1800 frames) unchanged by all fixes; melonDS CRC unchanged; speed unchanged.
 
+## 1h. Romhack: Pokemon Lazarus v2.0 (2026-11-25, host probe)
+
+32 MB decomp-based hack, Flash 128 KB save. Played with scripted A presses (`KEYS=` in the probe, new): 12,000 frames.
+
+| Check | Result |
+|---|---|
+| Boot, intro, title screen | correct (frame 1800 title) |
+| Professor intro, naming, overworld, cutscenes, indoor maps, name-tag text boxes | correct |
+| In-game save ("SAVING...") | 14 Flash sectors written, both 64 KB banks |
+| Starter received (Popplio), nickname screen | correct |
+| Paged ROM (DSi mode) vs flat | same state hash (d8046ffc at 12,000 frames) |
+| Host time | 4.8 s for 12,000 frames |
+
+Core change: KEYINPUT now comes from `g->keys` (was fixed "no key"). A stall at "Come, let's get inside." was a probe bug (key script cut at 1024 chars), not a core bug.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

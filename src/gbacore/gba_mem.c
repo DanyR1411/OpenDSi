@@ -303,7 +303,7 @@ static u16 io_read16(gba_t *g, u32 off)
         return (u16)g->tm_counter[n];
     }
     if (off == 0x130)
-        return 0x03FF;                                      // no key pressed
+        return g->keys;                                     // KEYINPUT (active low)
     if (off >= 0x400)
         return 0;
     return IO16(g, off);

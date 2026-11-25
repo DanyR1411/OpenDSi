@@ -72,6 +72,7 @@ void gba_reset(gba_t *g)
     memset(g->bank_r13, 0, sizeof(g->bank_r13));
     g->cpsr = M_SYS;
     g->nzcv = 0;
+    g->keys = 0x03FF;
     g->bios_last = 0xE129F000;          // BIOS read value after start-up
     // State after the BIOS boot sequence (GBATEK: "BIOS ... initial SP").
     g->bank_r13[bank_of(M_SVC)] = 0x03007FE0;

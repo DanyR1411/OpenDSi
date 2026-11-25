@@ -91,11 +91,11 @@ typedef struct {
     u32 next_event;        // cycles from the last tick to the next event
     // Spin-loop skip (see gba_run). epoch changes at each event, I/O write,
     // IRQ flag change, timer read and BIOS call; mem_writes at each CPU write.
-    u32 epoch, mem_writes;
+    u32 epoch, mem_writes, io_reads;
     u8 brk;                // leave the inner loop (IRQ/halt/limit state may change)
     u32 ins_pending;       // instructions run but not yet added to cycles/instructions
     u32 rom_gen;           // +1 at each ROM page load (a page may be evicted)
-    u32 spin_pc, spin_epoch, spin_writes, spin_cpsr, spin_r[15];
+    u32 spin_pc, spin_epoch, spin_writes, spin_ioreads, spin_cpsr, spin_r[15];
     u64 spin_cycles, spin_ins, spin_skipped;
     // Optional profile (host or DS): raw clock ticks around the halt path and
     // the event sync. NULL = off.

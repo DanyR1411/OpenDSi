@@ -894,8 +894,11 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                     same = g->r[i] == g->spin_r[i];
                 if (same) {
                     u32 C = (u32)(g->cycles - g->spin_cycles), n = (u32)(g->instructions - g->spin_ins);
+                    // A loop that reads I/O can see line/timer changes: stop
+                    // at the next one. A loop without I/O reads can only be
+                    // woken by an event (IRQ, DMA, frame): skip to it.
                     u32 lim = g->next_event;
-                    u32 obs = gba_obs_dist(g);           // a polling loop sees these
+                    u32 obs = g->io_reads != g->spin_ioreads ? gba_obs_dist(g) : 0xFFFFFFFFu;
                     if (obs < lim) lim = obs;
                     if (g->tick_pending >= obs) {
                         // An observable change is due (no event there now):
@@ -917,6 +920,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 g->spin_pc = npc;
                 g->spin_epoch = g->epoch;
                 g->spin_writes = g->mem_writes;
+                g->spin_ioreads = g->io_reads;
                 g->spin_cpsr = g->cpsr;
                 for (int i = 0; i < 15; i++)
                     g->spin_r[i] = g->r[i];

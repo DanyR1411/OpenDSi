@@ -73,7 +73,7 @@ Emulator artifact (not an OpenDSi fault): in melonDS DS mode, all Wi-Fi transmit
 
 ## 1c. GBA Core Speed on DSi (2026-11-25 day)
 
-All runs: autorun after boot, 300 frames, DSi hardware, ARM9 at 134 MHz. Every row is bit-exact with the host (FireRed 58,216,058 instructions, Seaglass 9,073,901; state hash and framebuffer hash unchanged).
+All runs: autorun after boot, 300 frames, DSi hardware, ARM9 at 134 MHz. Every row is bit-exact with the host; from 0.3.16 the DSi computes the state CRC itself (FireRed 54246bc8, Seaglass 6472c2a8) (FireRed 58,216,058 instructions, Seaglass 9,073,901; state hash and framebuffer hash unchanged).
 
 | Version | Change | FireRed fps | Seaglass fps |
 |---|---|---|---|
@@ -83,7 +83,12 @@ All runs: autorun after boot, 300 frames, DSi hardware, ARM9 at 134 MHz. Every r
 | 0.3.7 | renderer rewrite into DS VRAM (58 -> 17 ms per frame) | 11.8 | - |
 | 0.3.9 | core struct in DTCM | 12.6 | 14.8 |
 | 0.3.12 | exec_arm in ITCM, no libc/libgcc calls in the hot path | 14.1 | 15.8 |
-| 0.3.15 | inner run loop (checks once per event) | **15.7** | **17.5** |
+| 0.3.15 | inner run loop (checks once per event) | 15.7 | 17.5 |
+| 0.3.16 | hardware NZCV flags (adcs + mrs), pending counters; **state CRC on the DSi = host reference** | 16.1 | 17.9 |
+| 0.3.17 | 256-way Thumb jump table, fetch window, 32-bit loop budget | 17.9 | 19.2 |
+| 0.3.18 | sparse events (FireRed 202,231 -> 598 events; Seaglass 165,395 -> 550 halt steps) | 17.8 | 20.2 |
+| 0.3.19 | ARM decoder inlined, direct group jumps | 18.3 | 20.9 |
+| 0.3.20 | I/O-aware spin skip (a loop without I/O reads skips to the next event) | **22.2** | **20.8** |
 
 Measurements behind the changes (device benchmarks):
 
@@ -93,7 +98,8 @@ Measurements behind the changes (device benchmarks):
 | BENCH loads (cache hit) | main RAM = DTCM (63 ms per 1 M) |
 | BENCH loads (cache miss, 1 MB stride 32) | 694 ns per miss |
 | BENCH2 MPU (DSi mode) | region 6 = main RAM 16 MB, cachable + bufferable (write-back); no free region |
-| CORE_BENCH synthetic Thumb loop | 174 -> 152 ARM9 cycles per GBA instruction; IRQs on/off: same; calibration loop 7.0 cycles (CPU at full speed) |
+| CORE_BENCH synthetic Thumb loop | 174 -> 133 ARM9 cycles per GBA instruction; IRQs on/off: same; calibration loop 7.0 cycles (CPU at full speed) |
+| GDB step count (melonDS), Thumb ADDS | 96 -> 79 ARM9 instructions per GBA instruction (0.3.15 -> 0.3.16) |
 | Clock | ARM9 already at 134 MHz in DSi mode (BlocksDS default) |
 
 **Device freeze, second cause found.** 0.3.8 froze once more: the first Wi-Fi join failed, the autorun started during the retry wait, and the scheduled rejoin ran during the GBA ROM reads (`NET state=rejoin` at T=10786, run start T=9768). Fix 0.3.9: quiet mode (no Wi-Fi join during GBA work) and the autorun waits for the full link. No freeze since (6 device sessions).
@@ -152,6 +158,6 @@ Result: no return. Exact stop point after the jump: **not measured**. OpenDSi ha
 1. Join + DHCP took 5.07-5.18 s on every boot. A static IP cuts it to 2.96 s (tested, #19). The rest is the WPA2 handshake.
    Measured DSWiFi limits: a scan after `Wifi_DisconnectAP()` finds 0 APs; `Wifi_SetIP(0,...)` does not start DHCP on a live link; a second `Wifi_InitDefault()` in one session hangs in `swiIntrWait`. OpenDSi avoids all three.
 2. Retail `.nds` needs a clean-room card-read patch and save redirection.
-3. GBA: the interpreter core runs both test ROMs on DSi hardware at 15.7-17.5 fps, bit-exact with the host. Full speed needs native execution (ARCHITECTURE.md 6.2). For play speed the DSi needs native execution (ARM9 runs GBA code, MPU traps I/O). ROM paging exists (64 KB pages, 8 MB cache).
+3. GBA: the interpreter core runs both test ROMs on DSi hardware at 20.8-22.2 fps, bit-exact with the host (CRC on device). Full speed needs native execution (ARCHITECTURE.md 6.2). For play speed the DSi needs native execution (ARM9 runs GBA code, MPU traps I/O). ROM paging exists (64 KB pages, 8 MB cache).
 4. ARM7 exception path is not tested on hardware. When ARM7 stops, there is no remote recovery (seen 2026-11-25: SD + Wi-Fi join at boot). Workaround: no long SD reads during the join.
 5. The test plan names New Super Mario Bros. and Pokémon Unbound. The card has neither. Substitutes: Mario Kart DS, Pokémon Seaglass.

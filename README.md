@@ -2,14 +2,14 @@
 
 A clean-room loader for the Nintendo DSi and DSi XL. It starts `.nds` files and examines `.gba` files.
 
-Status: **0.3.15, in development.** Read [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
+Status: **0.3.20, in development.** Read [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
 
 | Function | Status |
 |---|---|
 | Console UI (plain text, dark) | Works on DSi |
 | Homebrew `.nds` loader (DSi and DS mode) | Works on DSi |
 | Retail `.nds` | Loads and checks. No card-read patch yet: the game stops at the first card read. |
-| `.gba` | Clean-room interpreter core + HLE BIOS: FireRed and Seaglass reach their intros. On DSi hardware: 15.7 fps (FireRed), 17.5 fps (Seaglass), bit-exact with the Mac build. Not yet full speed (59.7 fps). |
+| `.gba` | Clean-room interpreter core + HLE BIOS: FireRed and Seaglass reach their intros. On DSi hardware: 22.2 fps (FireRed), 20.8 fps (Seaglass), bit-exact with the Mac build. Not yet full speed (59.7 fps). |
 | Telemetry (`BOOT.LOG`, `TRAP.LOG`, `CRASH.LOG`) | Works on DSi |
 | Crash handler + watchdog (exact PC and registers) | Works on DSi |
 | Wi-Fi debug link (push, pull, run, reboot) | Works on DSi (WPA2) |

@@ -407,6 +407,7 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
     }
     if ((a >> 24) == 0x04) {
         gba_sync(g);
+        g->io_reads++;
         u16 v = io_read16(g, a & 0x3FF);
         return (a & 1) ? v >> 8 : v & 0xFF;
     }
@@ -429,6 +430,7 @@ GBA_HOT u16 gba_read16(gba_t *g, u32 a)
     }
     if ((a >> 24) == 0x04) {
         gba_sync(g);
+        g->io_reads++;
         return io_read16(g, a & 0x3FF);
     }
     if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)

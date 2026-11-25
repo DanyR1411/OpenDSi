@@ -113,6 +113,7 @@ typedef struct gba_s {
     // code for pc if it ends within 'avail' cycles and 'left' instructions;
     // returns the next pc and sets *n (0 = not run) and *cyc.
     u32 (*jit_enter)(struct gba_s *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *cyc);
+    u32 (*jit_arm)(struct gba_s *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *extra);  // ARM IWRAM/EWRAM blocks
     u32 spin_pc, spin_epoch, spin_writes, spin_ioreads, spin_cpsr, spin_r[15];
     u64 spin_cycles, spin_ins, spin_skipped;
     u32 spin_miss;         // failed compares since the last snapshot

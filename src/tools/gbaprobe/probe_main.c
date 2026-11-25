@@ -184,9 +184,13 @@ static void on_frame(void *ctx, u32 frame)
 }
 
 static u32 trace_frame = 0xFFFFFFFF, trace_left = 0;
+static u32 *prof_hist;                          // PROFILE=from: [thumb][region][offset >> 6]
+static u32 prof_from;
 static void on_insn(void *ctx, u32 pc, u32 op, u32 cpsr)
 {
     probe_t *p = ctx;
+    if (prof_hist && p->g->frames >= prof_from)
+        prof_hist[((cpsr >> 5) & 1) << 24 | (pc >> 24 & 15) << 20 | (pc >> 6 & 0xFFFFF)]++;
     if (p->g->frames == trace_frame && trace_left) {
         trace_left--;
         printf("TR pc=%08x op=%08x cpsr=%08x r13=%08x r14=%08x\n", pc, op, cpsr, p->g->r[13], p->g->r[14]);
@@ -254,6 +258,11 @@ int main(int argc, char **argv)
         trace_left = getenv("TRACE_N") ? (u32)atoi(getenv("TRACE_N")) : 2000;
         g.on_insn = on_insn;
     }
+    if (getenv("PROFILE")) {
+        prof_from = (u32)atoi(getenv("PROFILE"));
+        prof_hist = calloc(2u << 24, 4);
+        g.on_insn = on_insn;
+    }
     gba_reset(&g);
     printf("PROBE_BEGIN rom=%s size=%ld title=%.12s code=%.4s frames=%u\n", argv[1], size,
            (char *)(g.rom ? g.rom : backing) + 0xA0, (char *)(g.rom ? g.rom : backing) + 0xAC, frames);
@@ -286,6 +295,14 @@ int main(int argc, char **argv)
         snprintf(fn, sizeof(fn), "%s.ewram", getenv("DUMP")); if ((f = fopen(fn, "wb"))) { fwrite(g.ewram, 1, GBA_EWRAM_SIZE, f); fclose(f); }
         snprintf(fn, sizeof(fn), "%s.sram", getenv("DUMP")); if ((f = fopen(fn, "wb"))) { fwrite(g.sram, 1, GBA_SRAM_SIZE, f); fclose(f); }
         snprintf(fn, sizeof(fn), "%s.iwram", getenv("DUMP")); if ((f = fopen(fn, "wb"))) { fwrite(g.iwram, 1, GBA_IWRAM_SIZE, f); fclose(f); }
+    }
+    printf("EVENTS events=%u halts=%u IE=%04x DISPSTAT=%04x DMA0=%04x DMA1=%04x DMA2=%04x DMA3=%04x TM0=%04x TM1=%04x TM2=%04x TM3=%04x\n",
+           g.prof_events, g.prof_halts, IO16(&g, 0x200), IO16(&g, 4), IO16(&g, 0xBA), IO16(&g, 0xC6), IO16(&g, 0xD2), IO16(&g, 0xDE),
+           IO16(&g, 0x102), IO16(&g, 0x106), IO16(&g, 0x10A), IO16(&g, 0x10E));
+    if (prof_hist) {   // PROF lines: count thumb addr (64-byte block), sorted on the host
+        for (u32 i = 0; i < (2u << 24); i++)
+            if (prof_hist[i] > 1000)
+                printf("PROF %u %u %08x\n", prof_hist[i], i >> 24, (i >> 20 & 15) << 24 | (i & 0xFFFFF) << 6);
     }
     printf("REGS r0=%08x r1=%08x r12=%08x lr=%08x cpsr=%08x\n", g.r[0], g.r[1], g.r[12], g.r[14], g.cpsr);
     printf("IRQSTATE IE=%04x IF=%04x IME=%04x DISPSTAT=%04x cpsr=%08x user_handler=%08x bios_if=%04x\n",

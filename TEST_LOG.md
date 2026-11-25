@@ -193,6 +193,25 @@ FireRed/Seaglass reference (state hash, 300/1800 frames) unchanged by all fixes;
 
 Core change: KEYINPUT now comes from `g->keys` (was fixed "no key"). A stall at "Come, let's get inside." was a probe bug (key script cut at 1024 chars), not a core bug.
 
+## 1i. ARM Translator for IWRAM/EWRAM Code (2026-11-25, DSi hardware)
+
+Profile (host probe, new `PROFILE=`): in decomp hacks the ARM sound mixer in IWRAM is most of the work: Lazarus gameplay 78 % ARM IWRAM (72.5 % in two 64-byte blocks), Seaglass 76 %; Thumb ROM 21-22 %. The Thumb translator (1d) only covered ROM Thumb code, so it could not win. Interpreter cost: about 115 ARM9 cycles per GBA instruction.
+
+`src/arm9/source/jit_arm.c` (DEV, `JITA ON`): ARM blocks from IWRAM/EWRAM, 10 most used GBA registers in host r0-r9, flag-preserving memory stub (IWRAM, EWRAM, ROM pages), native loops with a flag-free budget check (computed jump) at each backward branch, source words compared at each entry (code in RAM can change), blocks chained in C while the budget allows.
+
+| DSi run | Interpreter | v1 | + chaining | CRC |
+|---|---|---|---|---|
+| Lazarus 600 frames | 30.5 fps | 38.1 | **41.5** | 5e6ffe52 exact |
+| Seaglass 300 | 26.1 | 29.1 | **31.4** | 6472c2a8 exact |
+| FireRed 300 | 28.3 | 32.1 | **35.3** | 54246bc8 exact |
+| Lazarus 1800 | 18.0 | - | **32.8** | e488b4cd exact |
+| Seaglass 1800 | - | - | **43.9** | 31eac65b exact |
+| FireRed 1800 | - | - | **43.3** | 28b38309 exact |
+
+Chaining: entries per run 76 -> about 1,200 GBA instructions (Seaglass: 27,613 -> 2,215 runs). Lazarus first 600 frames: native 7.6 M of 8.1 M ARM IWRAM instructions; the rest is Thumb (ROM 5.0 M, IWRAM 2.6 M) = next target (Thumb translator v2 on the same design, return-address stack for BX LR / POP {PC}).
+
+**Link fix (same session).** After a Mac-side timeout the DSi stayed "linked" on a half-open TCP link and never dialed again (log: linked at T=279 s to a Mac session that had already closed). DSi: a link with no byte from the Mac for 90 s is closed (`IDLE_MS`); Mac tool: `wait:` sends PING every 20 s. Verified: 100 s wait with 5 PONGs; silent test host -> DSi closed after 90.0 s and dialed again.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

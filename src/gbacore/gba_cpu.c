@@ -1105,6 +1105,7 @@ GBA_HOT static void run_arm(gba_t *g, rstate_t *st)
     fwin_t fw = st->fw;
     const u64 max_instructions = st->max_instructions;
     const bool trace = st->trace, jit = st->jit;
+    const bool jita = g->jit_arm != NULL && !trace;
     (void)trace; (void)jit;
         do {
             // Base cycle: ins_pending (folded at sync). Extra cycles: GBA_CYC.
@@ -1135,6 +1136,18 @@ GBA_HOT static void run_arm(gba_t *g, rstate_t *st)
             // before the event; the last part runs normally. Identical state.
             if (__builtin_expect(npc < pc && pc - npc <= 32 && !trace, 0))
                 spin_check(g, npc, max_instructions);
+            // Native block (ARM, IWRAM/EWRAM) after a taken branch. It runs
+            // only if it ends before the next event: same state as interpreting.
+            if (__builtin_expect(jita, 0) && npc != pc + 4 && ((npc >> 24) - 2) <= 1 && !g->brk) {
+                u32 jn, jx;
+                u32 jpc = g->jit_arm(g, npc, g->next_event - g->tick_pending - g->ins_pending, left, &jn, &jx);
+                if (jn) {
+                    g->ins_pending += jn;
+                    if (jx) GBA_CYC(g, jx);
+                    npc = jpc;
+                    left -= jn;
+                }
+            }
             pc = npc;
 #ifdef GBA_BRK_DEBUG
             if (!g->brk && !g->halted && !(g->cpsr & F_I) && (IO16(g, 0x208) & 1) &&

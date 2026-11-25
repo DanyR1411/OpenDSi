@@ -282,7 +282,7 @@ void bench_run(void);
 void bench2_run(void);
 void gba_core_bench(void);
 void gba_jit_poc(void);
-extern bool gba_jit_on;
+extern bool gba_jit_on, gba_jita_on;
 
 static void autorun_one(const char *line)
 {
@@ -304,6 +304,10 @@ static void autorun_one(const char *line)
         gba_jit_on = false;
     else if (!strcmp(line, "JIT ON"))
         gba_jit_on = true;
+    else if (!strcmp(line, "JITA OFF"))
+        gba_jita_on = false;
+    else if (!strcmp(line, "JITA ON"))
+        gba_jita_on = true;
 #endif
     else if (!strncmp(line, "GBAPROBE ", 9)) {
         // GBAPROBE <frames> <path>

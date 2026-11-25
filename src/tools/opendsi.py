@@ -160,7 +160,11 @@ def do(link, cmd):
     elif op == "wait":
         end = time.time() + float(arg or 5)
         link.sock.settimeout(0.5)
+        next_ping = time.time() + 20      # keep-alive: the DSi drops a link idle for 90 s
         while time.time() < end:
+            if time.time() >= next_ping:
+                link.send("PING")
+                next_ping = time.time() + 20
             try:
                 ln = link.line()
                 print("  " + (ln[4:] if ln.startswith("LOG ") else ln))

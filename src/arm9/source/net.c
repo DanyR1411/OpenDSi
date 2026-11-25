@@ -420,6 +420,11 @@ static void join_ap(void)
 #define CONNECT_TIMEOUT_MS 5000
 
 static bool ever_linked;   // a link came up in this session
+// Half-open link guard: the Mac sends a PING at least every 20 s (also in
+// wait:). No byte for 90 s = the Mac side is gone (seen 2026-11-25: the DSi
+// stayed "linked" after the Mac closed, and never dialed again).
+#define IDLE_MS 90000
+static uint32_t last_rx_ms;
 
 static void connect_failed(int err)
 {
@@ -457,6 +462,7 @@ static void link_up(void)
     st = NS_LINKED;
     ever_linked = true;
     rxlen = 0;
+    last_rx_ms = tm_ms();
     struct in_addr ip = { .s_addr = Wifi_GetIP() };
     char me[20];
     snprintf(me, sizeof(me), "%s", inet_ntoa(ip));
@@ -677,8 +683,14 @@ void net_poll(void)
         FD_ZERO(&rs);
         FD_SET(sock, &rs);
         struct timeval tv = { 0, 0 };
-        if (select(sock + 1, &rs, NULL, NULL, &tv) <= 0)
+        if (select(sock + 1, &rs, NULL, NULL, &tv) <= 0) {
+            if (tm_ms() - last_rx_ms > IDLE_MS) {
+                tm_mirror = NULL;
+                BOOTLOG("NET", "state=link_lost reason=idle ms=%lu", (unsigned long)(tm_ms() - last_rx_ms));
+                net_close();
+            }
             break;
+        }
         int n = recv(sock, rxbuf + rxlen, sizeof(rxbuf) - 1 - rxlen, 0);
         if (n <= 0) {
             int e = errno;
@@ -690,6 +702,7 @@ void net_poll(void)
         }
         rxlen += n;
         rxbuf[rxlen] = 0;
+        last_rx_ms = tm_ms();
         char *nl;
         while (sock >= 0 && (nl = memchr(rxbuf, '\n', rxlen))) {
             *nl = 0;

@@ -89,7 +89,8 @@ All runs: autorun after boot, 300 frames, DSi hardware, ARM9 at 134 MHz. Every r
 | 0.3.18 | sparse events (FireRed 202,231 -> 598 events; Seaglass 165,395 -> 550 halt steps) | 17.8 | 20.2 |
 | 0.3.19 | ARM decoder inlined, direct group jumps | 18.3 | 20.9 |
 | 0.3.20 | I/O-aware spin skip (a loop without I/O reads skips to the next event) | 22.2 | 20.8 |
-| 0.3.23 | ARM data-processing fast path, direct halfword jump; memory pools (fix: `out_of_memory` on the 3rd GBA run in one session, heap fragmentation) | **22.5** | **21.1** |
+| 0.3.23 | ARM data-processing fast path, direct halfword jump; memory pools (fix: `out_of_memory` on the 3rd GBA run in one session, heap fragmentation) | 22.5 | 21.1 |
+| 0.4.0 (lean build) | computed-goto Thumb dispatch, leaner cycle accounting, threaded tails, lazy spin snapshot, NZCV word, split inner loops; memory and size work (sections 1e/1f) | **28.4** | **26.1** |
 
 Measurements behind the changes (device benchmarks):
 
@@ -153,7 +154,7 @@ Faults found in the boot path:
 3. **Each boot log line was a separate SD open/append/close** (5-7 per boot). Now boot lines collect in a heap buffer and are written once per log after the menu is up; a crash log line flushes them first; the Wi-Fi mirror still sends each line live.
 4. The ms timer now starts before the SD init (`sd_init_ms` in the BOOT line).
 
-melonDS (DS mode): menu visible at **16 ms** from the timer start (SD init 8 ms); before: after the 30 s gate (no host) or after the link. DSi measurement pending.
+melonDS (DS mode): menu visible at **16 ms** from the timer start (SD init 8 ms). **DSi hardware (0.4.0): SD init 21 ms, menu visible at 37-48 ms, BOOT_DONE 58-74 ms** (before: menu after the Wi-Fi link, 3-5 s).
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
@@ -207,6 +208,6 @@ Result: no return. Exact stop point after the jump: **not measured**. OpenDSi ha
 1. Join + DHCP took 5.07-5.18 s on every boot. A static IP cuts it to 2.96 s (tested, #19). The rest is the WPA2 handshake.
    Measured DSWiFi limits: a scan after `Wifi_DisconnectAP()` finds 0 APs; `Wifi_SetIP(0,...)` does not start DHCP on a live link; a second `Wifi_InitDefault()` in one session hangs in `swiIntrWait`. OpenDSi avoids all three.
 2. Retail `.nds` needs a clean-room card-read patch and save redirection.
-3. GBA: the interpreter core runs both test ROMs on DSi hardware at 20.8-22.2 fps, bit-exact with the host (CRC on device). Full speed needs native execution (ARCHITECTURE.md 6.2). For play speed the DSi needs native execution (ARM9 runs GBA code, MPU traps I/O). ROM paging exists (64 KB pages, 8 MB cache).
+3. GBA: the interpreter core runs both test ROMs on DSi hardware at 26.1-28.4 fps (0.4.0), bit-exact with the host (CRC on device). Full speed needs native execution (ARCHITECTURE.md 6.2). For play speed the DSi needs native execution (ARM9 runs GBA code, MPU traps I/O). ROM paging exists (64 KB pages, 8 MB cache).
 4. ARM7 exception path is not tested on hardware. When ARM7 stops, there is no remote recovery (seen 2026-11-25: SD + Wi-Fi join at boot). Workaround: no long SD reads during the join.
 5. The test plan names New Super Mario Bros. and Pokémon Unbound. The card has neither. Substitutes: Mario Kart DS, Pokémon Seaglass.

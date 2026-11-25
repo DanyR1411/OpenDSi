@@ -70,6 +70,8 @@ static void dma_run(gba_t *g, int n)
     g->dma_src[n] = s;
     g->dma_dst[n] = d;
     g->cycles += count * 2;
+    if (!g->in_loop_sync)                   // DMA inside an instruction: ticked later
+        g->tick_pending += count * 2;
     if (cnt & (1 << 14))
         irq_raise(g, 8 + n);
     int timing = (cnt >> 12) & 3;
@@ -410,7 +412,7 @@ static inline const u8 *rom_at(gba_t *g, u32 o)
 {
     if (g->rom) return g->rom + o;
     u8 *p = g->rom_pages[o >> 16];
-    if (!p) { g->rom_gen++; p = g->rom_miss(g->ctx, o >> 16); }
+    if (!p) { g->rom_gen++; g->brk = 1; p = g->rom_miss(g->ctx, o >> 16); }   // brk: refresh fetch window
     return p + (o & 0xFFFF);
 }
 

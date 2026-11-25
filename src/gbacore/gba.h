@@ -102,6 +102,7 @@ typedef struct gba_s {
     u8 brk;                // leave the inner loop (IRQ/halt/limit state may change)
     u32 ins_pending;       // instructions run but not yet added to cycles/instructions
     u32 rom_gen;           // +1 at each ROM page load (a page may be evicted)
+    u8 in_loop_sync;       // 1: sync outside an instruction (DMA cycles then are not ticked)
     // Block translator hook (DS only; NULL = interpreter only). Runs native
     // code for pc if it ends within 'avail' cycles and 'left' instructions;
     // returns the next pc and sets *n (0 = not run) and *cyc.
@@ -173,8 +174,13 @@ static inline void gba_fold(gba_t *g)
 {
     g->cycles += g->ins_pending;
     g->instructions += g->ins_pending;
+    g->tick_pending += g->ins_pending;      // 1 cycle each, not yet ticked
     g->ins_pending = 0;
 }
+
+// Extra cycles inside an instruction (waits, MUL, BIOS calls): counted and
+// ticked later. Always added after the instruction's last memory access.
+#define GBA_CYC(g, n) do { (g)->cycles += (n); (g)->tick_pending += (n); } while (0)
 
 #define IO16(g, off) (*(u16 *)&(g)->io[(off)])
 

@@ -42,7 +42,7 @@ static void cpu_set(gba_t *g, u32 src, u32 dst, u32 ctl, bool fast)
             gba_write16(g, dst + 2 * i, v);
         }
     }
-    g->cycles += count * 2;
+    GBA_CYC(g, count * 2);
 }
 
 // Output writer: WRAM gets bytes, VRAM needs 16-bit units.
@@ -83,7 +83,7 @@ static void lz77(gba_t *g, u32 src, u32 dst, bool vram)
             }
         }
     }
-    g->cycles += size * 3;
+    GBA_CYC(g, size * 3);
 }
 
 static void rle(gba_t *g, u32 src, u32 dst, bool vram)
@@ -203,7 +203,7 @@ bool gba_hle_swi(gba_t *g, u32 n)
         if (den == 0) { r[0] = num < 0 ? (u32)-1 : 1; r[1] = (u32)num; r[3] = 1; return true; }
         s32 q = num / den, m = num % den;
         r[0] = (u32)q; r[1] = (u32)m; r[3] = (u32)(q < 0 ? -q : q);
-        g->cycles += 40;
+        GBA_CYC(g, 40);
         return true;
     }
     case 0x08:                                              // Sqrt

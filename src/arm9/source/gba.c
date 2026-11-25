@@ -1,7 +1,6 @@
 // OpenDSi GBA module. Clean-room code.
 // Stage 1 (this file): header check, save-type scan, memory plan.
-// The execution core is not written yet. The module records that as the
-// exact failure cause. It never reports a run that did not happen.
+// Stage 2 (gba_run.c + ../gbacore): run the clean-room core.
 #include <nds.h>
 #include <stdio.h>
 #include <string.h>
@@ -140,9 +139,7 @@ bool gba_analyze(const char *path, gba_result_t *r)
     }
 
     r->total_ms = tm_ms() - t0;
-    // Exact cause: the execution core does not exist yet.
-    snprintf(r->reason, sizeof(r->reason), "execution_core_not_implemented");
-    TRAPLOG("GBA_FAIL", "stage=execute reason=%s analysis_ms=%lu", r->reason,
-            (unsigned long)r->total_ms);
-    return false;
+    snprintf(r->reason, sizeof(r->reason), "analysis_only");
+    TRAPLOG("GBA_ANALYSIS_DONE", "analysis_ms=%lu next=core_run", (unsigned long)r->total_ms);
+    return true;
 }

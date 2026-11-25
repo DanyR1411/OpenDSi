@@ -12,6 +12,7 @@
 #include "../../common/odsi_shared.h"
 #include "crash.h"
 #include "gba.h"
+#include "gba_run.h"
 #include "nds_loader.h"
 #include "net.h"
 #include "telemetry.h"
@@ -130,17 +131,50 @@ static void redraw(void)
 
 // ------------------------------------------------------------- actions --
 
+// Video: two text consoles. Dark background, light text.
+static void video_init(void)
+{
+    videoSetMode(MODE_0_2D);
+    videoSetModeSub(MODE_0_2D);
+    vramSetBankA(VRAM_A_MAIN_BG);
+    vramSetBankC(VRAM_C_SUB_BG);
+    consoleInit(&top, 3, BgType_Text4bpp, BgSize_T_256x256, 31, 0, true, true);
+    consoleInit(&bot, 3, BgType_Text4bpp, BgSize_T_256x256, 31, 0, false, true);
+    BG_PALETTE[0] = RGB15(2, 2, 3);
+    BG_PALETTE_SUB[0] = RGB15(2, 2, 3);
+}
+
+#define GBA_PROBE_FRAMES 1800
+
+static void run_gba(const char *path, bool examine_only, uint32_t frames)
+{
+    set_msg("Examine the GBA file. Wait.");
+    draw_top();
+    gba_result_t g;
+    gba_analyze(path, &g);
+    if (examine_only || !g.fixed_ok || !g.complement_ok) {
+        snprintf(message, sizeof(message),
+                 "GBA %.4s %luKB save=%s\nRAM fit=%s\nCore run: not started\n%s",
+                 g.code, (unsigned long)(g.size / 1024), g.save_type,
+                 g.rom_fits ? "yes" : "no (paging)",
+                 examine_only ? "Push A to run the core." : "Header check failed.");
+        return;
+    }
+    set_msg("Run the GBA core. Push B to stop.");
+    draw_top();
+    gba_run_result_t r;
+    bool ok = gba_run_probe(path, frames, &r);
+    video_init();
+    snprintf(message, sizeof(message),
+             "GBA %.4s core run: %s\nFrames %lu in %lu ms\nSpeed %lu.%lu fps (GBA: 59.7)\nStop: %s",
+             g.code, ok ? "OK" : "STOP", (unsigned long)r.frames, (unsigned long)r.real_ms,
+             (unsigned long)(r.fps_x10 / 10), (unsigned long)(r.fps_x10 % 10), r.reason);
+}
+
 static void run_file(const char *path, bool examine_only)
 {
     if (has_ext(path, ".gba")) {
-        set_msg("Examine the GBA file. Wait.");
-        draw_top();
-        gba_result_t g;
-        gba_analyze(path, &g);
-        snprintf(message, sizeof(message),
-                 "GBA %.4s %luKB save=%s\nRAM fit=%s\nResult: STOP\nCause: %s",
-                 g.code, (unsigned long)(g.size / 1024), g.save_type,
-                 g.rom_fits ? "yes" : "no (paging)", g.reason);
+        run_gba(path, examine_only, GBA_PROBE_FRAMES);
         return;
     }
     nds_result_t r;
@@ -218,6 +252,12 @@ static void autorun_one(const char *line)
         run_file(line + 4, false);
     else if (!strncmp(line, "EXAMINE ", 8))
         run_file(line + 8, true);
+    else if (!strncmp(line, "GBAPROBE ", 9)) {
+        // GBAPROBE <frames> <path>
+        char *sp = strchr(line + 9, ' ');
+        if (sp)
+            run_gba(sp + 1, false, (uint32_t)atoi(line + 9));
+    }
     else if (!strcmp(line, "CRASH arm9undef"))
         crash_test_arm9(0);
     else if (!strcmp(line, "CRASH arm9abort"))
@@ -226,6 +266,8 @@ static void autorun_one(const char *line)
         fifoSendValue32(ODSI_FIFO, ODSI_CMD_CRASHTEST);
     else if (!strcmp(line, "CRASH hang"))
         crash_test_hang();
+    else if (!strcmp(line, "CRASH hangfs"))
+        crash_test_hang_fs();
     char flat[sizeof(message)];
     snprintf(flat, sizeof(flat), "%s", message);
     for (char *c = flat; *c; c++)
@@ -276,14 +318,7 @@ int main(int argc, char **argv)
     uint32_t t_boot0;
 
     // Video: two text consoles. Dark background, light text.
-    videoSetMode(MODE_0_2D);
-    videoSetModeSub(MODE_0_2D);
-    vramSetBankA(VRAM_A_MAIN_BG);
-    vramSetBankC(VRAM_C_SUB_BG);
-    consoleInit(&top, 3, BgType_Text4bpp, BgSize_T_256x256, 31, 0, true, true);
-    consoleInit(&bot, 3, BgType_Text4bpp, BgSize_T_256x256, 31, 0, false, true);
-    BG_PALETTE[0] = RGB15(2, 2, 3);
-    BG_PALETTE_SUB[0] = RGB15(2, 2, 3);
+    video_init();
 
     consoleSelect(&top);
     printf("OpenDSi %s\nStart the SD card. Wait.\n", ODSI_VERSION);

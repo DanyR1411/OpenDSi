@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
-#include "gba.h"
+#include "../../gbacore/gba.h"
 
 void gba_render(const gba_t *g, u16 *fb);
 
@@ -41,6 +41,27 @@ static void write_png(const char *path, const u16 *fb)
     fclose(f);
 }
 static char snap_list[256], snap_dir[256];
+
+// Paging test: same code path as the DSi, with a tiny cache to force evictions.
+#define PSLOTS 16
+static u8 *backing;
+static u8 slots[PSLOTS][65536];
+static int slot_page[PSLOTS];
+static int clock_hand;
+static u32 page_misses;
+static gba_t *pg_g;
+static u8 *host_miss(void *ctx, u32 page)
+{
+    (void)ctx;
+    int s = clock_hand;
+    clock_hand = (clock_hand + 1) % PSLOTS;
+    if (slot_page[s] >= 0) pg_g->rom_pages[slot_page[s]] = NULL;
+    memcpy(slots[s], backing + ((u64)page << 16), 65536);
+    slot_page[s] = (int)page;
+    pg_g->rom_pages[page] = slots[s];
+    page_misses++;
+    return slots[s];
+}
 
 typedef struct {
     gba_t *g;
@@ -168,6 +189,13 @@ int main(int argc, char **argv)
     if (fread(g.rom, 1, size, f) != (size_t)size) { perror("read"); return 1; }
     fclose(f);
     memset(g.sram, 0xFF, sizeof(g.sram));
+    if (getenv("PAGED")) {
+        backing = g.rom;
+        g.rom = NULL;
+        g.rom_miss = host_miss;
+        pg_g = &g;
+        for (int i = 0; i < PSLOTS; i++) slot_page[i] = -1;
+    }
 
     probe_t p = { .g = &g, .io_limit = argc > 3 ? (u32)atoi(argv[3]) : 60, .last_dispcnt = 0xFFFFFFFF };
     g.ctx = &p;
@@ -185,7 +213,7 @@ int main(int argc, char **argv)
     }
     gba_reset(&g);
     printf("PROBE_BEGIN rom=%s size=%ld title=%.12s code=%.4s frames=%u\n", argv[1], size,
-           (char *)g.rom + 0xA0, (char *)g.rom + 0xAC, frames);
+           (char *)(g.rom ? g.rom : backing) + 0xA0, (char *)(g.rom ? g.rom : backing) + 0xAC, frames);
     gba_run(&g, frames, 4000000000ull);
     printf("PROBE_END stop=%s pc=%08x opcode=%08x thumb=%d mode=%02x text=\"%s\" frames=%u "
            "instructions=%llu io_writes=%u dispcnt_changes=%u forced_blank_frames=%u "
@@ -196,6 +224,7 @@ int main(int argc, char **argv)
     printf("IRQSTATE IE=%04x IF=%04x IME=%04x DISPSTAT=%04x cpsr=%08x user_handler=%08x bios_if=%04x\n",
            IO16(&g, 0x200), IO16(&g, 0x202), IO16(&g, 0x208), IO16(&g, 0x004), g.cpsr,
            *(u32 *)&g.iwram[0x7FFC], *(u16 *)&g.iwram[0x7FF8]);
+    if (getenv("PAGED")) printf("PAGING slots=%d misses=%u\n", PSLOTS, page_misses);
     printf("SWI_SUMMARY");
     for (int i = 0; i < 256; i++) if (p.swi_count[i]) printf(" %02x:%u", i, p.swi_count[i]);
     printf("\n");

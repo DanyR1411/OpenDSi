@@ -2,6 +2,10 @@
 #include <string.h>
 #include "gba.h"
 
+#if defined(ARM9) && defined(__NDS__)
+#pragma GCC optimize("O3")
+#endif
+
 #define CYC_LINE   1232
 #define CYC_HDRAW  960
 #define LINES      228
@@ -107,7 +111,7 @@ static void timers_tick(gba_t *g, u32 cyc)
 }
 
 // ------------------------------------------------------------- video ----
-void gba_tick(gba_t *g, u32 cyc)
+GBA_HOT void gba_tick(gba_t *g, u32 cyc)
 {
     timers_tick(g, cyc);
     u16 *stat = &IO16(g, 0x004);
@@ -263,13 +267,21 @@ static inline u32 vram_off(u32 a)
     return o >= 0x18000 ? o - 0x8000 : o;
 }
 
+static inline const u8 *rom_at(gba_t *g, u32 o)
+{
+    if (g->rom) return g->rom + o;
+    u8 *p = g->rom_pages[o >> 16];
+    if (!p) p = g->rom_miss(g->ctx, o >> 16);
+    return p + (o & 0xFFFF);
+}
+
 static inline bool rom_addr(u32 a) { return (a >> 24) >= 0x08 && (a >> 24) <= 0x0D; }
 
-u8 gba_read8(gba_t *g, u32 a)
+GBA_HOT u8 gba_read8(gba_t *g, u32 a)
 {
     if (rom_addr(a)) {
         u32 o = a & 0x01FFFFFF;
-        return o < g->rom_size ? g->rom[o] : (u8)((o >> 1) >> ((o & 1) * 8));
+        return o < g->rom_size ? *rom_at(g, o) : (u8)((o >> 1) >> ((o & 1) * 8));
     }
     if ((a >> 24) == 0x04) {
         u16 v = io_read16(g, a & 0x3FF);
@@ -284,12 +296,12 @@ u8 gba_read8(gba_t *g, u32 a)
     return p ? p[a & m] : 0;
 }
 
-u16 gba_read16(gba_t *g, u32 a)
+GBA_HOT u16 gba_read16(gba_t *g, u32 a)
 {
     a &= ~1u;
     if (rom_addr(a)) {
         u32 o = a & 0x01FFFFFF;
-        if (o + 1 < g->rom_size) return g->rom[o] | g->rom[o + 1] << 8;
+        if (o + 1 < g->rom_size) { const u8 *p = rom_at(g, o); return p[0] | p[1] << 8; }
         return (u16)(o >> 1);
     }
     if ((a >> 24) == 0x04)
@@ -306,13 +318,13 @@ u16 gba_read16(gba_t *g, u32 a)
     return p[a & m] | p[(a + 1) & m] << 8;
 }
 
-u32 gba_read32(gba_t *g, u32 a)
+GBA_HOT u32 gba_read32(gba_t *g, u32 a)
 {
     a &= ~3u;
     return gba_read16(g, a) | (u32)gba_read16(g, a + 2) << 16;
 }
 
-void gba_write8(gba_t *g, u32 a, u8 v)
+GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
 {
     switch (a >> 24) {
     case 0x02: g->ewram[a & 0x3FFFF] = v; return;
@@ -343,7 +355,7 @@ void gba_write8(gba_t *g, u32 a, u8 v)
     }
 }
 
-void gba_write16(gba_t *g, u32 a, u16 v)
+GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
 {
     a &= ~1u;
     switch (a >> 24) {
@@ -358,7 +370,7 @@ void gba_write16(gba_t *g, u32 a, u16 v)
     }
 }
 
-void gba_write32(gba_t *g, u32 a, u32 v)
+GBA_HOT void gba_write32(gba_t *g, u32 a, u32 v)
 {
     a &= ~3u;
     if ((a >> 24) == 0x04) {

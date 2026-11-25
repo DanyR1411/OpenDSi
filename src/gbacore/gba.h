@@ -7,6 +7,14 @@
 #include <stdint.h>
 #include <stddef.h>
 
+// GBA_HOT: on the DSi, put the function in ITCM (fast, no wait states) and
+// build it as ARM code. On the host it does nothing.
+#if defined(ARM9) && defined(__NDS__)
+#define GBA_HOT __attribute__((section(".itcm.text.gba"), target("arm"), noinline))
+#else
+#define GBA_HOT
+#endif
+
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
@@ -48,8 +56,12 @@ typedef struct {
     u64 instructions;
 
     // --- memory ---
-    u8 *rom;          // whole ROM (host) or page cache (DSi)
+    u8 *rom;          // whole ROM in RAM (host), or NULL when paging is used
     u32 rom_size;
+    // ROM paging (DSi): 64 KB pages. rom_pages[n] points into a cache slot or
+    // is NULL; rom_miss() loads the page and returns its pointer.
+    u8 *rom_pages[512];
+    u8 *(*rom_miss)(void *ctx, u32 page);
     u8 ewram[256 * 1024];
     u8 iwram[32 * 1024];
     u8 io[0x400];

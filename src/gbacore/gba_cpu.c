@@ -4,6 +4,10 @@
 #include <string.h>
 #include "gba.h"
 
+#if defined(ARM9) && defined(__NDS__)
+#pragma GCC optimize("O3")
+#endif
+
 // ------------------------------------------------------------- modes ----
 static int bank_of(u32 mode)
 {
@@ -641,7 +645,7 @@ static u32 exec_thumb(gba_t *g, u32 pc, u16 op)
 }
 
 // ------------------------------------------------------------------ run ---
-void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
+GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
 {
     u32 pc = g->r[15];
     while (g->stop == STOP_NONE) {

@@ -17,7 +17,7 @@ COMPDB		?= 0
 # Source code paths
 # -----------------
 
-SOURCEDIRS	?= arm9/source
+SOURCEDIRS	?= arm9/source gbacore
 INCLUDEDIRS	?=
 GFXDIRS		?=
 BINDIRS		?=
@@ -31,7 +31,7 @@ DEFINES		?=
 # Libraries
 # ---------
 
-LIBS		?= -ldswifi9 -lnds9
+LIBS		?= -ldswifi9 -lnds9 -lm
 LIBDIRS		+= $(BLOCKSDS)/libs/dswifi $(BLOCKSDS)/libs/libnds
 
 # Build artifacts

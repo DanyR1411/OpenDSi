@@ -10,4 +10,4 @@ build/
 .DS_Store
 device_logs/
 secrets/
-src/gbacore/gbaprobe
+src/tools/gbaprobe/gbaprobe

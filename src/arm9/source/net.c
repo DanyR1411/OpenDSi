@@ -306,6 +306,7 @@ static void handle_line(char *line)
         else if (!strcmp(arg, "arm9abort")) crash_test_arm9(1);
         else if (!strcmp(arg, "arm7")) fifoSendValue32(ODSI_FIFO, ODSI_CMD_CRASHTEST);
         else if (!strcmp(arg, "hang")) crash_test_hang();
+        else if (!strcmp(arg, "hangfs")) crash_test_hang_fs();
     } else if (!strcmp(line, "REBOOT")) {
         sendf("OK reboot");
         BOOTLOG("NET", "state=reboot_request");

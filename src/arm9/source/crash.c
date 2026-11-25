@@ -216,6 +216,13 @@ static void watchdog_tick(void)
         wd_same_count = 0;
     } else if (crash_main_beat == wd_last_beat) {
         wd_same_count++;
+        // Escalation: the hang could not be reported (SD busy or another
+        // CPU mode) and it lasts 12 s more. Reboot now, without file I/O.
+        if (wd_reported_hang && wd_same_count >= WD_HANG_TICKS + 12 * WD_HZ) {
+            wd_enabled = false;
+            REG_IME = 1;          // systemReboot needs the FIFO IRQ to reach ARM7
+            systemReboot();
+        }
         if (wd_same_count >= WD_HANG_TICKS && !wd_reported_hang) {
             wd_reported_hang = true;
             uint32_t spsr = read_spsr_irq();
@@ -348,6 +355,14 @@ void crash_test_arm9(int kind)
         volatile uint32_t *bad = (volatile uint32_t *)0x10000000;
         *bad = 0xDEADBEEF;                      // data abort
     }
+}
+
+void crash_test_hang_fs(void)
+{
+    crash_stage = "hang_test_fs_busy";
+    tm_fs_busy = true;      // looks like a hang inside an SD access
+    while (1)
+        ;
 }
 
 void crash_test_hang(void)

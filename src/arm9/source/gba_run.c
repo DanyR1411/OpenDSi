@@ -39,7 +39,7 @@ typedef struct {
     char save_path[260];
     u32 save_bytes, save_crc, save_quiet;
     u32 play_t0;                // real ms at frame 0
-    u32 last_vbl, waits, late;  // frame lock: DS VBlank of the last frame, frames that waited / were late
+    u32 last_vbl, waits, late, refill;  // frame lock: DS VBlank of the last frame, frames that waited / were late
 } run_t;
 
 static run_t *R;
@@ -201,11 +201,13 @@ static void play_frame(run_t *r, u32 frame)
     // other threads run). Late (a VBlank already passed): no wait, and no
     // catch-up burst afterwards.
     (void)frame;
-    if (gbav_vblanks == r->last_vbl) {
+    if (gbav_vblanks != r->last_vbl) {
+        r->late++;
+    } else if (gbaa_wants_more()) {
+        r->refill++;                                    // early, sound buffer low: catch up (no wait)
+    } else {
         r->waits++;
         while (gbav_vblanks == r->last_vbl) cothread_yield_irq(IRQ_VBLANK);
-    } else {
-        r->late++;
     }
     r->last_vbl = gbav_vblanks;
 }
@@ -385,7 +387,8 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     gbaa_end();
     if (play) {
         save_flush(&r);
-        TRAPLOG("GBA_PACING", "frames_waited=%lu frames_late=%lu", (unsigned long)r.waits, (unsigned long)r.late);
+        TRAPLOG("GBA_PACING", "frames_waited=%lu frames_late=%lu frames_refill=%lu",
+                (unsigned long)r.waits, (unsigned long)r.late, (unsigned long)r.refill);
     }
     u32 ms = tm_ms() - r.t0;
     if (isDSiMode())

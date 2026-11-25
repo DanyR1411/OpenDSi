@@ -311,6 +311,18 @@ Old play-mode limit: busy wait on a millisecond timestamp (judder from ms roundi
 
 FireRed play mode with the benchmark script (DEV: `NOSAVE` keeps the player's .sav untouched): 7074 frames slept (82 %), 1526 late (18 %), 151.9 s for 8600 frames (ideal 143.7 s), audio re-syncs 48 in 152 s, state 656b1297 exact.
 
+## 1p. Audio-Driven Pacing: Constant Pitch (2026-11-25, DSi hardware)
+
+User report after 1o: "the audio feels slow motion almost all the time". Cause: the pitch followed the buffer level; after every dip the buffer refilled only through the 0.17 % DS surplus, so the pitch stayed low for long. A speed-following pitch (game speed smoothed over 16 frames, +-2 % buffer trim) still gave true pitch in only 58 % of frames (2591 rate changes).
+
+Now: pitch = GBA rate; the emulator refills the buffer instead: an early frame skips the VBlank wait while the sound buffer is below its target (bounded by the buffer: game time tracks real time). Emergency only: buffer under half the target -> slower; 1.5x over -> 1 % faster.
+
+| FireRed play, scripted, 8600 frames (DSi) | true pitch (within 1 %) | rate changes | re-syncs | waited / late / refill frames | state |
+|---|---|---|---|---|---|
+| buffer-level pitch (1o) | not measured ("slow motion") | 346 | 48 | 7074 / 1526 / - | exact |
+| speed-following pitch | 58 % | 2591 | 44 | 7064 / 1536 / - | exact |
+| **audio-driven pacing** | **97 %** | 270 | 48 | 6575 / 1896 / 129 | exact |
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

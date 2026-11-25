@@ -30,7 +30,10 @@ static u64 played_fp;                   // samples played, 16.16 fixed point
 static u32 gba_period;                  // GBA timer period (16.78 MHz cycles)
 static u64 ticks;                       // bus clock ticks since start
 static u32 last_t;
-static u32 resyncs, rate_changes;
+static u32 resyncs, rate_changes, frames_n, frames_true;
+static s32 last_lead = 1 << 30;          // samples ahead of the player (no sound: huge)
+// One GBA frame in bus-clock ticks: 280896 cycles * 33513982 / 16777216.
+#define GBA_FRAME_TICKS 561114u
 
 static u32 timer_period(const gba_t *g, int t)
 {
@@ -91,7 +94,8 @@ void gbaa_begin(gba_t *g)
 {
     ag = g;
     started = false;
-    resyncs = rate_changes = 0;
+    resyncs = rate_changes = frames_n = frames_true = 0;
+    last_lead = 1 << 30;
     if (!ring) ring = aligned_alloc(32, 2 * RING);
     g->on_sample = ring ? gbaa_sample : NULL;
 }
@@ -113,23 +117,27 @@ void gbaa_frame(void)
     (void)ticks;
     played_fp += ((u64)dt << 16) / (2u * ds_period);
     u32 played = (u32)(played_fp >> 16);
-    // Rate control: buffer lead above LAT -> play faster (up to nominal),
-    // below -> slower (down to 70 %). Smooth: 1/8 of the error per frame.
+    // Pitch: the GBA rate, always (the emulator refills the buffer by running
+    // early frames without the VBlank wait: gba_run.c play_frame). Only if
+    // the buffer is nearly empty, play slower (emergency, instead of a gap);
+    // far over the target (the DS screen runs 0.17 % fast), play 1 % faster.
     s32 lead = (s32)(wpos[0] - played);
+    last_lead = lead;
     if (lead >= 64 && lead <= RING - 64) {
-        s32 err = lead - LAT;                                    // samples
-        u32 want = (u32)((s64)ds_nominal * LAT / (LAT + err));   // period for the current lead
-        if (want < ds_nominal * 99 / 100) want = ds_nominal * 99 / 100;   // up to 1 % faster: DS frame lock runs 0.17 % fast
+        u32 want = ds_nominal;
+        if (lead < LAT / 2) want = (u32)((u64)ds_nominal * (LAT + (LAT / 2 - lead)) / LAT);
+        else if (lead > LAT * 3 / 2) want = ds_nominal * 99 / 100;
         if (want > ds_nominal * 10 / 7) want = ds_nominal * 10 / 7;
-        u32 next = ds_period + ((s32)(want - ds_period) / 8);
-        if (next != ds_period && (next > ds_period + ds_period / 200 || next + ds_period / 200 < ds_period)) {
-            ds_period = next;
+        if (want != ds_period) {
+            ds_period = want;
             ODSI_MBOX->snd_timer = 0x10000u - ds_period;
             DC_FlushRange(ODSI_MBOX, sizeof(odsi_mbox_t));
             fifoSendValue32(ODSI_FIFO, ODSI_CMD_SND_RATE);
             rate_changes++;
         }
     }
+    frames_n++;
+    if (ds_period <= ds_nominal * 101 / 100) frames_true++;     // pitch within 1 %
     for (int ch = 0; ch < 2; ch++) {
         lead = (s32)(wpos[ch] - played);
         if (lead < 32 || lead > RING - 64) {                     // dry or too far ahead: jump
@@ -147,7 +155,13 @@ void gbaa_end(void)
     if (started) fifoSendValue32(ODSI_FIFO, ODSI_CMD_SND_STOP);
     started = false;
     if (ag) ag->on_sample = NULL;
-    TRAPLOG("GBA_AUDIO", "end resyncs=%lu rate_changes=%lu period=%lu nominal=%lu",
+    TRAPLOG("GBA_AUDIO", "end resyncs=%lu rate_changes=%lu period=%lu nominal=%lu true_pitch_pct=%lu",
             (unsigned long)resyncs, (unsigned long)rate_changes, (unsigned long)ds_period,
-            (unsigned long)ds_nominal);
+            (unsigned long)ds_nominal, (unsigned long)(frames_n ? frames_true * 100 / frames_n : 0));
+}
+
+// Audio buffer below its target: the frontend may skip the VBlank wait.
+bool gbaa_wants_more(void)
+{
+    return started && last_lead < LAT;
 }

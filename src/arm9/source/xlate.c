@@ -52,6 +52,10 @@ _Static_assert(offsetof(gba_t, rom_size) < 4096 && offsetof(gba_t, iwram) < 4096
 #define AMAX 64                        // GBA instructions per block
 #define A_ARENA_WORDS (64 * 1024)      // 256 KB (64 KB: 94 flushes in Lazarus 1800)
 #define A_HASH_BITS 11
+#ifndef XL_THUMB_STRAIGHT
+#define XL_THUMB_STRAIGHT 0             // straight-line Thumb blocks: off (code size, TEST_LOG 1n)
+#endif
+#define XL_THUMB_MIN 8                  // ... if at least this many instructions
 #define CAP 30000                      // cycles per run (16-bit counts)
 
 typedef struct {
@@ -804,6 +808,7 @@ static bool emit_multi(const rec_t *rc)
 
 // --------------------------------------------------------- translate ----
 static u8 target[AMAX];
+static s8 rec_at[2 * AMAX + 2];        // record index by (pc - start) / unit, -1 = none
 static u16 tsrc[AMAX + 1];
 
 static const void *src_ptr(const gba_t *g, u32 pc, u32 *maxb)
@@ -896,12 +901,14 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         bool loop = false;
         for (int i = 0; i < nr; i++)
             if (rec[i].kind == K_B && rec[i].aux >= start && rec[i].aux <= rec[i].pc) loop = true;
-        if (!loop) { b->bad = 1; return true; }
+        if (!loop && (!XL_THUMB_STRAIGHT || nr < XL_THUMB_MIN)) { b->bad = 1; return true; }
     }
     memset(target, 0, sizeof(target));
+    memset(rec_at, -1, sizeof(rec_at));
+    for (int i = 0; i < nr; i++) rec_at[(rec[i].pc - start) / unit] = (s8)i;
     for (int i = 0; i < nr; i++)
-        if (rec[i].kind == K_B && rec[i].aux >= start && rec[i].aux < end)
-            for (int j = 0; j < nr; j++) if (rec[j].pc == rec[i].aux) target[j] = 1;
+        if (rec[i].kind == K_B && rec[i].aux >= start && rec[i].aux < end && rec_at[(rec[i].aux - start) / unit] >= 0)
+            target[rec_at[(rec[i].aux - start) / unit]] = 1;
 
     // 8 words of slack: after an overflow, fix-ups still patch cb[cn] (one
     // word past the last one written). At the end of ITCM that is no memory
@@ -964,8 +971,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
                 else fall = false;
                 continue;
             }
-            int ti = -1;
-            if (t >= start && t < end) for (int j = 0; j < nr; j++) if (rec[j].pc == t) ti = j;
+            int ti = (t >= start && t < end && !((t - start) % unit)) ? rec_at[(t - start) / unit] : -1;
             if (ti >= 0 && t > pc) {    // forward: native branch (patched)
                 fwd[nfwd].at = cn; fwd[nfwd].cond = cond; fwd[nfwd].idx = (u32)ti; nfwd++;
                 E(0);

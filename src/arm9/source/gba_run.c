@@ -239,6 +239,12 @@ static void on_frame(void *ctx, u32 frame)
     }
     scanKeys();
     if (r->play) play_frame(r, frame);
+#ifdef ODSI_DEV
+    else if (gba_key_script) {                          // benchmark: scripted buttons, no speed cap
+        u16 k = (u16)(~script_keys(frame) & 0x3FF);
+        if (k != g->keys) { g->keys = k; g->epoch++; }
+    }
+#endif
     else if (keysDown() & KEY_B) {
         r->user_stop = true;
         g->stop = STOP_FRAMES;
@@ -286,10 +292,23 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
 
     memset(&gba_core, 0, sizeof(gba_core));
     r.g = gba_mem_alloc(&gba_core) ? &gba_core : NULL;
-    r.slots = isDSiMode() ? 128 : 12;                  // 8 MB on DSi, 768 KB in DS mode
     // ROM cache: allocated first and once per session (no fragmentation).
+    // DSi: as many 64 KB pages as fit (max 200 = 12.5 MB) with 1 MB of heap
+    // left for the rest (FireRed 16 MB: 8 MB cache gave SD stalls in play).
     static u8 *cache_pool;
-    if (!cache_pool) cache_pool = malloc((size_t)r.slots * PAGE);
+    static int cache_slots;
+    if (!cache_pool) {
+        cache_slots = isDSiMode() ? 200 : 12;
+        while (cache_slots >= 12) {
+            cache_pool = malloc((size_t)cache_slots * PAGE);
+            void *reserve = cache_pool ? malloc(1024 * 1024) : NULL;
+            if (reserve) { free(reserve); break; }
+            free(cache_pool);
+            cache_pool = NULL;
+            cache_slots -= 8;
+        }
+    }
+    r.slots = cache_slots;
     r.cache = cache_pool;
     r.slot_page = malloc(sizeof(int) * r.slots);
     if (!r.g || !r.cache || !r.slot_page) {

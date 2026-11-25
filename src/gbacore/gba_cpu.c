@@ -804,9 +804,13 @@ GBA_HOT static void loop_sync(gba_t *g)
 // Threaded tail for Thumb handlers that continue at pc + 2 (no backward
 // branch, so no spin check): count, event test, break/budget test, window
 // fetch and dispatch without the shared tail. Rare cases take the full path.
+// bud = cycles left to the next event (next_event - tick_pending -
+// ins_pending), kept in a register: reloaded at thumb_head (after branches,
+// syncs, fetch-window misses); GBA_CYC in Thumb handlers subtracts too.
+// Anything else that moves the timing (I/O access: gba_sync) sets g->brk.
 #define THUMB_NEXT_SEQ() do {                                                   \
         g->ins_pending++;                                                     \
-        if (__builtin_expect(g->tick_pending + g->ins_pending >= g->next_event, 0)) \
+        if (__builtin_expect(--bud <= 0, 0))                                  \
             { loop_sync(g); pc = next; goto thumb_tail_after; }               \
         pc = next;                                                            \
         if (__builtin_expect(g->brk, 0) || __builtin_expect(!--left, 0))      \
@@ -815,7 +819,6 @@ GBA_HOT static void loop_sync(gba_t *g)
         if (__builtin_expect(wo_ >= fw.lim, 0)) goto thumb_head;              \
         op = *(const u16a *)(fw.base + wo_);                                  \
         next = pc + 2;                                                        \
-        g->r[15] = pc + 4;                                                    \
         goto *thumb_tab[op >> 8];                                             \
     } while (0)
 
@@ -828,6 +831,7 @@ typedef struct {
     bool trace, jit;
 } rstate_t;
 
+#define TCYC(n) do { GBA_CYC(g, (n)); bud -= (s32)(n); } while (0)
 GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
 {
     u32 pc = st->pc, left = st->left, valid_block = st->valid_block;
@@ -835,8 +839,10 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
     const u64 max_instructions = st->max_instructions;
     const bool trace = st->trace, jit = st->jit;
     (void)trace; (void)jit;
+        s32 bud;
         do {
         thumb_head:;
+            bud = (s32)(g->next_event - g->tick_pending - g->ins_pending);
             // Base cycle: ins_pending (folded at sync). Extra cycles: GBA_CYC.
             u32 npc;
             // Fetch window. Its regions (BIOS, EWRAM, IWRAM, ROM) are the valid
@@ -931,7 +937,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 case 0xA: op_sub(g, a, b, 1, true); break;
                 case 0xB: op_add(g, a, b, 0, true); break;
                 case 0xC: r[rd] = a | b; set_nz(g, r[rd]); break;
-                case 0xD: r[rd] = a * b; set_nz(g, r[rd]); GBA_CYC(g, 3); break;
+                case 0xD: r[rd] = a * b; set_nz(g, r[rd]); TCYC(3); break;
                 case 0xE: r[rd] = a & ~b; set_nz(g, r[rd]); break;
                 case 0xF: r[rd] = ~b; set_nz(g, r[rd]); break;
                 }
@@ -941,10 +947,11 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 THUMB_NEXT_SEQ();
             }
             // ---- format 5: hi registers / BX
-        T_44: { int rd = (op & 7) | ((op >> 4) & 8); r[rd] += r[(op >> 3) & 15]; if (rd == 15) { npc = (r[15] & ~1u); goto thumb_done; } THUMB_NEXT_SEQ(); }
-        T_45: { int rd = (op & 7) | ((op >> 4) & 8); op_sub(g, r[rd], r[(op >> 3) & 15], 1, true); THUMB_NEXT_SEQ(); }
-        T_46: { int rd = (op & 7) | ((op >> 4) & 8); u32 v = r[(op >> 3) & 15]; r[rd] = v; if (rd == 15) { npc = (v & ~1u); goto thumb_done; } THUMB_NEXT_SEQ(); }
+        T_44: { r[15] = pc + 4; int rd = (op & 7) | ((op >> 4) & 8); r[rd] += r[(op >> 3) & 15]; if (rd == 15) { npc = (r[15] & ~1u); goto thumb_done; } THUMB_NEXT_SEQ(); }
+        T_45: { r[15] = pc + 4; int rd = (op & 7) | ((op >> 4) & 8); op_sub(g, r[rd], r[(op >> 3) & 15], 1, true); THUMB_NEXT_SEQ(); }
+        T_46: { r[15] = pc + 4; int rd = (op & 7) | ((op >> 4) & 8); u32 v = r[(op >> 3) & 15]; r[rd] = v; if (rd == 15) { npc = (v & ~1u); goto thumb_done; } THUMB_NEXT_SEQ(); }
         T_47: {
+                r[15] = pc + 4;
                 u32 v = r[(op >> 3) & 15];
                 if (v & 1) { npc = (v & ~1u); goto thumb_done; }
                 g->cpsr &= ~F_T;
@@ -955,31 +962,31 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
         T_48: {
                 u32 a = ((pc + 4) & ~3u) + (op & 0xFF) * 4;
                 r[(op >> 8) & 7] = rd32(g, a);
-                GBA_CYC(g, 2);
+                TCYC(2);
                 THUMB_NEXT_SEQ();
             }
             // ---- formats 7/8: register offset
         #define RO_A (r[(op >> 3) & 7] + r[(op >> 6) & 7])
-        T_50: wr32(g, RO_A, r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
-        T_52: wr16(g, RO_A, (u16)r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
-        T_54: wr8(g, RO_A, (u8)r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
-        T_56: r[op & 7] = (u32)(s32)(int8_t)rd8(g, RO_A); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
-        T_58: r[op & 7] = rot_read32(g, RO_A); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
-        T_5a: { u32 a = RO_A, v = rd16(g, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; GBA_CYC(g, 2); THUMB_NEXT_SEQ(); }
-        T_5c: r[op & 7] = rd8(g, RO_A); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
-        T_5e: { u32 a = RO_A; r[op & 7] = (a & 1) ? (u32)(s32)(int8_t)rd8(g, a) : (u32)(s32)(int16_t)rd16(g, a); GBA_CYC(g, 2); THUMB_NEXT_SEQ(); }
+        T_50: wr32(g, RO_A, r[op & 7]); TCYC(2); THUMB_NEXT_SEQ();
+        T_52: wr16(g, RO_A, (u16)r[op & 7]); TCYC(2); THUMB_NEXT_SEQ();
+        T_54: wr8(g, RO_A, (u8)r[op & 7]); TCYC(2); THUMB_NEXT_SEQ();
+        T_56: r[op & 7] = (u32)(s32)(int8_t)rd8(g, RO_A); TCYC(2); THUMB_NEXT_SEQ();
+        T_58: r[op & 7] = rot_read32(g, RO_A); TCYC(2); THUMB_NEXT_SEQ();
+        T_5a: { u32 a = RO_A, v = rd16(g, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; TCYC(2); THUMB_NEXT_SEQ(); }
+        T_5c: r[op & 7] = rd8(g, RO_A); TCYC(2); THUMB_NEXT_SEQ();
+        T_5e: { u32 a = RO_A; r[op & 7] = (a & 1) ? (u32)(s32)(int8_t)rd8(g, a) : (u32)(s32)(int16_t)rd16(g, a); TCYC(2); THUMB_NEXT_SEQ(); }
         #undef RO_A
             // ---- format 9: immediate offset
-        T_60: wr32(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 4, r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
-        T_68: r[op & 7] = rot_read32(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 4); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
-        T_70: wr8(g, r[(op >> 3) & 7] + ((op >> 6) & 31), (u8)r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
-        T_78: r[op & 7] = rd8(g, r[(op >> 3) & 7] + ((op >> 6) & 31)); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_60: wr32(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 4, r[op & 7]); TCYC(2); THUMB_NEXT_SEQ();
+        T_68: r[op & 7] = rot_read32(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 4); TCYC(2); THUMB_NEXT_SEQ();
+        T_70: wr8(g, r[(op >> 3) & 7] + ((op >> 6) & 31), (u8)r[op & 7]); TCYC(2); THUMB_NEXT_SEQ();
+        T_78: r[op & 7] = rd8(g, r[(op >> 3) & 7] + ((op >> 6) & 31)); TCYC(2); THUMB_NEXT_SEQ();
             // ---- format 10: halfword
-        T_80: wr16(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 2, (u16)r[op & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
-        T_88: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 2, v = rd16(g, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; GBA_CYC(g, 2); THUMB_NEXT_SEQ(); }
+        T_80: wr16(g, r[(op >> 3) & 7] + ((op >> 6) & 31) * 2, (u16)r[op & 7]); TCYC(2); THUMB_NEXT_SEQ();
+        T_88: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 2, v = rd16(g, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; TCYC(2); THUMB_NEXT_SEQ(); }
             // ---- format 11: SP-relative
-        T_90: wr32(g, r[13] + (op & 0xFF) * 4, r[(op >> 8) & 7]); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
-        T_98: r[(op >> 8) & 7] = rot_read32(g, r[13] + (op & 0xFF) * 4); GBA_CYC(g, 2); THUMB_NEXT_SEQ();
+        T_90: wr32(g, r[13] + (op & 0xFF) * 4, r[(op >> 8) & 7]); TCYC(2); THUMB_NEXT_SEQ();
+        T_98: r[(op >> 8) & 7] = rot_read32(g, r[13] + (op & 0xFF) * 4); TCYC(2); THUMB_NEXT_SEQ();
             // ---- format 12: load address
         T_a0: r[(op >> 8) & 7] = ((pc + 4) & ~3u) + (op & 0xFF) * 4; THUMB_NEXT_SEQ();
         T_a8: r[(op >> 8) & 7] = r[13] + (op & 0xFF) * 4; THUMB_NEXT_SEQ();
@@ -995,7 +1002,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 for (int i = 0; i < 8; i++)
                     if (list & (1 << i)) { wr32(g, a, r[i]); a += 4; }
                 if (R) wr32(g, a, r[14]);
-                GBA_CYC(g, n);
+                TCYC(n);
                 THUMB_NEXT_SEQ();
             }
         T_bc: {
@@ -1007,7 +1014,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                     if (list & (1 << i)) { r[i] = rd32(g, a); a += 4; }
                 if (R) { ret = rd32(g, a) & ~1u; a += 4; }
                 r[13] = a;
-                GBA_CYC(g, pop16(list) + R + 1);
+                TCYC(pop16(list) + R + 1);
                 { npc = (ret); goto thumb_done; }
             }
             // ---- format 15: STMIA / LDMIA
@@ -1022,7 +1029,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                     a += 4;
                 }
                 if (!(L && (list & (1 << rb)))) r[rb] = a;
-                GBA_CYC(g, pop16(list));
+                TCYC(pop16(list));
                 THUMB_NEXT_SEQ();
             }
             // ---- format 16: conditional branch, format 17: SWI
@@ -1070,7 +1077,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 u32 jpc = g->jit_arm(g, npc | 1, g->next_event - g->tick_pending - g->ins_pending, left, &jn, &jx);
                 if (jn) {
                     g->ins_pending += jn;
-                    if (jx) GBA_CYC(g, jx);
+                    if (jx) TCYC(jx);
                     npc = jpc;
                     left -= jn;
                 }
@@ -1097,6 +1104,7 @@ fn_out:
     st->fw = fw;
 }
 
+#undef TCYC
 GBA_HOT static void run_arm(gba_t *g, rstate_t *st)
 {
     u32 pc = st->pc, left = st->left, valid_block = st->valid_block;

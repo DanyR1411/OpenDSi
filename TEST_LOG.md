@@ -284,6 +284,22 @@ Frontend (`gba_audio.c`): the played bytes go into two looped 4 KB rings; the AR
 
 Also: the libnds template rule "L+R+START+SELECT = leave" removed from the ARM7 loop (it was the same as the play-mode exit combo). The Makefile now cleans the ARM9 objects when the build mode (release/DEV) changes.
 
+## 1n. Toward Stable 60 fps: FireRed Gameplay Benchmark (2026-11-25, DSi hardware)
+
+User verdict after playing FireRed (DEV build, Wi-Fi on): audio dropouts and stutter, "unplayable compared to GBARunner2". Live log: 73 % of the time at 60 fps, dips to 32-44 fps, SD page stalls up to 130 ms per second. User decision: no approximate fast mode; exact core, optimized. Goal: stable 60 fps.
+
+`src/tools/frbench.sh`: FireRed, scripted (A through the intro, Oak, naming, then walking in the bedroom), 8600 frames, no speed cap, DEV build; expected CRC 656b1297 (Mac core). ROM cache now sized at start: up to 200 pages (12.5 MB), 1 MB heap reserve.
+
+| Run (DSi, all CRC exact) | avg fps | windows >= 59 fps | min / p10 | note |
+|---|---|---|---|---|
+| baseline (12.5 MB cache) | 66.4 | 85 % | 32.0 / 54.0 | 75 page loads, 712 ms |
+| + interpreter tail: event countdown in a register, r15 only for hi-reg ops, brk on I/O sync | 66.7 | 85 % | 32.1 / 54.3 | tail 24 -> about 19 instructions: no measurable gain |
+| + straight-line Thumb blocks (>= 8 instructions) | 46.0 | 7 % | 27.2 / 39.4 | 107,532 translations, 278 arena flushes, 64.6 s translating |
+
+Breakdown of the 66.7 fps run (128.9 s): native code 17.3 s for 236 M instructions (69 %, 9.8 cycles each); translator entry 5.4 s (667 k runs); translation 2.6 s; event processing incl. frame callback 15.5 s; interpreter about 80 s for 108 M instructions (about 100 cycles each: memory latency, not the dispatch tail).
+
+Finding: native code is 7-10x faster than the interpreter, and straight-line Thumb code would pay off if its code were small. A Thumb block is about 170 ARM words (prologue/epilogue load/store 10 registers per block, literals). Next: fixed Thumb register mapping (GBA r0-r7 -> host r0-r7, SP -> r8, LR -> r9), one shared entry/exit stub, so blocks hold only their body.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

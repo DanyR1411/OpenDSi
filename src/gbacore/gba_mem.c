@@ -523,6 +523,7 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
     }
     if ((a >> 24) == 0x04) {
         gba_sync(g);
+        g->brk = 1;                     // timing moved: interpreters reload their event countdown
         g->io_reads++;
         u16 v = io_read16(g, a & 0x3FF);
         return (a & 1) ? v >> 8 : v & 0xFF;
@@ -549,6 +550,7 @@ GBA_HOT u16 gba_read16(gba_t *g, u32 a)
     }
     if ((a >> 24) == 0x04) {
         gba_sync(g);
+        g->brk = 1;                     // timing moved: interpreters reload their event countdown
         g->io_reads++;
         return io_read16(g, a & 0x3FF);
     }
@@ -578,6 +580,7 @@ GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
     case 0x03: g->iwram[a & 0x7FFF] = v; return;
     case 0x04: {
         gba_sync(g);
+        g->brk = 1;                     // timing moved: interpreters reload their event countdown
         u32 off = a & 0x3FF;
         if (off == 0x301) {                                 // HALTCNT (byte)
             g->io[0x301] = v;
@@ -618,6 +621,7 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
     case 0x03: *(u16a *)&g->iwram[a & 0x7FFE] = v; return;
     case 0x04:
         gba_sync(g);
+        g->brk = 1;                     // timing moved: interpreters reload their event countdown
         io_write16(g, a & 0x3FF, v);
         io_notify(g, a, v, 2);
         g->next_event = gba_event_dist(g);
@@ -639,6 +643,7 @@ GBA_HOT void gba_write32(gba_t *g, u32 a, u32 v)
     a &= ~3u;
     if ((a >> 24) == 0x04) {
         gba_sync(g);
+        g->brk = 1;                     // timing moved: interpreters reload their event countdown
         io_write16(g, a & 0x3FF, (u16)v);
         io_write16(g, (a + 2) & 0x3FF, (u16)(v >> 16));
         io_notify(g, a, v, 4);

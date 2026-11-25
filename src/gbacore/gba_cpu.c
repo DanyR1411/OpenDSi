@@ -795,61 +795,22 @@ GBA_HOT static void loop_sync(gba_t *g)
         goto *thumb_tab[op >> 8];                                             \
     } while (0)
 
-GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
+// Inner loops (Thumb / ARM) as separate functions: each gets its own
+// register allocation (measured: one big function spills more).
+typedef struct {
+    u32 pc, left, valid_block;
+    fwin_t fw;
+    u64 max_instructions;
+    bool trace, jit;
+} rstate_t;
+
+GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
 {
-    u32 pc = g->r[15];
-    g->nzcv = g->cpsr;                  // flags live in nzcv during the run
-    u32 valid_block = ~pc;          // forces a check on the first instruction
-    const bool trace = g->on_insn != NULL;
-    const bool jit = g->jit_enter != NULL && !trace;
-    fwin_t fw = { NULL, 0, 0, 0 };
-    gba_sync(g);
-    while (g->stop == STOP_NONE) {
-        bool woke = false;
-        if (g->frames >= max_frames || g->instructions >= max_instructions) {
-            stop(g, STOP_FRAMES, pc, 0, "frame or instruction limit reached");
-            break;
-        }
-        if (g->halted) {
-            if (IO16(g, 0x200) == 0) {
-                stop(g, STOP_HALT_FOREVER, pc, 0, "halt with IE=0: no IRQ can wake the CPU");
-                break;
-            }
-            // Halt runs in 16-cycle steps. No IRQ flag can change before the
-            // next event, so skip the steps up to the event in one call.
-            u32 t0 = g->prof_ticks ? g->prof_ticks() : 0;
-            g->in_loop_sync = 1;
-            gba_sync(g);
-            u32 k = (g->next_event + 15) / 16;
-            gba_tick(g, 16 * k);
-            g->in_loop_sync = 0;
-            g->cycles += 16 * k;
-            g->next_event = gba_event_dist(g);
-            if (g->prof_ticks) { g->prof_halt += g->prof_ticks() - t0; g->prof_halts++; }
-            if (gba_irq_pending(g)) { g->halted = false; woke = true; }
-            else continue;
-        }
-        if (!(g->cpsr & F_I) && (IO16(g, 0x208) & 1) &&
-            (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF)) {
-            enter_irq(g, pc);
-            pc = 0x18;
-        }
-        // Inner loop. IRQ, halt and limit state change only at an event,
-        // an I/O access, a CPSR/mode change, a BIOS call or a stop; each of
-        // these sets g->brk. So the checks above run once per break, not
-        // once per instruction (identical result, see check.sh).
-        g->brk = 0;
-        // After a halt step (its tick may reach the frame limit) the old
-        // loop checked the limits again after one instruction: keep that.
-        u64 room = max_instructions - g->instructions;
-        u32 left = woke ? 1 : (room > 0x7FFFFFFFu ? 0x7FFFFFFFu : (u32)room);
-        const bool thumb = g->cpsr & F_T;               // only BX changes it here (sets brk)
-        if (trace) {                                    // trace: one instruction per inner run
-            g->on_insn(g->ctx, pc, thumb ? rd16(g, pc) : rd32(g, pc), cpsr_full(g));
-            left = 1;
-        }
-        if (fw.gen != g->rom_gen) fw.lim = 0;           // a ROM page load (sets brk) may evict
-        if (thumb) {
+    u32 pc = st->pc, left = st->left, valid_block = st->valid_block;
+    fwin_t fw = st->fw;
+    const u64 max_instructions = st->max_instructions;
+    const bool trace = st->trace, jit = st->jit;
+    (void)trace; (void)jit;
         do {
         thumb_head:;
             // Native block (Thumb, ROM). It runs only if it ends before the
@@ -874,7 +835,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 if ((pc ^ valid_block) >> 14) {
                     if (!pc_valid(pc)) {
                         stop(g, STOP_BAD_PC, pc, 0, "PC outside BIOS, EWRAM, IWRAM, ROM");
-                        goto out;
+                        goto fn_out;
                     }
                     valid_block = pc;
                 }
@@ -1107,7 +1068,19 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
         thumb_tail_after:;
         } while (__builtin_expect(!g->brk, 1) && --left);
         thumb_exit:;
-        } else {
+fn_out:
+    st->pc = pc;
+    st->valid_block = valid_block;
+    st->fw = fw;
+}
+
+GBA_HOT static void run_arm(gba_t *g, rstate_t *st)
+{
+    u32 pc = st->pc, left = st->left, valid_block = st->valid_block;
+    fwin_t fw = st->fw;
+    const u64 max_instructions = st->max_instructions;
+    const bool trace = st->trace, jit = st->jit;
+    (void)trace; (void)jit;
         do {
             // Base cycle: ins_pending (folded at sync). Extra cycles: GBA_CYC.
             u32 npc;
@@ -1118,7 +1091,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 if ((pc ^ valid_block) >> 14) {
                     if (!pc_valid(pc)) {
                         stop(g, STOP_BAD_PC, pc, 0, "PC outside BIOS, EWRAM, IWRAM, ROM");
-                        goto out;
+                        goto fn_out;
                     }
                     valid_block = pc;
                 }
@@ -1151,10 +1124,76 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             }
 #endif
         } while (__builtin_expect(!g->brk, 1) && --left);
+fn_out:
+    st->pc = pc;
+    st->valid_block = valid_block;
+    st->fw = fw;
+}
+
+GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
+{
+    u32 pc = g->r[15];
+    g->nzcv = g->cpsr;                  // flags live in nzcv during the run
+    u32 valid_block = ~pc;          // forces a check on the first instruction
+    const bool trace = g->on_insn != NULL;
+    const bool jit = g->jit_enter != NULL && !trace;
+    fwin_t fw = { NULL, 0, 0, 0 };
+    gba_sync(g);
+    while (g->stop == STOP_NONE) {
+        bool woke = false;
+        if (g->frames >= max_frames || g->instructions >= max_instructions) {
+            stop(g, STOP_FRAMES, pc, 0, "frame or instruction limit reached");
+            break;
+        }
+        if (g->halted) {
+            if (IO16(g, 0x200) == 0) {
+                stop(g, STOP_HALT_FOREVER, pc, 0, "halt with IE=0: no IRQ can wake the CPU");
+                break;
+            }
+            // Halt runs in 16-cycle steps. No IRQ flag can change before the
+            // next event, so skip the steps up to the event in one call.
+            u32 t0 = g->prof_ticks ? g->prof_ticks() : 0;
+            g->in_loop_sync = 1;
+            gba_sync(g);
+            u32 k = (g->next_event + 15) / 16;
+            gba_tick(g, 16 * k);
+            g->in_loop_sync = 0;
+            g->cycles += 16 * k;
+            g->next_event = gba_event_dist(g);
+            if (g->prof_ticks) { g->prof_halt += g->prof_ticks() - t0; g->prof_halts++; }
+            if (gba_irq_pending(g)) { g->halted = false; woke = true; }
+            else continue;
+        }
+        if (!(g->cpsr & F_I) && (IO16(g, 0x208) & 1) &&
+            (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF)) {
+            enter_irq(g, pc);
+            pc = 0x18;
+        }
+        // Inner loop. IRQ, halt and limit state change only at an event,
+        // an I/O access, a CPSR/mode change, a BIOS call or a stop; each of
+        // these sets g->brk. So the checks above run once per break, not
+        // once per instruction (identical result, see check.sh).
+        g->brk = 0;
+        // After a halt step (its tick may reach the frame limit) the old
+        // loop checked the limits again after one instruction: keep that.
+        u64 room = max_instructions - g->instructions;
+        u32 left = woke ? 1 : (room > 0x7FFFFFFFu ? 0x7FFFFFFFu : (u32)room);
+        const bool thumb = g->cpsr & F_T;               // only BX changes it here (sets brk)
+        if (trace) {                                    // trace: one instruction per inner run
+            g->on_insn(g->ctx, pc, thumb ? rd16(g, pc) : rd32(g, pc), cpsr_full(g));
+            left = 1;
+        }
+        if (fw.gen != g->rom_gen) fw.lim = 0;           // a ROM page load (sets brk) may evict
+        {
+            rstate_t st = { pc, left, valid_block, fw, max_instructions, trace, jit };
+            if (thumb) run_thumb(g, &st); else run_arm(g, &st);
+            pc = st.pc;
+            valid_block = st.valid_block;
+            fw = st.fw;
         }
         gba_fold(g);
     }
-out:
+    // end of run
     gba_fold(g);
     gba_sync(g);
     g->cpsr = cpsr_full(g);             // publish the flags

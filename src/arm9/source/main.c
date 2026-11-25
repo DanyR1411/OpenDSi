@@ -258,6 +258,7 @@ static void tools_menu(void)
 void bench_run(void);
 void bench2_run(void);
 void gba_core_bench(void);
+void gba_jit_poc(void);
 
 static void autorun_one(const char *line)
 {
@@ -272,6 +273,8 @@ static void autorun_one(const char *line)
         bench2_run();
     else if (!strcmp(line, "CORE_BENCH"))
         gba_core_bench();
+    else if (!strcmp(line, "JIT_POC"))
+        gba_jit_poc();
     else if (!strncmp(line, "GBAPROBE ", 9)) {
         // GBAPROBE <frames> <path>
         char *sp = strchr(line + 9, ' ');

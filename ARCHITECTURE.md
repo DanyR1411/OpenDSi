@@ -101,7 +101,7 @@ open -> header (0x96, complement) -> save tag scan -> memory plan
 
 **Wi-Fi quiet mode.** A Wi-Fi join or rejoin while long SD reads run stopped ARM7 on hardware (twice). During a GBA run (scan + core) OpenDSi starts no join; an existing link keeps working.
 
-### 6.2 Path to full speed (design, not built)
+### 6.2 Path to full speed (design; proof of concept measured)
 
 Full speed needs about 11.6 M GBA instructions/s (FireRed: 194 k per frame at 59.7 fps). At 134 MHz that is 11.5 ARM9 cycles per GBA instruction. No interpreter reaches that on an in-order ARM946E-S (measured 0.7 instructions per cycle). The ARM9 (ARMv5TE) can run ARMv4T code itself, so the next core is native:
 
@@ -111,6 +111,8 @@ Full speed needs about 11.6 M GBA instructions/s (FireRed: 194 k per frame at 59
 4. **Check.** The interpreter stays as the reference: same frames, same save data, compared by hash per frame.
 
 Stage order: Thumb data-processing and branches first (most frequent), then loads/stores, then ARM mode.
+
+**Measured (JIT_POC, DSi):** translated Thumb loop 4.3 ARM9 cycles per GBA instruction against 160 for the interpreter, identical result. Register map: GBA r0-r7 -> host r4-r11 (callee-saved, so C helpers keep them); GBA NZCV kept in the host CPSR (save/restore with MRS/MSR only around helper calls and address checks). Code buffer: flush D-cache and invalidate I-cache after writing; call through `blx reg`.
 
 ## 7. Telemetry Format
 

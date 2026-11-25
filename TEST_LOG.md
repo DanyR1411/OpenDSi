@@ -103,6 +103,15 @@ Measurements behind the changes (device benchmarks):
 | GDB step count (melonDS), Thumb ADDS | 96 -> 79 ARM9 instructions per GBA instruction (0.3.15 -> 0.3.16) |
 | Clock | ARM9 already at 134 MHz in DSi mode (BlocksDS default) |
 
+**Native-execution proof of concept (JIT_POC, 0.3.24, DSi hardware).** A small translator turns the CORE_BENCH Thumb loop (ADDS imm, ADDS reg, LSLS, EORS, LDR/STR IWRAM, B) into ARM9 code: GBA r0-r7 in host r4-r11, GBA NZCV = host CPSR flags, inline IWRAM path. 1,000,000 GBA instructions:
+
+| Mode | Time | ARM9 cycles per GBA instruction | Result hash |
+|---|---|---|---|
+| Interpreter | 1,196 ms | 160 | b028dfec |
+| Native (translated) | **32 ms** | **4.3** | b028dfec (same registers, flags, IWRAM) |
+
+37x faster with an identical result. Full speed needs <= 11.5 cycles per instruction, so a block translator can reach it. First run failed with UNDEFINED_INSTRUCTION in Thumb state (GCC turned the call through a constant pointer into a direct `bl`); fixed with an indirect `blx`.
+
 **Device freeze, second cause found.** 0.3.8 froze once more: the first Wi-Fi join failed, the autorun started during the retry wait, and the scheduled rejoin ran during the GBA ROM reads (`NET state=rejoin` at T=10786, run start T=9768). Fix 0.3.9: quiet mode (no Wi-Fi join during GBA work) and the autorun waits for the full link. No freeze since (6 device sessions).
 
 **Static-IP fallback misfire (fixed 0.3.10).** After the Mac tool closed, the DSi saw 2 connection resets and 1 timeout and dropped its static IP. A reset proves the IP path works; the fallback now needs no reset and no link in the session.

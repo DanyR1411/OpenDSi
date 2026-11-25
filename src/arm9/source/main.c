@@ -13,6 +13,7 @@
 #include "crash.h"
 #include "gba.h"
 #include "gba_run.h"
+#include "../../gbacore/gba.h"
 #include "nds_loader.h"
 #include "net.h"
 #include "telemetry.h"
@@ -194,7 +195,8 @@ static void run_gba_inner(const char *path, bool examine_only, uint32_t frames)
     set_msg("Run the GBA core. Push B to stop.");
     draw_top();
     gba_run_result_t r;
-    bool ok = gba_run_probe(path, frames, &r);
+    bool ok = gba_run_probe(path, frames,
+                            g.save_found ? gba_save_type_from_tag(g.save_tag) : GBA_SAVE_NONE, &r);
     video_init();
     snprintf(message, sizeof(message),
              "GBA %.4s core run: %s\nFrames %lu in %lu ms\nSpeed %lu.%lu fps (GBA: 59.7)\nStop: %s",

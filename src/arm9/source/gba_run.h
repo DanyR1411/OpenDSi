@@ -18,6 +18,6 @@ typedef struct {
 
 // Runs the GBA core for max_frames frames. B stops it.
 // Returns true when the frame limit was reached without a fault.
-bool gba_run_probe(const char *path, uint32_t max_frames, gba_run_result_t *out);
+bool gba_run_probe(const char *path, uint32_t max_frames, int save_type, gba_run_result_t *out);
 
 #endif

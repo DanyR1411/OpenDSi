@@ -346,8 +346,11 @@ static void io_write16(gba_t *g, u32 off, u16 v)
 static u8 flash_read(gba_t *g, u32 a)
 {
     a &= 0xFFFF;
-    if (g->flash_id_mode && a < 2)
+    if (g->flash_id_mode && a < 2) {
+        if (g->save_type == GBA_SAVE_FLASH64)
+            return a == 0 ? 0x32 : 0x1B;                    // Panasonic 64 KB
         return a == 0 ? 0x62 : 0x13;                        // Sanyo 128 KB
+    }
     return g->sram[(g->flash_bank << 16) | a];
 }
 
@@ -362,8 +365,8 @@ static void flash_write(gba_t *g, u32 a, u8 v)
         g->flash_state = 0;
         return;
     }
-    if (g->flash_cmd == 0xB0 && a == 0) {                   // bank switch
-        g->flash_bank = v & 1;
+    if (g->flash_cmd == 0xB0 && a == 0) {                   // bank switch (128 KB only)
+        g->flash_bank = g->save_type == GBA_SAVE_FLASH128 ? (v & 1) : 0;
         g->flash_cmd = 0;
         g->flash_state = 0;
         return;
@@ -388,6 +391,35 @@ static void flash_write(gba_t *g, u32 a, u8 v)
         }
         break;
     }
+}
+
+// Save bus: 8 bits wide. Wider reads return the byte repeated; wider stores
+// write the byte lane of the address (hardware tests save/*).
+static u8 save_read8(gba_t *g, u32 a)
+{
+    switch (g->save_type) {
+    case GBA_SAVE_SRAM: return g->sram[a & 0x7FFF];
+    case GBA_SAVE_FLASH64: case GBA_SAVE_FLASH128: return flash_read(g, a);
+    default: return 0xFF;
+    }
+}
+
+static void save_write8(gba_t *g, u32 a, u8 v)
+{
+    switch (g->save_type) {
+    case GBA_SAVE_SRAM: g->epoch++; g->sram[a & 0x7FFF] = v; return;
+    case GBA_SAVE_FLASH64: case GBA_SAVE_FLASH128: flash_write(g, a, v); return;
+    default: return;
+    }
+}
+
+int gba_save_type_from_tag(const char *tag)
+{
+    if (!strncmp(tag, "FLASH1M_", 8)) return GBA_SAVE_FLASH128;
+    if (!strncmp(tag, "FLASH", 5)) return GBA_SAVE_FLASH64;   // FLASH_V, FLASH512_V
+    if (!strncmp(tag, "SRAM", 4)) return GBA_SAVE_SRAM;
+    if (!strncmp(tag, "EEPROM", 6)) return GBA_SAVE_EEPROM;
+    return GBA_SAVE_NONE;
 }
 
 // ------------------------------------------------------------- bus -----
@@ -419,8 +451,16 @@ static inline const u8 *rom_at(gba_t *g, u32 o)
 
 static inline bool rom_addr(u32 a) { return (a >> 24) >= 0x08 && (a >> 24) <= 0x0D; }
 
+// BIOS read protection: from outside the BIOS a read returns the last
+// BIOS fetch (r[15] = pc + 8 / pc + 4 of the running instruction).
+static inline bool bios_locked(const gba_t *g, u32 a)
+{
+    return (a >> 24) == 0 && a < 0x4000 && g->r[15] >= 0x4000 + 8;
+}
+
 GBA_HOT u8 gba_read8(gba_t *g, u32 a)
 {
+    if (bios_locked(g, a)) return (u8)(g->bios_last >> ((a & 3) * 8));
     if (rom_addr(a)) {
         u32 o = a & 0x01FFFFFF;
         return o < g->rom_size ? *rom_at(g, o) : (u8)((o >> 1) >> ((o & 1) * 8));
@@ -432,7 +472,7 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
         return (a & 1) ? v >> 8 : v & 0xFF;
     }
     if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)
-        return flash_read(g, a);
+        return save_read8(g, a);
     if ((a >> 24) == 0x06)
         return g->vram[vram_off(a)];
     u32 m;
@@ -442,7 +482,10 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
 
 GBA_HOT u16 gba_read16(gba_t *g, u32 a)
 {
+    if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)
+        return save_read8(g, a) * 0x0101;
     a &= ~1u;
+    if (bios_locked(g, a)) return (u16)(g->bios_last >> ((a & 2) * 8));
     if (rom_addr(a)) {
         u32 o = a & 0x01FFFFFF;
         if (o + 1 < g->rom_size) { const u8 *p = rom_at(g, o); return p[0] | p[1] << 8; }
@@ -453,8 +496,6 @@ GBA_HOT u16 gba_read16(gba_t *g, u32 a)
         g->io_reads++;
         return io_read16(g, a & 0x3FF);
     }
-    if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)
-        return flash_read(g, a) * 0x0101;
     if ((a >> 24) == 0x06) {
         u32 o = vram_off(a);
         return g->vram[o] | g->vram[o + 1] << 8;
@@ -467,6 +508,8 @@ GBA_HOT u16 gba_read16(gba_t *g, u32 a)
 
 GBA_HOT u32 gba_read32(gba_t *g, u32 a)
 {
+    if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)
+        return save_read8(g, a) * 0x01010101u;
     a &= ~3u;
     return gba_read16(g, a) | (u32)gba_read16(g, a + 2) << 16;
 }
@@ -501,7 +544,7 @@ GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
     case 0x05: { u32 o = a & 0x3FE; g->pal[o] = v; g->pal[o + 1] = v; return; }
     case 0x06: { u32 o = vram_off(a) & ~1u; g->vram[o] = v; g->vram[o + 1] = v; return; }
     case 0x07: return;                                      // byte writes ignored
-    case 0x0E: case 0x0F: flash_write(g, a, v); return;
+    case 0x0E: case 0x0F: save_write8(g, a, v); return;
     default: return;
     }
 }
@@ -509,6 +552,10 @@ GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
 GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
 {
     g->mem_writes++;
+    if ((a >> 24) == 0x0E || (a >> 24) == 0x0F) {
+        save_write8(g, a, (u8)(v >> ((a & 1) * 8)));
+        return;
+    }
     a &= ~1u;
     switch (a >> 24) {
     case 0x02: *(u16a *)&g->ewram[a & 0x3FFFE] = v; return;
@@ -522,7 +569,6 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
     case 0x05: *(u16a *)&g->pal[a & 0x3FE] = v; return;
     case 0x06: *(u16a *)&g->vram[vram_off(a) & ~1u] = v; return;
     case 0x07: *(u16a *)&g->oam[a & 0x3FE] = v; return;
-    case 0x0E: case 0x0F: flash_write(g, a, (u8)v); return;
     default: return;
     }
 }
@@ -530,6 +576,10 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
 GBA_HOT void gba_write32(gba_t *g, u32 a, u32 v)
 {
     g->mem_writes++;
+    if ((a >> 24) == 0x0E || (a >> 24) == 0x0F) {
+        save_write8(g, a, (u8)(v >> ((a & 3) * 8)));
+        return;
+    }
     a &= ~3u;
     if ((a >> 24) == 0x04) {
         gba_sync(g);

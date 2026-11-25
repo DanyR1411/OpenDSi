@@ -173,7 +173,7 @@ static const char *stop_name(stop_t s)
     }
 }
 
-bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
+bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_result_t *out)
 {
     memset(out, 0, sizeof(*out));
     run_t r;
@@ -218,6 +218,7 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
         TRAPLOG("GBA_JIT", "init_failed=1");
 #endif
     memset(g->sram, 0xFF, GBA_SRAM_SIZE);
+    g->save_type = (u8)save_type;
     r.last_dispcnt = 0xFFFFFFFF;
     r.render_every = 4;
 

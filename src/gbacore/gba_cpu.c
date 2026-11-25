@@ -72,6 +72,7 @@ void gba_reset(gba_t *g)
     memset(g->bank_r13, 0, sizeof(g->bank_r13));
     g->cpsr = M_SYS;
     g->nzcv = 0;
+    g->bios_last = 0xE129F000;          // BIOS read value after start-up
     // State after the BIOS boot sequence (GBATEK: "BIOS ... initial SP").
     g->bank_r13[bank_of(M_SVC)] = 0x03007FE0;
     g->bank_r13[bank_of(M_IRQ)] = 0x03007FA0;
@@ -194,6 +195,7 @@ static inline const u8 *rom_fast(gba_t *g, u32 a, u32 n)
 
 static inline u32 rd32(gba_t *g, u32 a)
 {
+    u32 ua = a;                         // unaligned: save bus byte lane
     a &= ~3u;
     switch (a >> 24) {
     case 0x02: return *(const u32a *)&g->ewram[a & 0x3FFFC];
@@ -204,11 +206,12 @@ static inline u32 rd32(gba_t *g, u32 a)
         break;
     }
     }
-    return gba_read32(g, a);
+    return gba_read32(g, ua);
 }
 
 static inline u32 rd16(gba_t *g, u32 a)
 {
+    u32 ua = a;                         // unaligned: save bus byte lane
     a &= ~1u;
     switch (a >> 24) {
     case 0x02: return *(const u16a *)&g->ewram[a & 0x3FFFE];
@@ -219,7 +222,7 @@ static inline u32 rd16(gba_t *g, u32 a)
         break;
     }
     }
-    return gba_read16(g, a);
+    return gba_read16(g, ua);
 }
 
 static inline u32 rd8(gba_t *g, u32 a)
@@ -234,23 +237,25 @@ static inline u32 rd8(gba_t *g, u32 a)
 static inline void wr32(gba_t *g, u32 a, u32 v)
 {
     g->mem_writes++;
+    u32 ua = a;                         // unaligned: save bus byte lane
     a &= ~3u;
     switch (a >> 24) {
     case 0x02: *(u32a *)&g->ewram[a & 0x3FFFC] = v; return;
     case 0x03: *(u32a *)&g->iwram[a & 0x7FFC] = v; return;
     }
-    gba_write32(g, a, v);
+    gba_write32(g, ua, v);
 }
 
 static inline void wr16(gba_t *g, u32 a, u32 v)
 {
     g->mem_writes++;
+    u32 ua = a;                         // unaligned: save bus byte lane
     a &= ~1u;
     switch (a >> 24) {
     case 0x02: *(u16a *)&g->ewram[a & 0x3FFFE] = (u16)v; return;
     case 0x03: *(u16a *)&g->iwram[a & 0x7FFE] = (u16)v; return;
     }
-    gba_write16(g, a, (u16)v);
+    gba_write16(g, ua, (u16)v);
 }
 
 static inline void wr8(gba_t *g, u32 a, u32 v)
@@ -318,12 +323,14 @@ static void stop(gba_t *g, stop_t why, u32 pc, u32 op, const char *text)
 static bool pc_valid(u32 pc)
 {
     u32 r = pc >> 24;
-    return (r == 0 && pc < 0x4000) || r == 2 || r == 3 || (r >= 8 && r <= 0xD);
+    // Code may run from BIOS, EWRAM, IWRAM, PAL, VRAM, OAM and ROM.
+    return (r == 0 && pc < 0x4000) || (r >= 2 && r <= 3) || (r >= 5 && r <= 7) || (r >= 8 && r <= 0xD);
 }
 
 static void enter_irq(gba_t *g, u32 next_pc)
 {
     g->epoch++;
+    g->bios_last = 0xE25EF004;          // BIOS read value during an IRQ
     u32 old = cpsr_full(g);
     gba_set_mode(g, M_IRQ);
     g->spsr = old;
@@ -341,6 +348,7 @@ static u32 do_swi(gba_t *g, u32 num, u32 pc, u32 next, u32 op)
         g->on_swi(g->ctx, num, pc);
     g->r[15] = next;
     int rc = gba_hle_swi(g, num) ? 1 : 0;
+    g->bios_last = 0xE3A02004;          // BIOS read value after a SWI
     if (!rc) {
         char t[64];
         snprintf(t, sizeof(t), "BIOS call 0x%02X not in HLE BIOS", (unsigned)num);
@@ -557,6 +565,12 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
         case 0xE: r = a & ~op2; logic = true; break;
         case 0xF: r = ~op2; logic = true; break;
         }
+        if (!write && rd == 15 && S) {
+            // TSTP/TEQP/CMPP/CMNP (Rd = 15, S): CPSR = SPSR, flags of the
+            // result not used, no pipeline flush (hardware test arm 234/235).
+            set_cpsr(g, g->spsr);
+            return next;
+        }
         if (logic && S && (rd != 15 || !write)) {
             set_nz(g, r);
             g->nzcv = (g->nzcv & ~F_C) | (carry ? F_C : 0);
@@ -564,7 +578,10 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
         if (write) {
             g->r[rd] = r;
             if (rd == 15) {
-                if (S) set_cpsr(g, g->spsr);                     // exception return
+                if (S) {
+                    set_cpsr(g, g->spsr);                    // exception return
+                    if (pc < 0x4000) g->bios_last = 0xE55EC002;   // after the BIOS IRQ stub
+                }
                 return (g->cpsr & F_T) ? r & ~1u : r & ~3u;
             }
         }
@@ -618,7 +635,11 @@ not_dp:
         bool P = op & (1 << 24), U = op & (1 << 23), S = op & (1 << 22),
              W = op & (1 << 21), L = op & (1 << 20);
         u16 list = op & 0xFFFF;
-        int n = pop16(list);
+        // ARM7TDMI: an empty list transfers only r15, but the address and
+        // the writeback move as for 16 registers (hardware test arm 513/515).
+        bool empty = !list;
+        if (empty) list = 0x8000;
+        int n = empty ? 16 : pop16(list);
         u32 base = g->r[rn];
         u32 start = U ? (P ? base + 4 : base) : (P ? base - 4 * n : base - 4 * n + 4);
         u32 newbase = U ? base + 4 * n : base - 4 * n;
@@ -646,7 +667,7 @@ not_dp:
             a += 4;
         }
         if (user_bank) gba_set_mode(g, saved_mode);
-        GBA_CYC(g, n);
+        GBA_CYC(g, empty ? 1 : n);
         return ret;
     }
     // B / BL
@@ -682,6 +703,9 @@ static void fwin_fill(gba_t *g, fwin_t *w, u32 pc)
         if (pc < GBA_BIOS_SIZE) { w->lo = 0; w->base = g->bios; w->lim = GBA_BIOS_SIZE - 3; }
         return;
     case 0x02: w->lo = pc & ~0x3FFFFu; w->base = g->ewram; w->lim = 0x40000 - 3; return;
+    case 0x06:
+        if ((pc & 0x1FFFF) < 0x18000) { w->lo = pc & ~0x1FFFFu; w->base = g->vram; w->lim = 0x18000 - 3; }
+        return;
     case 0x03: w->lo = pc & ~0x7FFFu; w->base = g->iwram; w->lim = 0x8000 - 3; return;
     case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C: case 0x0D: {
         u32 o = pc & 0x01FFFFFF, po = o & ~0xFFFFu;

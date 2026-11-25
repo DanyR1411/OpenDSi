@@ -207,6 +207,16 @@ int main(int argc, char **argv)
     if (fread(g.rom, 1, size, f) != (size_t)size) { perror("read"); return 1; }
     fclose(f);
     memset(g.sram, 0xFF, GBA_SRAM_SIZE);
+    {   // save type from the first library tag in the ROM (like the DSi analyzer)
+        static const char *tags[] = { "EEPROM_V", "SRAM_V", "SRAM_F_V", "FLASH_V", "FLASH512_V", "FLASH1M_V" };
+        long best = -1; const char *bt = NULL;
+        for (unsigned k = 0; k < sizeof(tags) / sizeof(tags[0]); k++) {
+            const u8 *p = memmem(g.rom, (size_t)size, tags[k], strlen(tags[k]));
+            if (p && (best < 0 || p - g.rom < best)) { best = p - g.rom; bt = tags[k]; }
+        }
+        g.save_type = bt ? (u8)gba_save_type_from_tag(bt) : GBA_SAVE_NONE;
+        printf("SAVE_TYPE tag=%s type=%d\n", bt ? bt : "none", g.save_type);
+    }
     if (getenv("PAGED")) {
         backing = g.rom;
         g.rom = NULL;
@@ -255,6 +265,7 @@ int main(int argc, char **argv)
         if (fbh_n) printf("FB_HASH crc=%08lx renders=%u us_per_render=%llu\n", (unsigned long)fbh_crc, fbh_n, fbh_ns / fbh_n / 1000);
         fprintf(stderr, "SPIN_SKIPPED %llu\n", (unsigned long long)g.spin_skipped);
     }
+    printf("REGS r0=%08x r1=%08x r12=%08x lr=%08x cpsr=%08x\n", g.r[0], g.r[1], g.r[12], g.r[14], g.cpsr);
     printf("IRQSTATE IE=%04x IF=%04x IME=%04x DISPSTAT=%04x cpsr=%08x user_handler=%08x bios_if=%04x\n",
            IO16(&g, 0x200), IO16(&g, 0x202), IO16(&g, 0x208), IO16(&g, 0x004), g.cpsr,
            *(u32 *)&g.iwram[0x7FFC], *(u16 *)&g.iwram[0x7FF8]);

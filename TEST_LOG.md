@@ -158,6 +158,24 @@ Faults found in the boot path:
 
 melonDS (DS mode): menu visible at **16 ms** from the timer start (SD init 8 ms). **DSi hardware (0.4.0): SD init 21 ms, menu visible at 37-48 ms, BOOT_DONE 58-74 ms** (before: menu after the Wi-Fi link, 3-5 s).
 
+## 1g. Hardware Accuracy (jsmolka gba-tests, 2026-11-25)
+
+Public hardware test ROMs (MIT, github.com/jsmolka/gba-tests), run on the host probe: `src/tools/gbaprobe/hwtests.sh` (r12 = number of the first failed test, 0 = pass).
+
+| Suite | Before | After | Fix |
+|---|---|---|---|
+| thumb | pass | pass | - |
+| memory | pass | pass | - |
+| arm | **fail 234**, then 513 | **pass** | TSTP/TEQP/CMPP/CMNP (Rd = 15, S): CPSR = SPSR, no flush; LDM/STM empty list: only r15, base +/- 0x40 |
+| bios | **fail 1** | **pass** | BIOS read protection: a BIOS read from outside returns the last BIOS fetch (start-up 0xE129F000, SWI 0xE3A02004, IRQ 0xE25EF004, after IRQ 0xE55EC002) |
+| save/flash128 | **fail 5** | **pass** | 8-bit save bus: wider reads repeat the byte, wider stores write the byte lane of the address |
+| save/flash64 | **fail 5** | **pass** | + Flash 64 KB chip ID (Panasonic 32/1B), no bank switch |
+| save/sram | **fail 2** | **pass** | save type from the ROM tag: plain 32 KB SRAM (no Flash commands) |
+| save/none | pass | pass | - |
+| nes (runs code from VRAM) | stopped (bad PC) | runs | code may run from PAL/VRAM/OAM |
+
+FireRed/Seaglass reference (state hash, 300/1800 frames) unchanged by all fixes; melonDS CRC unchanged; speed unchanged.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

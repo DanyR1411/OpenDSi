@@ -53,6 +53,7 @@ typedef struct gba_s {
     u32 r[16];
     u32 cpsr;
     u32 spsr;
+    u32 bios_last;         // last BIOS fetch: what a BIOS read returns from outside the BIOS
     u32 nzcv;              // GBA NZCV in bits 31-28 (authoritative; cpsr flags are
                            // published at gba_run exit). Lower bits: ignore.
     u32 epoch, mem_writes, io_reads;   // spin-skip guards (near the start: short offsets)
@@ -84,6 +85,7 @@ typedef struct gba_s {
 
     // flash state machine
     int flash_state;
+    u8 save_type;          // GBA_SAVE_*: set by the frontend before gba_reset
     bool flash_id_mode;
     int flash_bank;
     int flash_cmd;
@@ -165,6 +167,10 @@ typedef u16 __attribute__((may_alias, aligned(2))) u16a;
 #define GBA_IWRAM_SIZE (32 * 1024)
 #define GBA_VRAM_SIZE  (96 * 1024)
 #define GBA_SRAM_SIZE  (128 * 1024)
+// Save chip on the 8-bit bus at 0x0E000000 (0 = default Flash 128 KB).
+enum { GBA_SAVE_FLASH128 = 0, GBA_SAVE_FLASH64, GBA_SAVE_SRAM, GBA_SAVE_NONE, GBA_SAVE_EEPROM };
+int gba_save_type_from_tag(const char *tag);   // "FLASH1M_V..." etc. -> GBA_SAVE_*
+
 #define GBA_SCRATCH_SIZE 4096     // LZ77 and the renderer never run at the same time
 #define GBA_BIOS_SIZE  256          // HLE BIOS: IRQ stub only; the rest of 0x0000-0x3FFF reads 0
 

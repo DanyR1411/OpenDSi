@@ -77,15 +77,40 @@ The stub in ITCM makes no calls into main RAM (checked in the disassembly).
 
 Retail `.nds` files: OpenDSi has **no** card-read patch and **no** save redirection. The game reads slot-1 and stops. BOOT.LOG records `NDS_WARN ... expect=hang_at_first_card_read` before the jump. On the next boot, `PREV_SESSION result=no_return_after_jump` records that the last jump did not come back.
 
-## 6. GBA Module (stage 1)
+## 6. GBA Module
 
 ```
-open -> header (0x96, complement) -> save tag scan -> memory plan -> STOP
+open -> header (0x96, complement) -> save tag scan -> memory plan
+     -> core run (interpreter) -> frames to the top screen (DS VRAM)
 ```
 
-The DSi has no GBA hardware. A native-execution core (ARM9 runs GBA code, MPU traps I/O) does not exist yet. The module records `GBA_FAIL stage=execute reason=execution_core_not_implemented`. It never reports a false run.
+### 6.1 Interpreter core (src/gbacore, clean-room, from GBATEK)
 
-Fact from the memory plan: a 16 MB GBA ROM does not fit in the ROM cache (about 12 MB). A core must page the ROM from the SD card.
+| Part | Design | Measured |
+|---|---|---|
+| CPU | ARM7TDMI interpreter (ARM + Thumb), HLE BIOS | DSi: 152 ARM9 cycles per GBA instruction (synthetic loop), host 5 ns |
+| State | core struct (regs, I/O, PAL, OAM, page table) 5.7 KB in **DTCM**; EWRAM/IWRAM/VRAM/save in main RAM | DTCM store+load step 251 ns vs main RAM 2159 ns (BENCH) |
+| Code | `gba_run`, `exec_arm`, bus, tick, renderer in **ITCM** (29.4 KB of 32 KB), ARM mode, no libc/libgcc calls | |
+| Timing | event scheduling: `gba_tick` only at HBlank, line end, timer overflow or before I/O access | identical to per-instruction ticks |
+| Inner loop | checks (limits, halt, IRQ) once per break; a break comes from an event, I/O, CPSR/mode change, BIOS call or stop | identical |
+| Spin skip | a short backward loop with the same registers, no write, no event: skip whole iterations up to the next event | FireRed: 81 % of instructions skipped |
+| ROM | 64 KB pages, clock eviction; DSi 128 slots (8 MB), DS mode 12 | FireRed 300 frames: 25 misses, 0.23 s |
+| Renderer | per line into a stack buffer, then straight into DS VRAM; per-tile decode | 17 ms per frame (was 58) |
+
+**Exactness rule.** Every speed change must give the same result as the plain interpreter: `tools/gbaprobe/check.sh` compares a CRC of registers, cycles, EWRAM, IWRAM, I/O, PAL, VRAM, OAM and save for FireRed and Seaglass (300 and 1800 frames, paged and unpaged) with `ref.txt`; `FBHASH=5` compares all rendered frames. The DSi runs give the same instruction counts as the host.
+
+**Wi-Fi quiet mode.** A Wi-Fi join or rejoin while long SD reads run stopped ARM7 on hardware (twice). During a GBA run (scan + core) OpenDSi starts no join; an existing link keeps working.
+
+### 6.2 Path to full speed (design, not built)
+
+Full speed needs about 11.6 M GBA instructions/s (FireRed: 194 k per frame at 59.7 fps). At 134 MHz that is 11.5 ARM9 cycles per GBA instruction. No interpreter reaches that on an in-order ARM946E-S (measured 0.7 instructions per cycle). The ARM9 (ARMv5TE) can run ARMv4T code itself, so the next core is native:
+
+1. **Block translator.** Translate GBA code blocks (ARM and Thumb) into ARM9 code in a code cache in main RAM. Most data-processing and branch instructions copy 1:1. Loads and stores become calls into the bus fast paths (or inline checks for EWRAM/IWRAM).
+2. **Memory map without MMU.** The ARM946E-S has an MPU, not an MMU, so GBA addresses cannot be remapped. Shared WRAM (32 KB at 0x03000000) has the size and address of GBA IWRAM; DS palette and OAM have the GBA layout at 0x05000000 and 0x07000000. EWRAM (0x02000000) and ROM (0x08000000) addresses must be rewritten by the translator.
+3. **Timing.** Each block adds its cycle count; the block exit checks the next event (same scheduler as the interpreter).
+4. **Check.** The interpreter stays as the reference: same frames, same save data, compared by hash per frame.
+
+Stage order: Thumb data-processing and branches first (most frequent), then loads/stores, then ARM mode.
 
 ## 7. Telemetry Format
 

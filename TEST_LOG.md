@@ -71,6 +71,35 @@ Also fixed in 0.3.3: the `OK reboot` reply was lost (socket closed at once). The
 
 Emulator artifact (not an OpenDSi fault): in melonDS DS mode, all Wi-Fi transmit stops about 65 s after boot (raw server test, new connections also fail). The real DSi opened a new link at 1228 s uptime.
 
+## 1c. GBA Core Speed on DSi (2026-11-25 day)
+
+All runs: autorun after boot, 300 frames, DSi hardware, ARM9 at 134 MHz. Every row is bit-exact with the host (FireRed 58,216,058 instructions, Seaglass 9,073,901; state hash and framebuffer hash unchanged).
+
+| Version | Change | FireRed fps | Seaglass fps |
+|---|---|---|---|
+| 0.3.3 | baseline (per-instruction tick) | 1.7 | 6.7 |
+| 0.3.4 | event scheduling, inline memory paths | 3.1 | 10.6 |
+| 0.3.6 | exact spin-loop skip (81 % of FireRed's instructions are a VBlank wait loop) | 10.4 | 10.6 |
+| 0.3.7 | renderer rewrite into DS VRAM (58 -> 17 ms per frame) | 11.8 | - |
+| 0.3.9 | core struct in DTCM | 12.6 | 14.8 |
+| 0.3.12 | exec_arm in ITCM, no libc/libgcc calls in the hot path | 14.1 | 15.8 |
+| 0.3.15 | inner run loop (checks once per event) | **15.7** | **17.5** |
+
+Measurements behind the changes (device benchmarks):
+
+| Benchmark | Result |
+|---|---|
+| BENCH state_mix (8 stores + 8 loads) | DTCM 251 ns, main RAM 2159 ns (stores to lines not in the cache go to the bus: ARM946E-S allocates on read only) |
+| BENCH loads (cache hit) | main RAM = DTCM (63 ms per 1 M) |
+| BENCH loads (cache miss, 1 MB stride 32) | 694 ns per miss |
+| BENCH2 MPU (DSi mode) | region 6 = main RAM 16 MB, cachable + bufferable (write-back); no free region |
+| CORE_BENCH synthetic Thumb loop | 174 -> 152 ARM9 cycles per GBA instruction; IRQs on/off: same; calibration loop 7.0 cycles (CPU at full speed) |
+| Clock | ARM9 already at 134 MHz in DSi mode (BlocksDS default) |
+
+**Device freeze, second cause found.** 0.3.8 froze once more: the first Wi-Fi join failed, the autorun started during the retry wait, and the scheduled rejoin ran during the GBA ROM reads (`NET state=rejoin` at T=10786, run start T=9768). Fix 0.3.9: quiet mode (no Wi-Fi join during GBA work) and the autorun waits for the full link. No freeze since (6 device sessions).
+
+**Static-IP fallback misfire (fixed 0.3.10).** After the Mac tool closed, the DSi saw 2 connection resets and 1 timeout and dropped its static IP. A reset proves the IP path works; the fallback now needs no reset and no link in the session.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.
@@ -123,6 +152,6 @@ Result: no return. Exact stop point after the jump: **not measured**. OpenDSi ha
 1. Join + DHCP took 5.07-5.18 s on every boot. A static IP cuts it to 2.96 s (tested, #19). The rest is the WPA2 handshake.
    Measured DSWiFi limits: a scan after `Wifi_DisconnectAP()` finds 0 APs; `Wifi_SetIP(0,...)` does not start DHCP on a live link; a second `Wifi_InitDefault()` in one session hangs in `swiIntrWait`. OpenDSi avoids all three.
 2. Retail `.nds` needs a clean-room card-read patch and save redirection.
-3. GBA: the interpreter core runs both test ROMs on DSi hardware (1.7-6.7 fps, bit-exact with the host). For play speed the DSi needs native execution (ARM9 runs GBA code, MPU traps I/O). ROM paging exists (64 KB pages, 8 MB cache).
+3. GBA: the interpreter core runs both test ROMs on DSi hardware at 15.7-17.5 fps, bit-exact with the host. Full speed needs native execution (ARCHITECTURE.md 6.2). For play speed the DSi needs native execution (ARM9 runs GBA code, MPU traps I/O). ROM paging exists (64 KB pages, 8 MB cache).
 4. ARM7 exception path is not tested on hardware. When ARM7 stops, there is no remote recovery (seen 2026-11-25: SD + Wi-Fi join at boot). Workaround: no long SD reads during the join.
 5. The test plan names New Super Mario Bros. and Pokémon Unbound. The card has neither. Substitutes: Mario Kart DS, Pokémon Seaglass.

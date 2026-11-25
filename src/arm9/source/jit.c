@@ -25,6 +25,8 @@
 
 _Static_assert(offsetof(gba_t, r) == 0, "r");
 _Static_assert(offsetof(gba_t, cpsr) == 64, "cpsr");
+_Static_assert(offsetof(gba_t, nzcv) < 4096, "nzcv");
+#define OFF_NZCV ((u32)offsetof(gba_t, nzcv))
 _Static_assert(offsetof(gba_t, ewram) < 4096 && offsetof(gba_t, iwram) < 4096, "ptr");
 _Static_assert(offsetof(gba_t, mem_writes) < 4096, "mw");
 #define OFF_MW ((u32)offsetof(gba_t, mem_writes))
@@ -382,7 +384,7 @@ __attribute__((long_call, noinline)) static bool translate(gba_t *g, u32 start, 
     E(0xE92D4FF0);                                       // push {r4-r11, lr}
     E(0xE1A0C000);                                       // mov r12, r0
     E(0xE89C0FF0);                                       // ldmia r12, {r4-r11}
-    ldr_g(0, 64);                                        // ldr r0, [r12, #64]
+    ldr_g(0, OFF_NZCV);                                  // ldr r0, [r12, #nzcv]
     E(0xE128F000);                                       // msr cpsr_f, r0
 
     u32 pc = start, n = 0, cyc = 0, max_n = 0, max_cyc = 0;
@@ -614,15 +616,11 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
 {
     arena_used = 0;
     memset(table, 0, sizeof(jblock_t) << HASH_BITS);
-    // Shared epilogue: r0 = pc, r1 = info. Merge NZCV into g->cpsr, store
+    // Shared epilogue: r0 = pc, r1 = info. Store NZCV to g->nzcv, store
     // GBA r0-r7, return (u64: r0 = pc, r1 = info).
     cb = arena; cn = 0;
     E(0xE10F2000);                                       // mrs r2, cpsr
-    E(0xE59C3040);                                       // ldr r3, [r12, #64]
-    E(0xE3C3320F);                                       // bic r3, r3, #0xF0000000
-    E(0xE202220F);                                       // and r2, r2, #0xF0000000
-    E(0xE1833002);                                       // orr r3, r3, r2
-    E(0xE58C3040);                                       // str r3, [r12, #64]
+    str_g(2, OFF_NZCV);                                  // g->nzcv = flags
     E(0xE88C0FF0);                                       // stmia r12, {r4-r11}
     E(0xE8BD8FF0);                                       // pop {r4-r11, pc}
     epilogue_at = 0;

@@ -56,8 +56,11 @@ GBA_HOT void gba_set_mode(gba_t *g, u32 mode)
     g->cpsr = (g->cpsr & ~0x1Fu) | (mode & 0x1F);
 }
 
+static inline u32 cpsr_full(const gba_t *g) { return (g->cpsr & 0x0FFFFFFFu) | (g->nzcv & 0xF0000000u); }
+
 static void set_cpsr(gba_t *g, u32 v)
 {
+    g->nzcv = v;
     gba_set_mode(g, v & 0x1F);
     g->cpsr = v;
 }
@@ -68,6 +71,7 @@ void gba_reset(gba_t *g)
     memset(g->r, 0, sizeof(g->r));
     memset(g->bank_r13, 0, sizeof(g->bank_r13));
     g->cpsr = M_SYS;
+    g->nzcv = 0;
     // State after the BIOS boot sequence (GBATEK: "BIOS ... initial SP").
     g->bank_r13[bank_of(M_SVC)] = 0x03007FE0;
     g->bank_r13[bank_of(M_IRQ)] = 0x03007FA0;
@@ -119,7 +123,7 @@ __attribute__((unused)) static inline u32 cond_ok_slow(u32 cpsr, u32 c)
 
 static inline void set_nz(gba_t *g, u32 r)
 {
-    g->cpsr = (g->cpsr & ~(F_N | F_Z)) | (r & F_N) | (r ? 0 : F_Z);
+    g->nzcv = (g->nzcv & ~(F_N | F_Z)) | (r & F_N) | (r ? 0 : F_Z);
 }
 
 static inline __attribute__((always_inline)) u32 op_add(gba_t *g, u32 a, u32 b, u32 cin, bool s)
@@ -131,7 +135,7 @@ static inline __attribute__((always_inline)) u32 op_add(gba_t *g, u32 a, u32 b, 
         asm("adds %[r], %[a], %[b]\n\t"
             "mrs %[f], cpsr"
             : [r] "=&r"(r), [f] "=&r"(f) : [a] "r"(a), [b] "r"(b) : "cc");
-        g->cpsr = (g->cpsr & 0x0FFFFFFFu) | (f & 0xF0000000u);
+        g->nzcv = f;                            // flags in bits 31-28
         return r;
     }
     if (s) {
@@ -142,7 +146,7 @@ static inline __attribute__((always_inline)) u32 op_add(gba_t *g, u32 a, u32 b, 
             : [r] "=&r"(r), [f] "=&r"(f)
             : [a] "r"(a), [b] "r"(b), [c] "r"(cin << 29)
             : "cc");
-        g->cpsr = (g->cpsr & 0x0FFFFFFFu) | (f & 0xF0000000u);
+        g->nzcv = f;                            // flags in bits 31-28
         return r;
     }
     return a + b + cin;
@@ -151,7 +155,7 @@ static inline __attribute__((always_inline)) u32 op_add(gba_t *g, u32 a, u32 b, 
     u32 r = (u32)r64;
     if (s) {
         set_nz(g, r);
-        g->cpsr = (g->cpsr & ~(F_C | F_V)) | ((r64 >> 32) ? F_C : 0) |
+        g->nzcv = (g->nzcv & ~(F_C | F_V)) | ((r64 >> 32) ? F_C : 0) |
                   ((~(a ^ b) & (a ^ r) & 0x80000000u) ? F_V : 0);
     }
     return r;
@@ -167,7 +171,7 @@ static inline __attribute__((always_inline)) u32 op_sub(gba_t *g, u32 a, u32 b, 
         asm("subs %[r], %[a], %[b]\n\t"
             "mrs %[f], cpsr"
             : [r] "=&r"(r), [f] "=&r"(f) : [a] "r"(a), [b] "r"(b) : "cc");
-        g->cpsr = (g->cpsr & 0x0FFFFFFFu) | (f & 0xF0000000u);
+        g->nzcv = f;                            // flags in bits 31-28
         return r;
     }
 #endif
@@ -320,7 +324,7 @@ static bool pc_valid(u32 pc)
 static void enter_irq(gba_t *g, u32 next_pc)
 {
     g->epoch++;
-    u32 old = g->cpsr;
+    u32 old = cpsr_full(g);
     gba_set_mode(g, M_IRQ);
     g->spsr = old;
     g->r[14] = next_pc + 4;
@@ -357,7 +361,7 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
     u32 next = pc + 4;
     g->r[15] = pc + 8;
     u32 cc = op >> 28;
-    if (cc != 0xE && !((cond_lut[cc] >> (g->cpsr >> 28)) & 1))
+    if (cc != 0xE && !((cond_lut[cc] >> (g->nzcv >> 28)) & 1))
         return next;
     // Fast dispatch: data processing skips the rare-form checks below;
     // other groups skip the data-processing block.
@@ -395,7 +399,7 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
         g->r[lo] = (u32)r;
         g->r[hi] = (u32)(r >> 32);
         if (op & (1 << 20))
-            g->cpsr = (g->cpsr & ~(F_N | F_Z)) | ((r >> 63) ? F_N : 0) | (r ? 0 : F_Z);
+            g->nzcv = (g->nzcv & ~(F_N | F_Z)) | ((r >> 63) ? F_N : 0) | (r ? 0 : F_Z);
         GBA_CYC(g, 4);
         return next;
     }
@@ -443,7 +447,7 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
     }
     // MRS
     if ((op & 0x0FBF0FFF) == 0x010F0000) {
-        g->r[(op >> 12) & 15] = (op & (1 << 22)) ? g->spsr : g->cpsr;
+        g->r[(op >> 12) & 15] = (op & (1 << 22)) ? g->spsr : cpsr_full(g);
         return next;
     }
     // MSR (register or immediate)
@@ -464,7 +468,7 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
             g->spsr = (g->spsr & ~mask) | (v & mask);
         } else {
             if ((g->cpsr & 0x1F) == M_USR) mask &= 0xFF000000;
-            set_cpsr(g, (g->cpsr & ~mask) | (v & mask));
+            set_cpsr(g, (cpsr_full(g) & ~mask) | (v & mask));
         }
         return next;
     }
@@ -475,7 +479,7 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
         // No flags and no shifter carry are needed (the most common forms).
         if (!(op & ((1 << 20) | (1 << 4))) || ((op & (1 << 25)) && !(op & (1 << 20)))) {
             u32 a = g->r[(op >> 16) & 15], op2;
-            u32 cin = (g->cpsr >> 29) & 1;
+            u32 cin = (g->nzcv >> 29) & 1;
             if (op & (1 << 25)) {
                 u32 imm = op & 0xFF, rot = ((op >> 8) & 15) * 2;
                 op2 = rot ? (imm >> rot) | (imm << (32 - rot)) : imm;
@@ -513,7 +517,7 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
     dp_full:;
         int opc = (op >> 21) & 15, rn = (op >> 16) & 15, rd = (op >> 12) & 15;
         bool S = op & (1 << 20);
-        u32 carry = (g->cpsr >> 29) & 1;
+        u32 carry = (g->nzcv >> 29) & 1;
         u32 op2;
         u32 a = g->r[rn];
         if (op & (1 << 25)) {
@@ -534,7 +538,7 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
         }
         u32 r = 0;
         bool logic = false, write = true;
-        u32 cin = (g->cpsr >> 29) & 1;
+        u32 cin = (g->nzcv >> 29) & 1;
         switch (opc) {
         case 0x0: r = a & op2; logic = true; break;
         case 0x1: r = a ^ op2; logic = true; break;
@@ -555,7 +559,7 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
         }
         if (logic && S && (rd != 15 || !write)) {
             set_nz(g, r);
-            g->cpsr = (g->cpsr & ~F_C) | (carry ? F_C : 0);
+            g->nzcv = (g->nzcv & ~F_C) | (carry ? F_C : 0);
         }
         if (write) {
             g->r[rd] = r;
@@ -585,7 +589,7 @@ not_dp:
              W = op & (1 << 21), L = op & (1 << 20);
         u32 off;
         if (op & (1 << 25)) {
-            u32 c = (g->cpsr >> 29) & 1;
+            u32 c = (g->nzcv >> 29) & 1;
             off = shift(g->r[op & 15], (op >> 5) & 3, (op >> 7) & 31, true, &c);
         } else {
             off = op & 0xFFF;
@@ -705,7 +709,7 @@ GBA_HOT static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
 {
     gba_fold(g);
     bool same = npc == g->spin_pc && g->epoch == g->spin_epoch &&
-                g->mem_writes == g->spin_writes && g->cpsr == g->spin_cpsr;
+                g->mem_writes == g->spin_writes && cpsr_full(g) == g->spin_cpsr;
     for (int i = 0; i < 15 && same; i++)
         same = g->r[i] == g->spin_r[i];
     if (same) {
@@ -754,7 +758,7 @@ GBA_HOT static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
     g->spin_writes = g->mem_writes;
     g->spin_ioreads = g->io_reads;
     g->io_mask = 0;
-    g->spin_cpsr = g->cpsr;
+    g->spin_cpsr = cpsr_full(g);
     for (int i = 0; i < 15; i++)
         g->spin_r[i] = g->r[i];
     g->spin_cycles = g->cycles;
@@ -794,6 +798,7 @@ GBA_HOT static void loop_sync(gba_t *g)
 GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
 {
     u32 pc = g->r[15];
+    g->nzcv = g->cpsr;                  // flags live in nzcv during the run
     u32 valid_block = ~pc;          // forces a check on the first instruction
     const bool trace = g->on_insn != NULL;
     const bool jit = g->jit_enter != NULL && !trace;
@@ -840,7 +845,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
         u32 left = woke ? 1 : (room > 0x7FFFFFFFu ? 0x7FFFFFFFu : (u32)room);
         const bool thumb = g->cpsr & F_T;               // only BX changes it here (sets brk)
         if (trace) {                                    // trace: one instruction per inner run
-            g->on_insn(g->ctx, pc, thumb ? rd16(g, pc) : rd32(g, pc), g->cpsr);
+            g->on_insn(g->ctx, pc, thumb ? rd16(g, pc) : rd32(g, pc), cpsr_full(g));
             left = 1;
         }
         if (fw.gen != g->rom_gen) fw.lim = 0;           // a ROM page load (sets brk) may evict
@@ -920,10 +925,10 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             // ---- format 1: shift by immediate
         T_00: {
                 int rd = op & 7, rs = (op >> 3) & 7, amt = (op >> 6) & 31, type = (op >> 11) & 3;
-                u32 c = (g->cpsr >> 29) & 1;
+                u32 c = (g->nzcv >> 29) & 1;
                 r[rd] = shift(r[rs], type, amt, true, &c);
                 set_nz(g, r[rd]);
-                g->cpsr = (g->cpsr & ~F_C) | (c ? F_C : 0);
+                g->nzcv = (g->nzcv & ~F_C) | (c ? F_C : 0);
                 THUMB_NEXT_SEQ();
             }
             // ---- format 2: add/sub register or 3-bit immediate
@@ -939,7 +944,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             // ---- format 4: ALU
         T_40: {
                 int rd = op & 7, rs = (op >> 3) & 7;
-                u32 a = r[rd], b = r[rs], c = (g->cpsr >> 29) & 1;
+                u32 a = r[rd], b = r[rs], c = (g->nzcv >> 29) & 1;
                 switch ((op >> 6) & 15) {
                 case 0x0: r[rd] = a & b; set_nz(g, r[rd]); break;
                 case 0x1: r[rd] = a ^ b; set_nz(g, r[rd]); break;
@@ -960,7 +965,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 }
                 THUMB_NEXT_SEQ();
             T_setc:
-                g->cpsr = (g->cpsr & ~F_C) | (c ? F_C : 0);
+                g->nzcv = (g->nzcv & ~F_C) | (c ? F_C : 0);
                 THUMB_NEXT_SEQ();
             }
             // ---- format 5: hi registers / BX
@@ -1050,7 +1055,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             }
             // ---- format 16: conditional branch, format 17: SWI
         T_d0:
-                if (cond_ok(g->cpsr, (op >> 8) & 15))
+                if (cond_ok(g->nzcv, (op >> 8) & 15))
                     { npc = (pc + 4 + ((s32)(int8_t)(op & 0xFF) << 1)); goto thumb_done; }
                 THUMB_NEXT_SEQ();
         T_df:
@@ -1152,5 +1157,6 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
 out:
     gba_fold(g);
     gba_sync(g);
+    g->cpsr = cpsr_full(g);             // publish the flags
     g->r[15] = pc;
 }

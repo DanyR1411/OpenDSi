@@ -53,6 +53,8 @@ typedef struct gba_s {
     u32 r[16];
     u32 cpsr;
     u32 spsr;
+    u32 nzcv;              // GBA NZCV in bits 31-28 (authoritative; cpsr flags are
+                           // published at gba_run exit). Lower bits: ignore.
     u32 epoch, mem_writes, io_reads;   // spin-skip guards (near the start: short offsets)
     u32 jit_dyn_n, jit_dyn_cyc, jit_dyn_lim;  // chained native blocks: counts and cycle limit
     u32 io_mask;           // I/O read classes since the last spin snapshot: 1 DISPSTAT, 2 VCOUNT, 4 other

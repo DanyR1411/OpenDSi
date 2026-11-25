@@ -119,7 +119,7 @@ void gbaa_frame(void)
     if (lead >= 64 && lead <= RING - 64) {
         s32 err = lead - LAT;                                    // samples
         u32 want = (u32)((s64)ds_nominal * LAT / (LAT + err));   // period for the current lead
-        if (want < ds_nominal) want = ds_nominal;
+        if (want < ds_nominal * 99 / 100) want = ds_nominal * 99 / 100;   // up to 1 % faster: DS frame lock runs 0.17 % fast
         if (want > ds_nominal * 10 / 7) want = ds_nominal * 10 / 7;
         u32 next = ds_period + ((s32)(want - ds_period) / 8);
         if (next != ds_period && (next > ds_period + ds_period / 200 || next + ds_period / 200 < ds_period)) {

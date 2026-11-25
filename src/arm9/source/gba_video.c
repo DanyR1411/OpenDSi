@@ -121,8 +121,11 @@ static struct {
 } st;
 #define SR(off, v) (st.io[((off) - 8) / 2] = (u16)(v))
 
+volatile u32 gbav_vblanks;              // DS VBlanks during the game (frame pacing)
+
 static void vblank_irq(void)
 {
+    gbav_vblanks++;
     if (!st_ready || st_busy) return;
     if (st.full) {
         vu32 *pd = (vu32 *)0x05000000, *od = (vu32 *)0x07000000;

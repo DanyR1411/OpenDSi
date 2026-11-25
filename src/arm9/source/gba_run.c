@@ -38,7 +38,8 @@ typedef struct {
     bool play;                  // interactive (gba_play)
     char save_path[260];
     u32 save_bytes, save_crc, save_quiet;
-    u32 play_t0;                // pacing: real ms at frame 0
+    u32 play_t0;                // real ms at frame 0
+    u32 last_vbl, waits, late;  // frame lock: DS VBlank of the last frame, frames that waited / were late
 } run_t;
 
 static run_t *R;
@@ -148,6 +149,7 @@ static void save_flush(run_t *r)
 
 #ifdef ODSI_DEV
 const char *gba_shot_frames;   // SHOTS autorun: ",600,1200,"
+bool gba_no_save;              // NOSAVE autorun: play mode without .sav
 // Scripted buttons for device tests (autorun KEYS): "BTN@start[/period*count][:len],..."
 // e.g. "A@1900/40*250:4" = A for 4 frames at 1900, 1940, ... (250 times).
 const char *gba_key_script;
@@ -194,9 +196,18 @@ static void play_frame(run_t *r, u32 frame)
     // Save: write when the game has not touched the chip for 60 frames.
     if (g->save_dirty) { g->save_dirty = 0; r->save_quiet = 1; }
     else if (r->save_quiet && ++r->save_quiet > 60) save_flush(r);
-    // Speed limit: GBA frame = 280896 cycles / 16.78 MHz = 16.743 ms.
-    u32 due = r->play_t0 + (u32)((u64)frame * 16743 / 1000);
-    while ((s32)(due - tm_ms()) > 0) cothread_yield();
+    // Frame lock to the DS screen (59.83 Hz, GBA 59.73 Hz: audio rate control
+    // absorbs the 0.17 %). Early: sleep until the next VBlank (CPU halted,
+    // other threads run). Late (a VBlank already passed): no wait, and no
+    // catch-up burst afterwards.
+    (void)frame;
+    if (gbav_vblanks == r->last_vbl) {
+        r->waits++;
+        while (gbav_vblanks == r->last_vbl) cothread_yield_irq(IRQ_VBLANK);
+    } else {
+        r->late++;
+    }
+    r->last_vbl = gbav_vblanks;
 }
 
 static void on_frame(void *ctx, u32 frame)
@@ -338,6 +349,9 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     r.play = play;
     if (play) {
         r.save_bytes = save_size(save_type);
+#ifdef ODSI_DEV
+        if (gba_no_save) r.save_bytes = 0;              // tests: never touch the player's .sav
+#endif
         const char *dot = strrchr(path, '.');
         int stem = dot ? (int)(dot - path) : (int)strlen(path);
         snprintf(r.save_path, sizeof(r.save_path), "%.*s.sav", stem, path);
@@ -365,10 +379,14 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
             (unsigned)sizeof(gba_t), (unsigned long)(uintptr_t)&gba_core);
     r.t0 = tm_ms();
     r.play_t0 = r.t0;
+    r.last_vbl = gbav_vblanks;
     gba_run(g, max_frames, 0xFFFFFFFFFFFFull);
     gbav_stop();
     gbaa_end();
-    if (play) save_flush(&r);
+    if (play) {
+        save_flush(&r);
+        TRAPLOG("GBA_PACING", "frames_waited=%lu frames_late=%lu", (unsigned long)r.waits, (unsigned long)r.late);
+    }
     u32 ms = tm_ms() - r.t0;
     if (isDSiMode())
         setCpuClock(old_clock);

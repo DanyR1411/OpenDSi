@@ -305,6 +305,12 @@ Breakdown of the 66.7 fps run (128.9 s): native code 17.3 s for 236 M instructio
 
 Finding: native code is 7-10x faster than the interpreter, and straight-line Thumb code would pay off if its code were small. A Thumb block is about 170 ARM words (prologue/epilogue load/store 10 registers per block, literals). Next: fixed Thumb register mapping (GBA r0-r7 -> host r0-r7, SP -> r8, LR -> r9), one shared entry/exit stub, so blocks hold only their body.
 
+## 1o. Frame Lock to the DS Screen (2026-11-25, DSi hardware)
+
+Old play-mode limit: busy wait on a millisecond timestamp (judder from ms rounding and an unsynchronized timer, CPU spinning, catch-up bursts after slow frames). New: one GBA frame per DS VBlank (59.83 Hz; GBA 59.73 Hz). Early frame: sleep in `cothread_yield_irq(IRQ_VBLANK)` (CPU halted, other threads run). Late frame (a VBlank already passed): no wait and no catch-up. Audio rate control may now run up to 1 % faster (absorbs the 0.17 % DS surplus). Picture state is applied in that same VBlank (1l staging): constant one-frame latency.
+
+FireRed play mode with the benchmark script (DEV: `NOSAVE` keeps the player's .sav untouched): 7074 frames slept (82 %), 1526 late (18 %), 151.9 s for 8600 frames (ideal 143.7 s), audio re-syncs 48 in 152 s, state 656b1297 exact.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

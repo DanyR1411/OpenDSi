@@ -318,6 +318,8 @@ static void autorun_one(const char *line)
         play_wifi_off = true;
     else if (!strcmp(line, "WIFIOFF OFF"))
         play_wifi_off = false;
+    else if (!strcmp(line, "NOSAVE"))
+        gba_no_save = true;
     else if (!strncmp(line, "SHOTS ", 6)) {
         static char sh[128];
         snprintf(sh, sizeof(sh), ",%s,", line + 6);

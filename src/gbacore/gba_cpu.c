@@ -892,6 +892,20 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 }
                 valid_block = pc;
             }
+            // Native block (Thumb, ROM). It runs only if it ends before the
+            // next event, so the state is the same as interpreting it.
+            if (g->jit_enter && !trace && (g->cpsr & F_T)) {
+                u32 jn, jc;
+                u32 jpc = g->jit_enter(g, pc, g->next_event - g->tick_pending, left, &jn, &jc);
+                if (jn) {
+                    g->ins_pending += jn;
+                    g->cycles += jc - jn;               // extra cycles of loads/stores/mul
+                    g->tick_pending += jc;
+                    pc = jpc;                           // (stores counted mem_writes)
+                    left -= jn - 1;
+                    goto next_insn;
+                }
+            }
             // Extra cycles (waits, DMA) go to g->cycles during exec; the base
             // cycle is counted in ins_pending. cycles + ins_pending does not
             // change when gba_sync folds inside exec.
@@ -982,6 +996,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 if (shown2++ < 5) printf("HALT_MISS pc=%08x ins=%llu\n", pc, (unsigned long long)g->instructions);
             }
 #endif
+        next_insn:;
         } while (!g->brk && --left);
         gba_fold(g);
     }

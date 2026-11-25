@@ -183,7 +183,12 @@ static void obj_line(const gba_t *g, const obj_t *list, int n, int y, u16 *line,
 
 // fb: first pixel of line 0. stride: pixels per output line. or_mask: ORed
 // into every pixel (0x8000 for the DS bitmap "opaque" bit, 0 on the host).
-GBA_HOT void gba_render(const gba_t *g, u16 *fb, int stride, u16 or_mask)
+// Main RAM (ARM): runs once per frame; ITCM holds the CPU core and the
+// block translator glue.
+#if defined(ARM9) && defined(__NDS__)
+__attribute__((target("arm")))
+#endif
+void gba_render(const gba_t *g, u16 *fb, int stride, u16 or_mask)
 {
     u16 dc = IO16(g, 0);
     int mode = dc & 7;

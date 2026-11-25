@@ -44,10 +44,16 @@ typedef enum {
 } stop_t;
 
 typedef struct {
+    u32 blocks, words, flushes, declined, runs, self_loops;
+    u64 insns;
+} jit_stats_t;
+
+typedef struct gba_s {
     // --- CPU ---
     u32 r[16];
     u32 cpsr;
     u32 spsr;
+    u32 epoch, mem_writes, io_reads;   // spin-skip guards (near the start: short offsets)
     u32 bank_r13[6], bank_r14[6], bank_spsr[6];   // usr/sys, fiq, irq, svc, abt, und
     u32 fiq_r8_12[5], usr_r8_12[5];
     bool halted;
@@ -91,10 +97,13 @@ typedef struct {
     u32 next_event;        // cycles from the last tick to the next event
     // Spin-loop skip (see gba_run). epoch changes at each event, I/O write,
     // IRQ flag change, timer read and BIOS call; mem_writes at each CPU write.
-    u32 epoch, mem_writes, io_reads;
     u8 brk;                // leave the inner loop (IRQ/halt/limit state may change)
     u32 ins_pending;       // instructions run but not yet added to cycles/instructions
     u32 rom_gen;           // +1 at each ROM page load (a page may be evicted)
+    // Block translator hook (DS only; NULL = interpreter only). Runs native
+    // code for pc if it ends within 'avail' cycles and 'left' instructions;
+    // returns the next pc and sets *n (0 = not run) and *cyc.
+    u32 (*jit_enter)(struct gba_s *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *cyc);
     u32 spin_pc, spin_epoch, spin_writes, spin_ioreads, spin_cpsr, spin_r[15];
     u64 spin_cycles, spin_ins, spin_skipped;
     // Optional profile (host or DS): raw clock ticks around the halt path and

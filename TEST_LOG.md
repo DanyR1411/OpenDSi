@@ -116,6 +116,21 @@ Measurements behind the changes (device benchmarks):
 
 **Static-IP fallback misfire (fixed 0.3.10).** After the Mac tool closed, the DSi saw 2 connection resets and 1 timeout and dropped its static IP. A reset proves the IP path works; the fallback now needs no reset and no link in the session.
 
+## 1d. Block Translator v1 (Thumb, 0.4.0, DSi hardware)
+
+`src/arm9/source/jit.c`: GBA Thumb code from ROM -> ARM9 code. GBA r0-r7 in host r4-r11, NZCV in the host CPSR, inline IWRAM/EWRAM/ROM loads and IWRAM/EWRAM stores; any other address leaves the block before the instruction (the interpreter runs it). A block runs only if its longest path ends before the next event. Blocks end before short backward branches, so the interpreter's spin skip still works.
+
+| Run (300 frames) | JIT off (0.3.23) | JIT on (0.4.0) | State CRC with JIT |
+|---|---|---|---|
+| FireRed | 22.5 fps | 20.4 fps | 54246bc8 (= reference) |
+| Seaglass | 21.1 fps | 18.2 fps | 6472c2a8 (= reference) |
+
+Exact, but not faster yet: 3.85 M of FireRed's 9.1 M real instructions run native, 2.85 instructions per block call, and every call is a C round trip. Main block enders (run-time count): BLS backward 845 K (an I/O polling loop: stays in the interpreter), BNE backward 45-54 K, POP 16-26 K, PUSH 8-11 K, BX 2-3 K. Default: JIT off (`JIT ON` in autorun enables it).
+
+Faults found on the way: (1) without spin skip the VBlank wait loop ran natively (47 M instructions): blocks now end before short backward branches and native stores count `mem_writes`; (2) hash collisions re-filled the code arena: table 8 K -> 32 K entries.
+
+Next: PUSH/POP and BX inline, counted loops inside a block, direct block chaining (no C round trip).
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

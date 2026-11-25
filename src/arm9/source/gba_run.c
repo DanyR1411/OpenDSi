@@ -38,6 +38,11 @@ typedef struct {
 
 static run_t *R;
 
+bool jit_init(gba_t *g);
+void jit_log_stats(void);
+extern jit_stats_t jit_stats;
+bool gba_jit_on = false;   // v1 is exact but not yet faster (see TEST_LOG 1d)
+
 // CRC-32 (zlib polynomial), the same as the host probe's STATE_HASH: the
 // DSi run must give the host's value (exactness on the device itself).
 static u32 crc_tab[256];
@@ -216,6 +221,8 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     g->on_frame = on_frame;
     g->on_poll = on_poll;
     g->prof_ticks = prof_ticks;
+    if (gba_jit_on && !jit_init(g))
+        TRAPLOG("GBA_JIT", "init_failed=1");
     memset(g->sram, 0xFF, GBA_SRAM_SIZE);
     r.last_dispcnt = 0xFFFFFFFF;
     r.render_every = 4;
@@ -242,6 +249,7 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     if (isDSiMode())
         setCpuClock(old_clock);
 
+    if (gba_jit_on) jit_log_stats();
     out->frames = g->frames;
     out->instructions = g->instructions;
     out->real_ms = ms;
@@ -253,7 +261,8 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
     TRAPLOG("GBA_RUN_END", "stop=%s pc=%08lx opcode=%08lx thumb=%lu text=\"%s\" frames=%lu "
             "instructions=%llu spin_skipped=%llu real_ms=%lu fps_x10=%lu mips_x10=%lu page_misses=%lu "
             "miss_ms=%lu render_ms=%lu poll_ms=%lu frame_cb_ms=%lu forced_blank_frames=%lu "
-            "halt_ms=%lu halts=%lu sync_ms=%lu events=%lu state_crc=%08lx cycles=%llu",
+            "halt_ms=%lu halts=%lu sync_ms=%lu events=%lu state_crc=%08lx cycles=%llu "
+            "jit=%d jit_blocks=%lu jit_words=%lu jit_runs=%lu jit_insns=%llu jit_declined=%lu jit_flushes=%lu jit_selfloops=%lu",
             out->reason, (unsigned long)g->stop_pc, (unsigned long)g->stop_opcode,
             (unsigned long)((g->cpsr >> 5) & 1), g->stop_text, (unsigned long)g->frames,
             (unsigned long long)g->instructions, (unsigned long long)g->spin_skipped,
@@ -264,7 +273,10 @@ bool gba_run_probe(const char *path, u32 max_frames, gba_run_result_t *out)
             (unsigned long)r.forced_blank_frames,
             (unsigned long)(g->prof_halt / (BUS_CLOCK / 1000)), (unsigned long)g->prof_halts,
             (unsigned long)(g->prof_sync / (BUS_CLOCK / 1000)), (unsigned long)g->prof_events,
-            (unsigned long)state_crc(g), (unsigned long long)g->cycles);
+            (unsigned long)state_crc(g), (unsigned long long)g->cycles,
+            gba_jit_on, (unsigned long)jit_stats.blocks, (unsigned long)jit_stats.words,
+            (unsigned long)jit_stats.runs, (unsigned long long)jit_stats.insns,
+            (unsigned long)jit_stats.declined, (unsigned long)jit_stats.flushes, (unsigned long)jit_stats.self_loops);
 
     fclose(r.f);
     if (r.g)

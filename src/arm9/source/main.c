@@ -345,6 +345,18 @@ int main(int argc, char **argv)
     net_start(net_run_request);
     BOOTLOG("BOOT_DONE", "boot_ms=%lu", (unsigned long)(tm_ms() - t_boot0));
     tm_capture_screen_state("boot");
+    // Measured on DSi (2026-11-25): long SD reads during the Wi-Fi join at
+    // boot froze ARM7 (SD and reboot both stopped). Start the autorun only
+    // after the join ends (max 30 s).
+    {
+        uint32_t t = tm_ms();
+        while (!net_settled() && tm_ms() - t < 30000) {
+            cothread_yield_irq(IRQ_VBLANK);
+            net_poll();
+            crash_main_beat++;
+        }
+        BOOTLOG("AUTORUN_GATE", "wait_ms=%lu linked=%d", (unsigned long)(tm_ms() - t), net_linked());
+    }
     autorun();
     crash_stage = "menu";
 

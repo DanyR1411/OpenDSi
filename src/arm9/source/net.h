@@ -11,6 +11,7 @@ void net_poll(void);
 void net_close(void);
 void net_shutdown(void);
 bool net_linked(void);
+bool net_settled(void);  // no Wi-Fi scan or join in progress
 const char *net_status(void);
 
 #endif

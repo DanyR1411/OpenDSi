@@ -333,8 +333,23 @@ static void handle_line(char *line)
     } else if (!strcmp(line, "REBOOT")) {
         sendf("OK reboot");
         BOOTLOG("NET", "state=reboot_request");
+        // Let TCP send the reply before the socket closes (measured: the
+        // reply was lost when the close came at once).
+        for (uint32_t t = tm_ms(); tm_ms() - t < 300;)
+            cothread_yield_irq(IRQ_VBLANK);
         net_shutdown();
         systemReboot();
+        // systemReboot() only sends a FIFO request to ARM7 and returns.
+        // If no reboot comes in 5 s, ask again, then stop the main beat so
+        // the watchdog escalation reboots.
+        for (int i = 0; i < 3; i++) {
+            for (uint32_t t = tm_ms(); tm_ms() - t < 5000;)
+                swiWaitForVBlank();
+            BOOTLOG("NET", "state=reboot_retry try=%d", i + 1);
+            systemReboot();
+        }
+        while (1)
+            swiWaitForVBlank();
     } else if (!strcmp(line, "BYE")) {
         sendf("OK bye");
         net_close();
@@ -683,6 +698,13 @@ void net_poll(void)
 }
 
 bool net_linked(void) { return st == NS_LINKED; }
+
+// True when no Wi-Fi join is in progress (linked, waiting, failed or off).
+bool net_settled(void)
+{
+    return st == NS_LINKED || st == NS_CONNECT || st == NS_CONNECTING ||
+           st == NS_RETRY || st == NS_FAILED || st == NS_OFF;
+}
 
 void net_shutdown(void)
 {

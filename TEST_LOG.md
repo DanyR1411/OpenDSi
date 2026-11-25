@@ -50,7 +50,24 @@ Core faults found by the probe and fixed:
 
 DSi build (melonDS, DS mode, ARM9 67 MHz): the core draws the FireRed copyright screen on the top screen. Speed 0.8 fps (about 160 k GBA instructions/s). The interpreter is a diagnostic tool; play speed needs native execution.
 
-DSi hardware: the first GBA probe run (0.3.0) did not come back. Root cause found in melonDS with GDB: a blocking `connect()` never returned during the run and the watchdog was paused. Fixed in 0.3.2 (non-blocking connect, 5 s timeout; watchdog pause max 30 s; hang during SD access -> reboot after 12 s). Device re-test: pending (needs one power cycle).
+DSi hardware (0.3.3, 2026-11-25 morning), autorun after boot, 300 frames each:
+
+| ROM | Result | Time | Speed | GBA instructions (DSi) | Mac host, same ROM | Page misses |
+|---|---|---|---|---|---|---|
+| FireRed (BPRE) | `frame_limit`, no fault | 167.9 s | **1.7 fps** (about 347 k instr/s) | 58,216,058 | 58,216,058, same stop PC 080008ac | 25 (235 ms) |
+| Seaglass | `frame_limit`, no fault | 44.7 s | **6.7 fps** (more BIOS Halt) | 9,073,901 | 9,073,901, same stop PC 0000001c | 34 (324 ms) |
+
+The DSi run is bit-exact with the Mac run (same instruction count and stop PC). Real DSi speed is about 2x melonDS. A manual FireRed run (RUN over Wi-Fi) reached frame 420 at 1.7 fps with intro graphics (BG + OBJ + blend).
+
+**Device freeze, root cause (corrected).** Runs 0.3.0 (night) and 0.3.2 (morning) froze after `GBA_HEADER`, inside the 16 MB save-tag scan. Evidence:
+- Both runs started the scan at T=250 ms, while the Wi-Fi join was still running (join ends at T=330 ms or later).
+- The same scan with Wi-Fi already linked: no freeze (manual run above).
+- The watchdog escalation reboot did not happen. On DSi the SD reads and the reboot both go through ARM7, so ARM7 stopped.
+- The screen kept the boot status "wifi scan"; the DSi did not answer ICMP ping.
+
+Fix (0.3.3): autorun starts only after the Wi-Fi join ends (`AUTORUN_GATE`, max 30 s). Re-test: the same autorun sequence passed (table above). The blocking `connect()` found in melonDS (fixed in 0.3.2) is a real fault, but not the cause of the device freeze. The exact ARM7 stop point is **not measured** (ARM7 has no telemetry path while it is stopped).
+
+Also fixed in 0.3.3: the `OK reboot` reply was lost (socket closed at once). The DSi now waits 300 ms before the close, and repeats the reboot request if no reboot comes in 5 s.
 
 Emulator artifact (not an OpenDSi fault): in melonDS DS mode, all Wi-Fi transmit stops about 65 s after boot (raw server test, new connections also fail). The real DSi opened a new link at 1228 s uptime.
 
@@ -106,6 +123,6 @@ Result: no return. Exact stop point after the jump: **not measured**. OpenDSi ha
 1. Join + DHCP took 5.07-5.18 s on every boot. A static IP cuts it to 2.96 s (tested, #19). The rest is the WPA2 handshake.
    Measured DSWiFi limits: a scan after `Wifi_DisconnectAP()` finds 0 APs; `Wifi_SetIP(0,...)` does not start DHCP on a live link; a second `Wifi_InitDefault()` in one session hangs in `swiIntrWait`. OpenDSi avoids all three.
 2. Retail `.nds` needs a clean-room card-read patch and save redirection.
-3. GBA: the interpreter core runs both test ROMs (host). For play speed the DSi needs native execution (ARM9 runs GBA code, MPU traps I/O). ROM paging exists (64 KB pages, 8 MB cache).
-4. ARM7 exception path is not tested on hardware (no remote recovery when ARM7 is dead).
+3. GBA: the interpreter core runs both test ROMs on DSi hardware (1.7-6.7 fps, bit-exact with the host). For play speed the DSi needs native execution (ARM9 runs GBA code, MPU traps I/O). ROM paging exists (64 KB pages, 8 MB cache).
+4. ARM7 exception path is not tested on hardware. When ARM7 stops, there is no remote recovery (seen 2026-11-25: SD + Wi-Fi join at boot). Workaround: no long SD reads during the join.
 5. The test plan names New Super Mario Bros. and Pokémon Unbound. The card has neither. Substitutes: Mario Kart DS, Pokémon Seaglass.

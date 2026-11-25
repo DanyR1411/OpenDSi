@@ -45,7 +45,7 @@
 <body>
 <main>
 <h1>OpenDSi Test Report</h1>
-<p class="sub">Version 0.2.1 &middot; 2026-11-25 &middot; Nintendo DSi (DSi mode, Unlaunch) and melonDS 1.1. All values come from device and emulator logs.</p>
+<p class="sub">Version 0.3.3 &middot; 2026-11-25 &middot; Nintendo DSi (DSi mode, Unlaunch) and melonDS 1.1. All values come from device and emulator logs.</p>
 
 <div class="tiles">
   <div class="tile"><div class="v">48 ms</div><div class="k">boot to menu (DSi, typical)</div></div>
@@ -54,6 +54,8 @@
   <div class="tile"><div class="v">5.6 s</div><div class="k">power-on to Wi-Fi link (DSi)</div></div>
   <div class="tile"><div class="v">6.6 s</div><div class="k">remote reboot to online</div></div>
   <div class="tile"><div class="v">3 / 3</div><div class="k">crash PCs match disassembly</div></div>
+  <div class="tile"><div class="v">1.7 / 6.7 fps</div><div class="k">GBA core on DSi: FireRed / Seaglass</div></div>
+  <div class="tile"><div class="v">bit-exact</div><div class="k">GBA core: DSi = Mac (instructions, stop PC)</div></div>
 </div>
 
 <h2>Timings</h2>
@@ -92,9 +94,18 @@ T=5831 NDS_WARN retail=1 card_read_patch=absent save_redirect=absent expect=hang
 T=5837 NDS_JUMP entry9=02000800 entry7=02380000 total_ms=190
 
 The exact stop point after the jump is NOT measured. OpenDSi has no code on the CPU after the jump.</pre></details>
-<details><summary><span class="badge STOP">STOP</span> GBA: FireRed and Seaglass</summary><pre>FireRed  BPRE 16 MB  FLASH1M_V103 @ 0x006FBE54  scan 3105 ms  rom_fits=0 paging_needed=1
-Seaglass BPEE 16 MB  FLASH1M_V103 @ 0x00368F94  scan 1746 ms  rom_fits=0 paging_needed=1
-GBA_FAIL stage=execute reason=execution_core_not_implemented</pre></details>
+<details open><summary><span class="badge PASS">PASS</span> GBA core on DSi hardware (0.3.3, 300 frames, autorun)</summary><pre>FireRed  GBA_RUN_END stop=frame_limit frames=300 instructions=58216058 real_ms=167937 fps_x10=17 page_misses=25 miss_ms=235
+Seaglass GBA_RUN_END stop=frame_limit frames=300 instructions=9073901  real_ms=44691  fps_x10=67 page_misses=34 miss_ms=324
+Mac host (same ROMs, 300 frames): FireRed 58216058 pc=080008ac | Seaglass 9073901 pc=0000001c  -> identical
+
+Clean-room ARM7TDMI interpreter + HLE BIOS. Diagnostic speed (GBA runs at 59.7 fps); play speed needs native execution.</pre>
+<img src="docs/img/gbacore_host_frames.png" alt="GBA core frames from FireRed and Seaglass (Mac host build)" style="max-width:100%;border-radius:6px;margin-top:8px"></details>
+<details><summary><span class="badge PASS">FIXED</span> DSi froze in GBA autorun (0.3.0, 0.3.2)</summary><pre>Last line both times: GBA_HEADER (start of the 16 MB save-tag scan), T=265 ms
+Wi-Fi join still running at that time (join ends at T=330 ms or later)
+Same scan with Wi-Fi linked: no freeze
+Watchdog escalation reboot did not happen -> ARM7 stopped (SD and reboot both use ARM7)
+Fix 0.3.3: AUTORUN_GATE waits for the end of the join (max 30 s). Same sequence: PASS.
+The exact ARM7 stop point is NOT measured.</pre></details>
 
 <h2>Faults found and fixed</h2>
 <table><thead><tr><th>Symptom</th><th>Root cause (evidence)</th><th>Fix</th></tr></thead><tbody>
@@ -104,6 +115,9 @@ GBA_FAIL stage=execute reason=execution_core_not_implemented</pre></details>
 <tr><td>Stuck at "Acquiring DHCP"</td><td><code>swiWaitForVBlank</code> never yields to the lwIP thread</td><td><code>cothread_yield_irq</code></td></tr>
 <tr><td>No relink after self-restart</td><td>Radio on at the jump</td><td>Wi-Fi shutdown before <code>NDS_JUMP</code></td></tr>
 <tr><td>One-time "cannot connect"</td><td>Router refused the first join</td><td>Retry with backoff (0.2.1)</td></tr>
+<tr><td>DSi froze in GBA autorun</td><td>16 MB SD scan during Wi-Fi join at boot stopped ARM7 (A/B: no freeze when linked)</td><td>Autorun waits for the join (0.3.3)</td></tr>
+<tr><td>Link stalled during GBA run (melonDS)</td><td>GDB: blocking <code>connect()</code>, watchdog paused</td><td>Non-blocking connect, pause max 30 s (0.3.2)</td></tr>
+<tr><td><code>OK reboot</code> reply lost</td><td>Socket closed at once after the reply</td><td>Wait 300 ms, repeat reboot request (0.3.3)</td></tr>
 <tr><td>No <code>PREV_SESSION</code> line</td><td>Check ran after the new BOOT line</td><td>Check runs first</td></tr>
 </tbody></table>
 </main>
@@ -111,7 +125,7 @@ GBA_FAIL stage=execute reason=execution_core_not_implemented</pre></details>
 const timings = [
   ["Boot to menu", 48, 76], ["Stage MKDS (1087 KB)", 143, 258], ["Homebrew handoff", 70, 36],
   ["Wi-Fi scan", 300, 434], ["FireRed save scan", 3105, 4787], ["Seaglass save scan", 1746, 2820],
-  ["Join + DHCP", 5085, 81], ["Remote reboot to online", 6600, null], ["Auto-reboot to online", 19800, null],
+  ["Join + DHCP", 5085, 81], ["Join, static IP", 2970, null], ["Remote reboot to online", 6600, null], ["Auto-reboot to online", 19800, null],
 ];
 const max = Math.max(...timings.flatMap(t => [t[1], t[2] || 0]));
 const scale = v => Math.max(1, Math.sqrt(v / max) * 100);   // sqrt scale: ms and s on one chart
@@ -127,18 +141,21 @@ const rows = [
   [4,"Retail start: Mario Kart DS","FAIL","NA","no card-read patch (known gap)"],
   [5,"GBA examine: FireRed","PASS","PASS","FLASH 128 KB, 16 MB ROM needs paging"],
   [6,"GBA examine: Seaglass (hack)","PASS","PASS","FLASH 128 KB, 16 MB ROM needs paging"],
-  [7,"GBA run","STOP","STOP","execution_core_not_implemented"],
+  [7,"GBA core run: FireRed 300 frames","PASS","PASS","DSi 1.7 fps, emulator 0.8 fps; bit-exact with Mac"],
+  [7.1,"GBA core run: Seaglass 300 frames","PASS","PASS","DSi 6.7 fps; bit-exact with Mac"],
   [8,"ARM9 data abort capture","PASS","NA","melonDS free BIOS does not forward exceptions"],
   [9,"ARM9 undefined instruction capture","PASS","NA","same"],
   [10,"ARM9 hang capture","PASS","PASS","exact PC, all registers"],
   [11,"ARM7 crash","NA","PASS","not run on DSi: no remote recovery"],
   [12,"Wi-Fi scan + join + DHCP (WPA2)","PASS","PASS","join+DHCP 5.07-5.09 s on DSi"],
   [13,"Link PUT/GET with CRC","PASS","PASS","245 KB/s on DSi"],
-  [14,"Over-the-air update of boot.nds","PASS","PASS","0.1.1 -> 0.2.0 -> 0.2.1"],
+  [14,"Over-the-air update of boot.nds","PASS","PASS","0.1.1 -> ... -> 0.3.2 -> 0.3.3"],
   [15,"Remote REBOOT","PASS","NA","online again in 6.6-7.0 s"],
   [16,"Auto-reboot after hang","PASS","NA","online again in 19.8 s"],
   [17,"Self-restart","PASS","PASS","online again in 5.8 s"],
   [18,"PREV_SESSION marker","PASS","PASS","written on the boot after a no-return jump"],
+  [19,"Static IP","PASS","NA","link 3.36 s after boot (DHCP 5.70 s)"],
+  [20,"Autorun GBA probe after boot","PASS","PASS","0.3.2 froze (ARM7), 0.3.3 PASS with join gate"],
 ];
 const tbody = document.querySelector("#matrix tbody");
 const draw = f => tbody.innerHTML = rows.filter(r => f === "ALL" || r[2] === f || r[3] === f)

@@ -1,5 +1,5 @@
 diff --git a/source/arm9/lwip/include/lwipopts.h b/source/arm9/lwip/include/lwipopts.h
-index a2c4f7e..0d14d73 100644
+index a2c4f7e..21f96b3 100644
 --- a/source/arm9/lwip/include/lwipopts.h
 +++ b/source/arm9/lwip/include/lwipopts.h
 @@ -67,19 +67,21 @@
@@ -38,8 +38,17 @@ index a2c4f7e..0d14d73 100644
  
  #define TCP_WND                     (4 * TCP_MSS)
  #define TCP_MSS                     1460
+@@ -120,7 +122,7 @@
+ // DNS settings
+ // ============
+ 
+-#define LWIP_DNS                    1
++#define LWIP_DNS                    0   // OpenDSi: numeric addresses only
+ 
+ #define LWIP_DNS_ADDRTYPE_DEFAULT   LWIP_DNS_ADDRTYPE_IPV6_IPV4
+ 
 diff --git a/source/arm9/lwip/netif.c b/source/arm9/lwip/netif.c
-index 35c49cb..6875d12 100644
+index 35c49cb..780b156 100644
 --- a/source/arm9/lwip/netif.c
 +++ b/source/arm9/lwip/netif.c
 @@ -19,7 +19,9 @@
@@ -72,7 +81,21 @@ index 35c49cb..6875d12 100644
  
      ip4_addr_t new_ip_addr, new_netmask, new_gateway;
  
-@@ -279,11 +285,12 @@ u32 wifi_get_ip(void)
+@@ -263,9 +269,13 @@ static void wifi_set_dns(int index, u32 addr)
+     if (!wifi_lwip_enabled)
+         return;
+ 
++#if LWIP_DNS
+     ip_addr_t ip = IPADDR4_INIT(addr);
+ 
+     dns_setserver(index, &ip);
++#else
++    (void)index; (void)addr;
++#endif
+ }
+ 
+ u32 wifi_get_ip(void)
+@@ -279,11 +289,12 @@ u32 wifi_get_ip(void)
      if (!IP_IS_V4_VAL(dswifi_netif.ip_addr))
          return INADDR_NONE;
  
@@ -86,7 +109,7 @@ index 35c49cb..6875d12 100644
      if (!wifi_lwip_enabled)
          return false;
  
-@@ -303,6 +310,10 @@ bool wifi_get_ip6(struct in6_addr *addr)
+@@ -303,6 +314,10 @@ bool wifi_get_ip6(struct in6_addr *addr)
      }
  
      return true;
@@ -97,7 +120,7 @@ index 35c49cb..6875d12 100644
  }
  
  u32 wifi_get_gateway(void)
-@@ -313,7 +324,7 @@ u32 wifi_get_gateway(void)
+@@ -313,7 +328,7 @@ u32 wifi_get_gateway(void)
      if (!IP_IS_V4_VAL(dswifi_netif.gw))
          return INADDR_NONE;
  
@@ -106,7 +129,7 @@ index 35c49cb..6875d12 100644
  }
  
  u32 wifi_get_netmask(void)
-@@ -324,7 +335,7 @@ u32 wifi_get_netmask(void)
+@@ -324,7 +339,7 @@ u32 wifi_get_netmask(void)
      if (!IP_IS_V4_VAL(dswifi_netif.netmask))
          return INADDR_NONE;
  
@@ -115,16 +138,25 @@ index 35c49cb..6875d12 100644
  }
  
  u32 wifi_get_dns(int index)
-@@ -336,7 +347,7 @@ u32 wifi_get_dns(int index)
+@@ -332,11 +347,16 @@ u32 wifi_get_dns(int index)
+     if (!wifi_lwip_enabled)
+         return INADDR_NONE;
+ 
++#if LWIP_DNS
+     const ip_addr_t *ip = dns_getserver(index);
      if (!IP_IS_V4_VAL(*ip))
          return INADDR_NONE;
  
 -    return ip->u_addr.ip4.addr;
 +    return ip_2_ip4(ip)->addr;
++#else
++    (void)index;
++    return INADDR_NONE;
++#endif
  }
  
  u32 Wifi_GetIP(void)
-@@ -405,7 +416,9 @@ int wifi_lwip_init(void)
+@@ -405,7 +425,9 @@ int wifi_lwip_init(void)
      }
  
      // Generate an IPv6 address directly from the MAC address
@@ -134,7 +166,7 @@ index 35c49cb..6875d12 100644
  
      netif_set_default(&dswifi_netif);
  
-@@ -450,7 +463,9 @@ void wifi_netif_set_up(void)
+@@ -450,7 +472,9 @@ void wifi_netif_set_up(void)
      if (dswifi_use_dhcp)
      {
          netifapi_dhcp_start(&dswifi_netif);
@@ -143,4 +175,43 @@ index 35c49cb..6875d12 100644
 +#endif
      }
  }
+ 
+diff --git a/source/arm9/lwip/posix.c b/source/arm9/lwip/posix.c
+index 3d1b589..f4e54f2 100644
+--- a/source/arm9/lwip/posix.c
++++ b/source/arm9/lwip/posix.c
+@@ -145,6 +145,7 @@ int inet_pton(int af, const char *src, void *dst)
+     return lwip_inet_pton(af, src, dst);
+ }
+ 
++#if LWIP_DNS
+ struct hostent *gethostbyname(const char *name)
+ {
+     return lwip_gethostbyname(name);
+@@ -160,6 +161,26 @@ int getaddrinfo(const char *nodename, const char *servname,
+ {
+     return lwip_getaddrinfo(nodename, servname, hints, res);
+ }
++#else
++// OpenDSi build: no DNS (numeric addresses only).
++struct hostent *gethostbyname(const char *name)
++{
++    (void)name;
++    return NULL;
++}
++
++void freeaddrinfo(struct addrinfo *ai)
++{
++    (void)ai;
++}
++
++int getaddrinfo(const char *nodename, const char *servname,
++                const struct addrinfo *hints, struct addrinfo **res)
++{
++    (void)nodename; (void)servname; (void)hints; (void)res;
++    return 202;                              // EAI_FAIL (lwIP netdb.h)
++}
++#endif
+ 
+ // ============================================================================
  

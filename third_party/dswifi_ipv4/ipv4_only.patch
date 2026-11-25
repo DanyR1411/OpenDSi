@@ -1,8 +1,8 @@
 diff --git a/source/arm9/lwip/include/lwipopts.h b/source/arm9/lwip/include/lwipopts.h
-index a2c4f7e..72e4d71 100644
+index a2c4f7e..0d14d73 100644
 --- a/source/arm9/lwip/include/lwipopts.h
 +++ b/source/arm9/lwip/include/lwipopts.h
-@@ -67,7 +67,7 @@
+@@ -67,19 +67,21 @@
  
  // Only enable IPv4 for now
  #define LWIP_IPV4                   1
@@ -11,6 +11,33 @@ index a2c4f7e..72e4d71 100644
  
  #define LWIP_IPV6_AUTOCONFIG        1
  
+-#define LWIP_IGMP                   1
++#define LWIP_IGMP                   0   // OpenDSi: no multicast
+ #define LWIP_ICMP                   1
+ #define LWIP_ICMP6                  1
+ 
+-#define LWIP_ACD                    1
+-#define LWIP_BROADCAST_PING         1
+-#define LWIP_MULTICAST_PING         1
++#define LWIP_ACD                    0   // OpenDSi: no address conflict detection
++#define LWIP_BROADCAST_PING         0
++#define LWIP_MULTICAST_PING         0
+ 
+ #define IP_REASS_MAX_PBUFS          64
++#define IP_REASSEMBLY               0   // OpenDSi: TCP segments < MTU
++#define IP_FRAG                     0
+ #define IP_FRAG_USES_STATIC_BUF     0
+ #define IP_DEFAULT_TTL              255
+ #define IP_SOF_BROADCAST            1
+@@ -108,7 +110,7 @@
+ #define LWIP_UDP                    1
+ #define LWIP_TCP                    1
+ 
+-#define LWIP_RAW                    1
++#define LWIP_RAW                    0   // OpenDSi: no raw sockets
+ 
+ #define TCP_WND                     (4 * TCP_MSS)
+ #define TCP_MSS                     1460
 diff --git a/source/arm9/lwip/netif.c b/source/arm9/lwip/netif.c
 index 35c49cb..6875d12 100644
 --- a/source/arm9/lwip/netif.c

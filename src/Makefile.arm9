@@ -32,6 +32,11 @@ DEFINES		?=
 # ---------
 
 LIBS		?= -ldswifi9 -lnds9 -lm
+# DSWiFi built with IPv4-only lwIP (third_party/dswifi_ipv4/build.sh): -14 KB.
+# Searched first; without it the BlocksDS library is used.
+ifneq ($(wildcard ../third_party/dswifi_ipv4/lib/libdswifi9.a),)
+LIBDIRS		+= ../third_party/dswifi_ipv4
+endif
 LIBDIRS		+= $(BLOCKSDS)/libs/dswifi $(BLOCKSDS)/libs/libnds
 
 # Build artifacts

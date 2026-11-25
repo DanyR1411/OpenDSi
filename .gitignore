@@ -11,3 +11,6 @@ build/
 device_logs/
 secrets/
 src/tools/gbaprobe/gbaprobe
+
+# built from third_party/dswifi_ipv4/build.sh
+third_party/dswifi_ipv4/lib/

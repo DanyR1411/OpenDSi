@@ -1,0 +1,119 @@
+diff --git a/source/arm9/lwip/include/lwipopts.h b/source/arm9/lwip/include/lwipopts.h
+index a2c4f7e..72e4d71 100644
+--- a/source/arm9/lwip/include/lwipopts.h
++++ b/source/arm9/lwip/include/lwipopts.h
+@@ -67,7 +67,7 @@
+ 
+ // Only enable IPv4 for now
+ #define LWIP_IPV4                   1
+-#define LWIP_IPV6                   1
++#define LWIP_IPV6                   0   // OpenDSi: IPv4 only
+ 
+ #define LWIP_IPV6_AUTOCONFIG        1
+ 
+diff --git a/source/arm9/lwip/netif.c b/source/arm9/lwip/netif.c
+index 35c49cb..6875d12 100644
+--- a/source/arm9/lwip/netif.c
++++ b/source/arm9/lwip/netif.c
+@@ -19,7 +19,9 @@
+ 
+ #include "lwip/init.h"
+ #include "lwip/dhcp.h"
++#if LWIP_IPV6
+ #include "lwip/dhcp6.h"
++#endif
+ #include "lwip/dns.h"
+ #include "lwip/etharp.h"
+ #include "lwip/ethip6.h"
+@@ -152,7 +154,9 @@ void dswifi_send_data_to_lwip(void *data, u32 len)
+ err_t dswifi_init_fn(struct netif *netif)
+ {
+     netif->output = etharp_output; // High level output callbacks
++#if LWIP_IPV6
+     netif->output_ip6 = ethip6_output;
++#endif
+ 
+     netif->linkoutput = dswifi_link_output; // Low level output callback
+ 
+@@ -242,7 +246,9 @@ static void wifi_set_manual_ip(u32 ip_addr, u32 netmask, u32 gw)
+         return;
+ 
+     netifapi_dhcp_stop(&dswifi_netif);
++#if LWIP_IPV6
+     dhcp6_disable(&dswifi_netif);
++#endif
+ 
+     ip4_addr_t new_ip_addr, new_netmask, new_gateway;
+ 
+@@ -279,11 +285,12 @@ u32 wifi_get_ip(void)
+     if (!IP_IS_V4_VAL(dswifi_netif.ip_addr))
+         return INADDR_NONE;
+ 
+-    return dswifi_netif.ip_addr.u_addr.ip4.addr;
++    return ip_2_ip4(&dswifi_netif.ip_addr)->addr;
+ }
+ 
+ bool wifi_get_ip6(struct in6_addr *addr)
+ {
++#if LWIP_IPV6
+     if (!wifi_lwip_enabled)
+         return false;
+ 
+@@ -303,6 +310,10 @@ bool wifi_get_ip6(struct in6_addr *addr)
+     }
+ 
+     return true;
++#else
++    (void)addr;
++    return false;            // OpenDSi build: IPv4 only
++#endif
+ }
+ 
+ u32 wifi_get_gateway(void)
+@@ -313,7 +324,7 @@ u32 wifi_get_gateway(void)
+     if (!IP_IS_V4_VAL(dswifi_netif.gw))
+         return INADDR_NONE;
+ 
+-    return dswifi_netif.gw.u_addr.ip4.addr;
++    return ip_2_ip4(&dswifi_netif.gw)->addr;
+ }
+ 
+ u32 wifi_get_netmask(void)
+@@ -324,7 +335,7 @@ u32 wifi_get_netmask(void)
+     if (!IP_IS_V4_VAL(dswifi_netif.netmask))
+         return INADDR_NONE;
+ 
+-    return dswifi_netif.netmask.u_addr.ip4.addr;
++    return ip_2_ip4(&dswifi_netif.netmask)->addr;
+ }
+ 
+ u32 wifi_get_dns(int index)
+@@ -336,7 +347,7 @@ u32 wifi_get_dns(int index)
+     if (!IP_IS_V4_VAL(*ip))
+         return INADDR_NONE;
+ 
+-    return ip->u_addr.ip4.addr;
++    return ip_2_ip4(ip)->addr;
+ }
+ 
+ u32 Wifi_GetIP(void)
+@@ -405,7 +416,9 @@ int wifi_lwip_init(void)
+     }
+ 
+     // Generate an IPv6 address directly from the MAC address
++#if LWIP_IPV6
+     netif_create_ip6_linklocal_address(&dswifi_netif, true);
++#endif
+ 
+     netif_set_default(&dswifi_netif);
+ 
+@@ -450,7 +463,9 @@ void wifi_netif_set_up(void)
+     if (dswifi_use_dhcp)
+     {
+         netifapi_dhcp_start(&dswifi_netif);
++#if LWIP_IPV6
+         dhcp6_enable_stateless(&dswifi_netif);
++#endif
+     }
+ }
+ 

@@ -137,13 +137,13 @@ Faults found on the way: (1) without spin skip the VBlank wait loop ran natively
 
 | Item | Before | After | How |
 |---|---|---|---|
-| ARM9 static BSS | 418.9 KB | **22.9 KB** | LZ77 window 256 KB -> 4 KB (12-bit displacement); directory list packed on the heap (was 49.7 KB fixed); scan buffer, autorun lines, JIT PoC: temporary heap; one 4 KB Wi-Fi transfer buffer (was 2 x 16 KB); LZ77 window + renderer OAM list share one 4 KB GBA scratch buffer (pool, allocated only when a GBA game runs); OAM entry 26 -> 14 bytes |
-| ARM9 code | 262.8 KB | **217.7 KB** | cold code -Os, hot core objects -O3 per object; dev tools only with `make DEV=1`; one CRC-32 (64-byte nibble table); HLE BIOS without floating point (sine: exact 65-entry quarter-wave table, Sqrt: exact integer root, ArcTan/ArcTan2: BIOS fixed-point algorithm from GBATEK, MidiKey2Freq: integer) so libm is gone (-9.7 KB); printf without float (`__l_vfprintf`) and an empty `tzset` (no TZ parser, no scanf) (-12.4 KB) |
+| ARM9 static BSS | 418.9 KB | **21.1 KB** | LZ77 window 256 KB -> 4 KB (12-bit displacement); directory list packed on the heap (was 49.7 KB fixed); scan buffer, autorun lines, JIT PoC: temporary heap; one 4 KB Wi-Fi transfer buffer (was 2 x 16 KB); LZ77 window + renderer OAM list share one 4 KB GBA scratch buffer (pool, allocated only when a GBA game runs); OAM entry 26 -> 14 bytes |
+| ARM9 code | 262.8 KB | **196.2 KB** | cold code -Os, hot core objects -O3 per object; dev tools only with `make DEV=1`; one CRC-32 (64-byte nibble table); HLE BIOS without floating point (sine: exact 65-entry quarter-wave table, Sqrt: exact integer root, ArcTan/ArcTan2: BIOS fixed-point algorithm from GBATEK, MidiKey2Freq: integer) so libm is gone (-9.7 KB); printf without float (`__l_vfprintf`) and an empty `tzset` (no TZ parser, no scanf) (-12.4 KB); DSWiFi ARM9 rebuilt (same tag v1.25.0-blocks) with IPv4-only lwIP, `third_party/dswifi_ipv4` (-21.5 KB: IPv6, DHCPv6, MLD, ND) |
 | ARM7 code | 55.0 KB | **50.5 KB** | no sound / camera FIFO services (not used) |
-| `OpenDSi.nds` | 346.6 KB | **295.9 KB** | (less for Unlaunch to load at each boot) |
+| `OpenDSi.nds` | 346.6 KB | **274.4 KB** | (less for Unlaunch to load at each boot) |
 | GBA heap pool | 544 KB | **532 KB** | HLE BIOS 16 KB -> 256 B (other BIOS reads are 0, unchanged), + 4 KB scratch |
 
-All exact: host STATE_HASH and framebuffer hash; melonDS state CRC for FireRed/Seaglass 300 frames. Speed unchanged (melonDS FireRed 36.9 s, Seaglass 60.2 s). Measured trap: with `#pragma GCC optimize("O3")` alone under a global `-Os` the core ran 14 % slower; the hot objects now get `-O3` on the command line.
+All exact: host STATE_HASH and framebuffer hash; melonDS state CRC for FireRed/Seaglass 300 frames. Speed unchanged (melonDS FireRed 36.9 s, Seaglass 60.2 s). IPv4-only Wi-Fi checked in melonDS (DHCP, link 630 ms, PUT with CRC, GET byte-identical); WPA2 runs in the unchanged ARM7 library. Kept: the 16 KB DLDI area (our patcher copies our own DLDI driver into DS-mode children; a flashcart driver can need the full size). Measured trap: with `#pragma GCC optimize("O3")` alone under a global `-Os` the core ran 14 % slower; the hot objects now get `-O3` on the command line.
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 

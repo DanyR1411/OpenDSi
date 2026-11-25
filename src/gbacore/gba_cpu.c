@@ -954,7 +954,14 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                     // at the next one. A loop without I/O reads can only be
                     // woken by an event (IRQ, DMA, frame): skip to it.
                     u32 lim = g->next_event;
-                    u32 obs = g->io_reads != g->spin_ioreads ? gba_obs_dist(g) : 0xFFFFFFFFu;
+                    u32 obs = 0xFFFFFFFFu;
+                    if (g->io_reads != g->spin_ioreads) {
+                        // What the loop read decides what it can see change.
+                        u32 m = g->io_mask;
+                        if (m & 4) obs = gba_obs_dist(g);            // other I/O: all changes
+                        else if (m & 1) obs = gba_line_dist(g, true); // DISPSTAT: HBlank + line
+                        else if (m & 2) obs = gba_line_dist(g, false);// VCOUNT only: line ends
+                    }
                     if (obs < lim) lim = obs;
                     if (g->tick_pending >= obs) {
                         // An observable change is due (no event there now):
@@ -977,6 +984,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
                 g->spin_epoch = g->epoch;
                 g->spin_writes = g->mem_writes;
                 g->spin_ioreads = g->io_reads;
+                g->io_mask = 0;
                 g->spin_cpsr = g->cpsr;
                 for (int i = 0; i < 15; i++)
                     g->spin_r[i] = g->r[i];

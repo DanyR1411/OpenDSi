@@ -129,7 +129,9 @@ Exact, but not faster yet: 3.85 M of FireRed's 9.1 M real instructions run nativ
 
 Faults found on the way: (1) without spin skip the VBlank wait loop ran natively (47 M instructions): blocks now end before short backward branches and native stores count `mem_writes`; (2) hash collisions re-filled the code arena: table 8 K -> 32 K entries.
 
-Next: PUSH/POP and BX inline, counted loops inside a block, direct block chaining (no C round trip).
+0.4.1 (melonDS, state CRC = reference for both games): direct block chaining (static and dynamic targets, budget-checked in native code), shared memory stubs (code size per access 40 -> 12 words), PUSH/POP inline (IWRAM stack, `pop {pc}` chains), counted short loops run natively (polling loops stay in the interpreter), blocks whose first access is I/O fall back after 4 misses. Spin skip bound by what the loop read (VCOUNT only: line ends; DISPSTAT: HBlank + line; other I/O: events). DSi measurement pending (see below).
+
+**DSi freeze during the 0.4.1 test (open).** After the upload of the shared-stub build the DSi stopped answering (no link for > 6 min, no CRASH.LOG entry pulled yet). The same build passes in melonDS with exact CRCs. The Mac tool closed the link during the run (its wait was shorter than the run), so the DSi made TCP reconnect attempts during ROM reads; a DSi-only translator fault is also possible. Next step: power cycle, pull the logs, then decide. Until then no device runs.
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 

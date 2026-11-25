@@ -212,6 +212,18 @@ GBA_HOT u32 gba_obs_dist(gba_t *g)
     return d ? d : 1;
 }
 
+// Cycles to the next line end, or to the next HBlank start too. A loop that
+// reads only VCOUNT (or DISPSTAT) sees nothing else change.
+GBA_HOT u32 gba_line_dist(gba_t *g, bool hblank)
+{
+    u16 stat = IO16(g, 0x004);
+    if (!(stat & 2) && g->line_cycle >= CYC_HDRAW)
+        return 1;
+    if (hblank && !(stat & 2))
+        return CYC_HDRAW - g->line_cycle;
+    return CYC_LINE - g->line_cycle;
+}
+
 GBA_HOT u32 gba_event_dist(gba_t *g)
 {
     u16 stat = IO16(g, 0x004);
@@ -281,6 +293,7 @@ GBA_HOT bool gba_irq_pending(gba_t *g)
 static u16 io_read16(gba_t *g, u32 off)
 {
     off &= 0x3FE;
+    g->io_mask |= off == 0x004 ? 1 : off == 0x006 ? 2 : 4;
     if (off >= 0x100 && off < 0x110 && !(off & 2)) {        // timer counter
         int n = (off - 0x100) >> 2;
         g->epoch++;                                         // value changes with time

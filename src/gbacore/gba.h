@@ -54,6 +54,8 @@ typedef struct gba_s {
     u32 cpsr;
     u32 spsr;
     u32 epoch, mem_writes, io_reads;   // spin-skip guards (near the start: short offsets)
+    u32 jit_dyn_n, jit_dyn_cyc, jit_dyn_lim;  // chained native blocks: counts and cycle limit
+    u32 io_mask;           // I/O read classes since the last spin snapshot: 1 DISPSTAT, 2 VCOUNT, 4 other
     u32 bank_r13[6], bank_r14[6], bank_spsr[6];   // usr/sys, fiq, irq, svc, abt, und
     u32 fiq_r8_12[5], usr_r8_12[5];
     bool halted;
@@ -136,7 +138,8 @@ void gba_write16(gba_t *g, u32 a, u16 v);
 void gba_write32(gba_t *g, u32 a, u32 v);
 void gba_tick(gba_t *g, u32 cycles);
 u32  gba_event_dist(gba_t *g);
-u32  gba_obs_dist(gba_t *g);    // cycles to the next change visible by an I/O read  // cycles to the next video/timer event (>= 1)
+u32  gba_obs_dist(gba_t *g);    // cycles to the next change visible by an I/O read
+u32  gba_line_dist(gba_t *g, bool hblank);  // cycles to the next line end (or HBlank start)  // cycles to the next video/timer event (>= 1)
 void gba_sync(gba_t *g);        // give pending cycles to gba_tick now       // video, timers, DMA timing, IRQ flags
 bool gba_irq_pending(gba_t *g);
 

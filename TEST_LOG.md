@@ -189,6 +189,8 @@ FireRed/Seaglass reference (state hash, 300/1800 frames) unchanged by all fixes;
 | Paged ROM (DSi mode) vs flat | same state hash (d8046ffc at 12,000 frames) |
 | Host time | 4.8 s for 12,000 frames |
 
+**DSi (0.4.0 + key input, 2026-11-25 14:55):** Lazarus 1800 frames (intro + title, no input): **18.0 fps**, state_crc **e488b4cd = host (EXACT)**; 96.2 M GBA instructions, real 99.5 s, of which render 14.0 s, halt 16.9 s, sync 1.1 s, page misses 0.5 s (50). Save scan 2.1 s (32 MB). FireRed 300 regression: 28.3 fps, CRC 54246bc8 EXACT. Few instructions per frame (53 k vs FireRed 194 k) but slower: the time goes to per-scanline work (render about 7.8 ms per frame, HBlank events while halted), not to the CPU. Next target.
+
 Core change: KEYINPUT now comes from `g->keys` (was fixed "no key"). A stall at "Come, let's get inside." was a probe bug (key script cut at 1024 chars), not a core bug.
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)

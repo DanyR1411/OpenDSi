@@ -10,7 +10,7 @@
 // The large memories are allocated once and reused for every run: repeated
 // large malloc/free fragmented the DSi heap (measured: out_of_memory on the
 // third run in one session).
-static u8 *pool_ewram, *pool_iwram, *pool_vram, *pool_sram, *pool_bios;
+static u8 *pool_ewram, *pool_iwram, *pool_vram, *pool_sram, *pool_bios, *pool_scratch;
 
 bool gba_mem_alloc(gba_t *g)
 {
@@ -19,10 +19,11 @@ bool gba_mem_alloc(gba_t *g)
     if (!pool_vram)  pool_vram  = aligned_alloc(32, GBA_VRAM_SIZE);
     if (!pool_sram)  pool_sram  = aligned_alloc(32, GBA_SRAM_SIZE);
     if (!pool_bios)  pool_bios  = aligned_alloc(32, GBA_BIOS_SIZE);
-    if (!pool_ewram || !pool_iwram || !pool_vram || !pool_sram || !pool_bios)
+    if (!pool_scratch) pool_scratch = aligned_alloc(32, GBA_SCRATCH_SIZE);
+    if (!pool_ewram || !pool_iwram || !pool_vram || !pool_sram || !pool_bios || !pool_scratch)
         return false;
     g->ewram = pool_ewram; g->iwram = pool_iwram; g->vram = pool_vram;
-    g->sram = pool_sram; g->bios = pool_bios;
+    g->sram = pool_sram; g->bios = pool_bios; g->scratch = pool_scratch;
     memset(g->ewram, 0, GBA_EWRAM_SIZE);
     memset(g->iwram, 0, GBA_IWRAM_SIZE);
     memset(g->vram, 0, GBA_VRAM_SIZE);
@@ -33,7 +34,7 @@ bool gba_mem_alloc(gba_t *g)
 
 void gba_mem_free(gba_t *g)
 {
-    g->ewram = g->iwram = g->vram = g->sram = g->bios = NULL;   // pool stays
+    g->ewram = g->iwram = g->vram = g->sram = g->bios = g->scratch = NULL;   // pool stays
 }
 
 #define CYC_LINE   1232

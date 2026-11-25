@@ -133,6 +133,18 @@ Faults found on the way: (1) without spin skip the VBlank wait loop ran natively
 
 **DSi freeze during the 0.4.1 test (open).** After the upload of the shared-stub build the DSi stopped answering (no link for > 6 min, no CRASH.LOG entry pulled yet). The same build passes in melonDS with exact CRCs. The Mac tool closed the link during the run (its wait was shorter than the run), so the DSi made TCP reconnect attempts during ROM reads; a DSi-only translator fault is also possible. Next step: power cycle, pull the logs, then decide. Until then no device runs.
 
+## 1e. Memory and Size (2026-11-25)
+
+| Item | Before | After | How |
+|---|---|---|---|
+| ARM9 static BSS | 418.9 KB | **22.9 KB** | LZ77 window 256 KB -> 4 KB (12-bit displacement); directory list packed on the heap (was 49.7 KB fixed); scan buffer, autorun lines, JIT PoC: temporary heap; one 4 KB Wi-Fi transfer buffer (was 2 x 16 KB); LZ77 window + renderer OAM list share one 4 KB GBA scratch buffer (pool, allocated only when a GBA game runs); OAM entry 26 -> 14 bytes |
+| ARM9 code | 262.8 KB | **239.8 KB** | cold code -Os, hot core objects -O3 per object; dev tools only with `make DEV=1`; one CRC-32 (64-byte nibble table) |
+| ARM7 code | 55.0 KB | **50.5 KB** | no sound / camera FIFO services (not used) |
+| `OpenDSi.nds` | 346.6 KB | **318.5 KB** | (less for Unlaunch to load at each boot) |
+| GBA heap pool | 544 KB | **532 KB** | HLE BIOS 16 KB -> 256 B (other BIOS reads are 0, unchanged), + 4 KB scratch |
+
+All exact: host STATE_HASH and framebuffer hash; melonDS state CRC for FireRed/Seaglass 300 frames. Speed unchanged (melonDS FireRed 36.9 s, Seaglass 60.2 s). Measured trap: with `#pragma GCC optimize("O3")` alone under a global `-Os` the core ran 14 % slower; the hot objects now get `-O3` on the command line.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

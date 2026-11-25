@@ -99,12 +99,15 @@ static void affine_line(const gba_t *g, int bg, int y, u16 *line, u8 *prio, int 
 static const u8 obj_w[3][4] = { {8,16,32,64}, {16,32,32,64}, {8,8,16,32} };
 static const u8 obj_h[3][4] = { {8,16,32,64}, {8,8,16,32}, {16,32,32,64} };
 
+// One decoded OAM entry: 14 bytes (128 fit in the 4 KB scratch buffer).
+// Affine objects keep the group index; parameters are read from OAM.
 typedef struct {
-    s16 ox, oy, bw, bh;
-    u8 w, h, pr, pb, c256, aff, hf, vf;
+    s16 ox, oy;
+    u8 bw, bh, w, h;
     u16 tile;
-    s16 pa, pbm, pc, pd;
+    u8 pr, pb, flags, grp;           // flags: 1 c256, 2 affine, 4 hflip, 8 vflip
 } obj_t;
+_Static_assert(sizeof(obj_t) * 128 <= GBA_SCRATCH_SIZE, "OAM list");
 
 static int decode_objs(const gba_t *g, obj_t *list)
 {
@@ -123,17 +126,9 @@ static int decode_objs(const gba_t *g, obj_t *list)
         int oy = a0 & 0xFF; if (oy >= 160) oy -= 256;
         int ox = a1 & 0x1FF; if (ox >= 240) ox -= 512;
         o->ox = (s16)ox; o->oy = (s16)oy;
-        o->c256 = (a0 & 0x2000) != 0;
         o->tile = a2 & 0x3FF; o->pr = (a2 >> 10) & 3; o->pb = a2 >> 12;
-        o->aff = aff; o->hf = (a1 & 0x1000) != 0; o->vf = (a1 & 0x2000) != 0;
-        o->pa = 256; o->pbm = 0; o->pc = 0; o->pd = 256;
-        if (aff) {
-            int grp = (a1 >> 9) & 31;
-            o->pa  = *(const s16 *)&g->oam[grp * 32 + 6];
-            o->pbm = *(const s16 *)&g->oam[grp * 32 + 14];
-            o->pc  = *(const s16 *)&g->oam[grp * 32 + 22];
-            o->pd  = *(const s16 *)&g->oam[grp * 32 + 30];
-        }
+        o->flags = ((a0 & 0x2000) ? 1 : 0) | (aff ? 2 : 0) | ((a1 & 0x1000) ? 4 : 0) | ((a1 & 0x2000) ? 8 : 0);
+        o->grp = (a1 >> 9) & 31;
     }
     return n;
 }
@@ -147,33 +142,37 @@ static void obj_line(const gba_t *g, const obj_t *list, int n, int y, u16 *line,
         const obj_t *o = &list[k];
         if (y < o->oy || y >= o->oy + o->bh) continue;
         int w = o->w, h = o->h, p = o->pr * 2;
-        int stride = o->c256 ? (map1d ? w / 4 : 32) : (map1d ? w / 8 : 32);
-        u32 pal = o->c256 ? 256 : 256 + o->pb * 16;
+        bool c256 = o->flags & 1;
+        int stride = c256 ? (map1d ? w / 4 : 32) : (map1d ? w / 8 : 32);
+        u32 pal = c256 ? 256 : 256 + o->pb * 16;
         int x0 = o->ox < 0 ? -o->ox : 0;
         int x1 = o->bw; if (o->ox + x1 > W) x1 = W - o->ox;
-        if (o->aff) {
+        if (o->flags & 2) {
+            const u8 *pm = &g->oam[o->grp * 32];
+            s16 pa = *(const s16 *)(pm + 6), pbm = *(const s16 *)(pm + 14);
+            s16 pc = *(const s16 *)(pm + 22), pd = *(const s16 *)(pm + 30);
             int cy = (y - o->oy) - o->bh / 2;
             for (int bx = x0; bx < x1; bx++) {
                 int cx = bx - o->bw / 2;
-                int sx = ((o->pa * cx + o->pbm * cy) >> 8) + w / 2;
-                int sy = ((o->pc * cx + o->pd * cy) >> 8) + h / 2;
+                int sx = ((pa * cx + pbm * cy) >> 8) + w / 2;
+                int sy = ((pc * cx + pd * cy) >> 8) + h / 2;
                 if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue;
-                int t = o->c256 ? o->tile + (sy >> 3) * stride + (sx >> 3) * 2
+                int t = c256 ? o->tile + (sy >> 3) * stride + (sx >> 3) * 2
                                 : o->tile + (sy >> 3) * stride + (sx >> 3);
                 u32 addr = obase + (t & 0x3FF) * 32;
-                u32 ci = o->c256 ? vram[(addr + (sy & 7) * 8 + (sx & 7)) % GBA_VRAM_SIZE]
+                u32 ci = c256 ? vram[(addr + (sy & 7) * 8 + (sx & 7)) % GBA_VRAM_SIZE]
                                  : (vram[(addr + (sy & 7) * 4 + (sx & 7) / 2) % GBA_VRAM_SIZE] >> ((sx & 1) * 4)) & 15;
                 if (ci) PUT(o->ox + bx, pal16(g, pal + ci), p);
             }
         } else {
             int sy = y - o->oy;
-            if (o->vf) sy = h - 1 - sy;
+            if (o->flags & 8) sy = h - 1 - sy;
             int rowt = o->tile + (sy >> 3) * stride;
             for (int bx = x0; bx < x1; bx++) {
-                int sx = o->hf ? w - 1 - bx : bx;
-                int t = o->c256 ? rowt + (sx >> 3) * 2 : rowt + (sx >> 3);
+                int sx = (o->flags & 4) ? w - 1 - bx : bx;
+                int t = c256 ? rowt + (sx >> 3) * 2 : rowt + (sx >> 3);
                 u32 addr = obase + (t & 0x3FF) * 32;
-                u32 ci = o->c256 ? vram[(addr + (sy & 7) * 8 + (sx & 7)) % GBA_VRAM_SIZE]
+                u32 ci = c256 ? vram[(addr + (sy & 7) * 8 + (sx & 7)) % GBA_VRAM_SIZE]
                                  : (vram[(addr + (sy & 7) * 4 + (sx & 7) / 2) % GBA_VRAM_SIZE] >> ((sx & 1) * 4)) & 15;
                 if (ci) PUT(o->ox + bx, pal16(g, pal + ci), p);
             }
@@ -200,7 +199,7 @@ void gba_render(const gba_t *g, u16 *fb, int stride, u16 or_mask)
         }
         return;
     }
-    static obj_t objs[128];
+    obj_t *objs = (obj_t *)g->scratch;              // shared scratch (no static memory)
     int nobj = (dc & 0x1000) ? decode_objs(g, objs) : 0;
     u16 bc = IO16(g, 0x50);
     int eff = (bc >> 6) & 3, ey = IO16(g, 0x54) & 31;

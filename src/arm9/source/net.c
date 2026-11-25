@@ -184,7 +184,7 @@ static bool recv_exact(void *dst, size_t len)
 #define crc32_update(c, p, n) odsi_crc32((c), (p), (n))
 
 // One transfer buffer for GET and PUT (never used at the same time).
-static uint8_t xfer_buf[8192];           // 8 KB: TCP segments are ~1.5 KB
+static uint8_t xfer_buf[4096];           // 4 KB: TCP segments are ~1.5 KB
 
 // ----------------------------------------------------------- commands --
 

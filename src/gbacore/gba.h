@@ -80,6 +80,7 @@ typedef struct gba_s {
     u8 oam[1024] __attribute__((aligned(4)));
     u8 *sram;             // 128 * 1024 bytes, separate buffer (gba_mem_alloc)   // flash 1M max
     u8 *bios;             // GBA_BIOS_SIZE bytes: synthetic HLE BIOS (IRQ stub only)
+    u8 *scratch;          // GBA_SCRATCH_SIZE: temporary (LZ77 window, renderer OAM list)
 
     // flash state machine
     int flash_state;
@@ -164,6 +165,7 @@ typedef u16 __attribute__((may_alias, aligned(2))) u16a;
 #define GBA_IWRAM_SIZE (32 * 1024)
 #define GBA_VRAM_SIZE  (96 * 1024)
 #define GBA_SRAM_SIZE  (128 * 1024)
+#define GBA_SCRATCH_SIZE 4096     // LZ77 and the renderer never run at the same time
 #define GBA_BIOS_SIZE  256          // HLE BIOS: IRQ stub only; the rest of 0x0000-0x3FFF reads 0
 
 // The large memories are separate buffers, so the core struct (registers,

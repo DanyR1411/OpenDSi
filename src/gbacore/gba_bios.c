@@ -67,8 +67,9 @@ static void lz77(gba_t *g, u32 src, u32 dst, bool vram)
     src += 4;
     out_t o = { g, dst, vram, 0, 0 };
     // Keep a copy of output for back-references (VRAM writes are 16-bit).
-    // GBA LZ77: displacement <= 4096, so a 4 KB ring is enough (was 256 KB).
-    static u8 win[0x1000];
+    // GBA LZ77: displacement <= 4096, so a 4 KB ring is enough (was 256 KB
+    // of static memory); it lives in the shared GBA scratch buffer.
+    u8 *win = g->scratch;
     while (done < size) {
         u8 flags = gba_read8(g, src++);
         for (int i = 0; i < 8 && done < size; i++, flags <<= 1) {

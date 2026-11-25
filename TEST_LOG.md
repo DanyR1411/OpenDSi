@@ -323,6 +323,20 @@ Now: pitch = GBA rate; the emulator refills the buffer instead: an early frame s
 | speed-following pitch | 58 % | 2591 | 44 | 7064 / 1536 / - | exact |
 | **audio-driven pacing** | **97 %** | 270 | 48 | 6575 / 1896 / 129 | exact |
 
+## 1q. Night Session: Exactness Hunt, FIFO Code Ring, Translator Cost (2026-11-25/26)
+
+**Late frames come from translation spikes.** Per-second windows below 59 fps (FireRed bench): 1718 ms of 1986 ms over budget was translation (about 0.5 ms per block), SD 374 ms.
+
+**Translation queue (translate in idle time): removed.** A queue drained before the VBlank looked worse, but that measurement was invalid: straight-line Thumb translation had stayed off after a bisection step. Not pursued further (idle time is short in heavy scenes anyway).
+
+**Exactness hunt (DEV tools, kept):** `MEMHASH` (state hash every 60 frames vs the Mac core), `MEMHASH2 lo hi` (per frame, per region: registers, cycles, EWRAM, IWRAM, I/O, palette, VRAM, OAM), `IWDUMP f` (IWRAM to SD), `TRACEW lo hi` (IRQ entries, spin skips, native runs), `XLMASK` (switch off ARM/Thumb/literals/PUSH-POP/BL/hi-reg translation), `XL_OVERSHOOT` check. Chain of evidence: first divergence frame 1205, IWRAM only, a saved return address in the IRQ frame 3 instructions apart, spin skip 24044 vs 24043 periods, no budget overshoot, divergence also with all translation off -> the cause was not the translator: in the frame callback an `else if` skipped the scripted buttons whenever a translation was pending. Fixed; window exact again.
+
+**FIFO code ring:** only the oldest 64 KB chunk of code is evicted when the arena is full (was: full flush). Exact (melonDS + DSi bench 656b1297). Bench unchanged (76.2 fps): the ~16,000 translations are new code (intro, Oak, naming, house), not churn.
+
+**Translator cost:** phases (DSi): scan 2.28 s, emit 4.44 s, cache maintenance 0.18 s for 16,031 blocks / 485,437 instructions = about 1900 ARM9 cycles per translated instruction. Warm-cache re-translation is ~75 % of the cold cost (not a cache effect); `-O2 -marm` instead of `-Os` Thumb: no change. MPU check: main RAM is cached and write-buffered (region 6). Host harness `src/tools/xlbench` (the translator compiled on the Mac, fed with the FireRed branch targets): 0.58 us per block; flat profile (decode, classify, emit helpers). A faster translator needs a table-driven emitter; the larger lever is the entry/exit cost (about 18 s per bench run: 4.5 M runs return through C) -> direct block linking (needs safe invalidation with the FIFO ring).
+
+Open: one DSi run stopped at frame 8580 of 8600 with no log after it (radio off; suspected ARM7 stop, the old freeze class); the preceding host script had been cut off mid-run.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

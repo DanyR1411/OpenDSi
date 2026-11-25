@@ -125,6 +125,13 @@ static u32 hash(const u8 *d, size_t n)
 
 static uLong fbh_crc; static unsigned long long fbh_ns; static unsigned fbh_n;
 
+static u32 tr_lo, tr_hi;
+static void on_trace(void *ctx, int kind, u32 a, u32 b, u32 c)
+{
+    probe_t *p = ctx;
+    u32 f = p->g->frames;
+    if (f >= tr_lo && f <= tr_hi) printf("TRC f=%u k=%d a=%08x b=%u c=%u\n", f, kind, a, b, c);
+}
 static const char *key_script;
 static void on_frame(void *ctx, u32 frame)
 {
@@ -168,6 +175,29 @@ static void on_frame(void *ctx, u32 frame)
             for (u32 o = 0; o < 0x56; o += 2) printf(" %02x=%04x", o, IO16(g, o));
             printf("\n");
         }
+    }
+    if (getenv("IWDUMP") && frame == (u32)atoi(getenv("IWDUMP"))) {
+        FILE *f = fopen(getenv("IWDUMPFILE"), "wb");
+        if (f) { fwrite(g->iwram, 1, GBA_IWRAM_SIZE, f); fclose(f); }
+    }
+    if (getenv("MH2LO") && frame >= (u32)atoi(getenv("MH2LO")) && frame <= (u32)atoi(getenv("MH2HI"))) {
+#define CR(p, n) (unsigned long)crc32(crc32(0L, Z_NULL, 0), (const Bytef *)(p), (n))
+        printf("MH2 frame=%u r=%08lx c=%08lx ew=%08lx iw=%08lx io=%08lx pal=%08lx vr=%08lx oam=%08lx\n", frame,
+               CR(g->r, 60), CR(&g->cycles, 8), CR(g->ewram, GBA_EWRAM_SIZE), CR(g->iwram, GBA_IWRAM_SIZE),
+               CR(g->io, sizeof(g->io)), CR(g->pal, sizeof(g->pal)), CR(g->vram, GBA_VRAM_SIZE), CR(g->oam, sizeof(g->oam)));
+#undef CR
+    }
+    if (getenv("MEMHASH") && frame % 60 == 0) {        // same fields/order as the DSi GBA_MH line
+        uLong h = crc32(0L, Z_NULL, 0);
+        h = crc32(h, (const Bytef *)g->r, 15 * 4);
+        h = crc32(h, (const Bytef *)&g->cycles, sizeof(g->cycles));
+        h = crc32(h, g->ewram, GBA_EWRAM_SIZE);
+        h = crc32(h, g->iwram, GBA_IWRAM_SIZE);
+        h = crc32(h, g->io, sizeof(g->io));
+        h = crc32(h, g->pal, sizeof(g->pal));
+        h = crc32(h, g->vram, GBA_VRAM_SIZE);
+        h = crc32(h, g->oam, sizeof(g->oam));
+        printf("MH frame=%u mh=%08lx\n", frame, (unsigned long)h);
     }
     if (snap_list[0]) {
         char key[16];
@@ -278,6 +308,7 @@ int main(int argc, char **argv)
     printf("PROBE_BEGIN rom=%s size=%ld title=%.12s code=%.4s frames=%u\n", argv[1], size,
            (char *)(g.rom ? g.rom : backing) + 0xA0, (char *)(g.rom ? g.rom : backing) + 0xAC, frames);
     key_script = getenv("KEYS");
+    if (getenv("TRACEW")) { tr_lo = (u32)atoi(getenv("TRACEW")); tr_hi = (u32)atoi(strchr(getenv("TRACEW"), ',') + 1); g.on_trace = on_trace; }
     gba_run(&g, frames, 4000000000ull);
     printf("PROBE_END stop=%s pc=%08x opcode=%08x thumb=%d mode=%02x text=\"%s\" frames=%u "
            "instructions=%llu io_writes=%u dispcnt_changes=%u forced_blank_frames=%u "

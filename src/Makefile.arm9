@@ -138,6 +138,9 @@ CXXFLAGS	:= $(WARNFLAGS) $(INCLUDEFLAGS) $(DEFINES) \
 # measured: the core ran 14 % slower). Target-specific: the last -O wins.
 $(BUILDDIR)/gbacore/%.c.o: CFLAGS += -O3
 $(BUILDDIR)/arm9/source/gba_run.c.o: CFLAGS += -O3
+# Translator: runs ~16k times per FireRed benchmark; -Os Thumb made it ~1900 cycles
+# per translated instruction (TEST_LOG 1q).
+$(BUILDDIR)/arm9/source/xlate.c.o: CFLAGS += -O2 -marm
 
 LDFLAGS		:= $(ARCH) $(LIBDIRSFLAGS) -Wl,-Map,$(MAP) $(DEFINES) \
 		   -Wl,--start-group $(LIBS) -Wl,--end-group -specs=$(SPECS) \

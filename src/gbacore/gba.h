@@ -143,6 +143,8 @@ typedef struct gba_s {
     // the slot), bits 0-3 = state: 1..XL_HOT taken-branch count, XL_NEVER: do
     // not call the translator, XL_RUN: a block exists, call it.
     u8 xl_hot[1024];
+    // Debug trace (DEV/probe): IRQ entries, spin skips, native runs. NULL = off.
+    void (*on_trace)(void *ctx, int kind, u32 a, u32 b, u32 c);
 } gba_t;
 
 #define XL_HOT 12

@@ -72,12 +72,20 @@ typedef struct {
 #endif
 } ablock_t;
 
-typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; } jita_stats_t;
+typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; } jita_stats_t;
 jita_stats_t jita_stats;
 
 static u32 *arena;
 static gba_t *xg;                       // core (for the hotness filter reset)
 static u32 aused;
+// Code ring (FIFO): [ring_lo, RING_END). Blocks are written at aused; the
+// region [aused, evict_pos) holds no live block. When room runs out, the
+// oldest 64 KB chunk is evicted (its blocks forgotten), not the whole arena:
+// hot blocks survive (full flushes re-translated everything: stutter).
+#define RING_END (A_ARENA_WORDS - 64)
+#define EVICT_CHUNK (16 * 1024)          // words (64 KB)
+#define BLOCK_MAX_WORDS 1300             // largest block incl. literals and source copy
+static u32 ring_lo, evict_pos;
 static ablock_t *atab;
 static u32 *stub_ld[4], *stub_st[4], *rstub;            // in ITCM when it fits
 // Free ITCM tail (after the linked ITCM code; no bytes in the .nds): the
@@ -398,6 +406,12 @@ enum { AND, EOR, SUB, RSB, ADD, ADC, SBC, RSC, TST, TEQ, CMP, CMN, ORR, MOV, BIC
 #define HALF_R(L, sh, rn, rd, rm) (0xE1800090 | ((L) << 20) | ((rn) << 16) | ((rd) << 12) | ((sh) << 5) | (rm))
 
 static const gba_t *tg;                 // for ROM literal reads during translation
+#ifdef ODSI_DEV
+u32 xl_mask;   // XLMASK bisect: 1 no ARM, 2 no Thumb, 4 no ROM literal const, 8 no PUSH/POP/LDM/STM, 16 no BL, 32 no hi-reg ops
+#define XM(b) (xl_mask & (b))
+#else
+#define XM(b) 0
+#endif
 
 static bool rom_word(const gba_t *g, u32 a, u32 *out)
 {
@@ -468,6 +482,7 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
             case 0xF: a = DPR(MVN, 1, 0, rd, rs, 0, 0); break;
             }
         } else {                                              // hi registers / BX
+            if (XM(32)) return K_NO;
             u32 hd = (op & 7) | ((op >> 4) & 8), hs = (op >> 3) & 15;
             switch ((op >> 8) & 3) {
             case 0: if (hd == 15) return K_NO; a = DPR(ADD, 0, hd, hd, hs, 0, 0); break;
@@ -479,7 +494,7 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
         break;
     case 0x09: {                                              // LDR rd, [pc, #imm]
         u32 addr = ((pc + 4) & ~3u) + (op & 0xFF) * 4, v;
-        if (rom && rom_word(tg, addr, &v)) { k = K_CONST; r->rd = (u8)r8; r->aux = v; r->extra = 2; }
+        if (rom && !XM(4) && rom_word(tg, addr, &v)) { k = K_CONST; r->rd = (u8)r8; r->aux = v; r->extra = 2; }
         else { a = LDST_I(1, 0, 15, r8, (op & 0xFF) * 4); r->pcv = (pc + 4) & ~3u; k = K_LDST; r->extra = 2; }
         break;
     }
@@ -511,6 +526,7 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
         if ((op & 0xFF00) == 0xB000) {                        // ADD/SUB sp, #imm
             a = DPI((op & 0x80) ? SUB : ADD, 0, 13, 13, (15 << 8) | (op & 0x7F));
         } else if ((op & 0xF600) == 0xB400) {                 // PUSH / POP
+            if (XM(8)) return K_NO;
             u32 list = op & 0xFF, R = (op >> 8) & 1;
             if (!list && !R) return K_NO;
             k = (op & 0x800) ? K_POP : K_PUSH;
@@ -520,6 +536,7 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
         } else return K_NO;
         break;
     case 0x18: case 0x19: {                                   // STMIA / LDMIA
+        if (XM(8)) return K_NO;
         u32 list = op & 0xFF;
         if (!list) return K_NO;
         k = (op & 0x800) ? K_LDM : K_STM;
@@ -548,6 +565,7 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
         break;
     }
     case 0x1E: {                                              // BL pair
+        if (XM(16)) return K_NO;
         if (i + 1 >= nsrc || (src[i + 1] >> 11) != 0x1F) return K_NO;
         u32 hi = pc + 4 + (u32)(((s32)(op << 21)) >> 9);
         u32 t = (hi + ((src[i + 1] & 0x7FF) << 1)) & ~1u;
@@ -874,6 +892,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     bool thumb = key & 1;
     u32 start = key & ~1u;
     u32 unit = thumb ? 2 : 4;
+    if ((thumb && XM(2)) || (!thumb && XM(1))) { b->bad = 1; return true; }
     bool rom = (start >> 24) >= 8;
     const void *src;
     u32 nunits;
@@ -891,6 +910,9 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         nunits = maxb / unit;
         if (nunits > AMAX + 1) nunits = AMAX + 1;
     }
+#ifdef ODSI_DEV
+    u32 tp0 = cpuGetTiming();
+#endif
     int nr;
     if (thumb) {                                             // fixed mapping: one scan
         memset(hmap, NOMAP, sizeof(hmap));
@@ -924,6 +946,11 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
             if (rec[i].kind == K_B && rec[i].aux >= start && rec[i].aux <= rec[i].pc) loop = true;
         if (!loop && (!XL_THUMB_STRAIGHT || nr < XL_THUMB_MIN)) { b->bad = 1; return true; }
     }
+#ifdef ODSI_DEV
+    u32 tp1 = cpuGetTiming();
+    jita_stats.t_scan += tp1 - tp0;
+    jita_stats.recs += nr;
+#endif
     memset(target, 0, sizeof(target));
     memset(rec_at, -1, sizeof(rec_at));
     for (int i = 0; i < nr; i++) rec_at[(rec[i].pc - start) / unit] = (s8)i;
@@ -935,7 +962,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     // word past the last one written). At the end of ITCM that is no memory
     // (data abort, found with melonDS + GDB).
     if (to_itcm) { cb = itcm_base + itcm_used; climit = itcm_used + 8 < itcm_words ? itcm_words - itcm_used - 8 : 0; }
-    else { cb = arena + aused; climit = A_ARENA_WORDS - 64 - aused; }
+    else { cb = arena + aused; climit = evict_pos - aused - 8; }   // 8 words slack: live code behind evict_pos
     cn = 0; nlit = 0; ovf = false; nmiss = 0; nfwd = 0; pn = px = 0;
     if (thumb) {
         epi_abs = tx_exit;                                   // body only (shared entry/exit)
@@ -1061,8 +1088,15 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     } else {
         aused += cn;
         jita_stats.words = aused;
+#ifdef ODSI_DEV
+        u32 tp2 = cpuGetTiming();
+        jita_stats.t_emit += tp2 - tp1;
+#endif
         DC_FlushRange(cb, cn * 4);
         IC_InvalidateRange(cb, code_words * 4);
+#ifdef ODSI_DEV
+        jita_stats.t_cache += cpuGetTiming() - tp2;
+#endif
     }
     return true;
 }
@@ -1108,6 +1142,8 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     E(0xE1A0000B);                      // mov r0, r11
     E(0xE8BD8FF0);                      // pop {r4-r11, pc}
     aused = cn;
+    ring_lo = aused;
+    evict_pos = RING_END;
     DC_FlushRange(arena, aused * 4);
     IC_InvalidateRange(arena, aused * 4);
     jita_stats.flushes++;
@@ -1118,6 +1154,21 @@ typedef u32 (*tentry_fn)(gba_t *g, u32 *code);
 static u32 exit_pc[16], exit_n[16];
 
 static inline u32 hslot(u32 key) { return ((key >> 1) ^ (key >> 13)) & ((1u << A_HASH_BITS) - 1); }
+
+// Room for one more block at aused: evict the oldest chunk(s) ahead.
+static void ensure_room(void)
+{
+    while (evict_pos - aused < BLOCK_MAX_WORDS) {
+        if (evict_pos >= RING_END) { aused = ring_lo; evict_pos = ring_lo; }   // wrap
+        u32 lo = evict_pos, hi = lo + EVICT_CHUNK;
+        if (hi > RING_END) hi = RING_END;
+        const u32 *clo = arena + lo, *chi = arena + hi;
+        for (u32 i = 0; i < (1u << A_HASH_BITS); i++)
+            if (atab[i].code >= clo && atab[i].code < chi) { atab[i].code = NULL; atab[i].hits = 0; }
+        evict_pos = hi;
+        jita_stats.flushes++;
+    }
+}
 
 // Block for key (pc | thumb), translated when hot; NULL if none can run.
 __attribute__((section(".itcm.text.jita"), target("arm"), noinline))
@@ -1148,9 +1199,22 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 #ifdef ODSI_DEV
     u32 t0 = cpuGetTiming();
 #endif
+    ensure_room();
     bool ok = xtranslate(g, key, b, false);
 #ifdef ODSI_DEV
-    jita_stats.xl_us += (cpuGetTiming() - t0) / (BUS_CLOCK / 1000000);
+    u32 cold = cpuGetTiming() - t0;
+    jita_stats.xl_us += cold / (BUS_CLOCK / 1000000);
+    if (ok && b->code && (jita_stats.blocks & 255) == 0) {   // warm-cache cost of the same block
+        ablock_t tmp = *b;
+        u32 keep_used = aused, keep_words = jita_stats.words, keep_blocks = jita_stats.blocks;
+        u32 tw = cpuGetTiming();
+        for (int i = 0; i < 8; i++) { aused = (u32)(b->code - arena); xtranslate(g, key, &tmp, false); }
+        u32 warm = (cpuGetTiming() - tw) / 8;
+        aused = keep_used; jita_stats.words = keep_words; jita_stats.blocks = keep_blocks;
+        // the block itself is rewritten identically in place: still valid
+        TRAPLOG("XL_WARM", "key=%08lx cold_us=%lu warm_us=%lu", (unsigned long)key,
+                (unsigned long)(cold / (BUS_CLOCK / 1000000)), (unsigned long)(warm / (BUS_CLOCK / 1000000)));
+    }
 #endif
     if (!ok) {
         arena_reset();
@@ -1211,6 +1275,16 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         u32 v = g->jit_dyn_n, n = v & 0xFFFF;
         if (!n) break;                                           // first instruction missed
         tn += n; tx += v >> 16;
+        if (g->on_trace) g->on_trace(g->ctx, 3, pc | t, n, v >> 16);
+#ifdef ODSI_DEV
+        if (tn + tx > avail - 1 || tn > left - 1) {         // budget overshoot: must never happen
+            static int shown;
+            if (shown++ < 20)
+                TRAPLOG("XL_OVERSHOOT", "key=%08lx n=%lu x=%lu run_cyc=%lu avail=%lu left=%lu maxc=%u lim_was=%lu chain=%d",
+                        (unsigned long)(pc | t), (unsigned long)n, (unsigned long)(v >> 16), (unsigned long)(tn + tx),
+                        (unsigned long)avail, (unsigned long)left, b->maxc, (unsigned long)(g->jit_dyn_lim >> 16), chain);
+        }
+#endif
         if (b->store) g->mem_writes++;
 #ifdef XL_PROF
         jita_stats.runs++;

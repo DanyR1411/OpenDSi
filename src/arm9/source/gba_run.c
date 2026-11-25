@@ -43,12 +43,19 @@ typedef struct {
 } run_t;
 
 static run_t *R;
+#ifdef ODSI_DEV
+#define XL_BLOCKS jita_stats.blocks
+#define XL_MS (jita_stats.xl_us / 1000)
+#else
+#define XL_BLOCKS 0
+#define XL_MS 0
+#endif
 
 bool jita_init(gba_t *g);
 bool gba_jita_on = true;   // block translator, ARM + Thumb (TEST_LOG 1i, 1j), exact
 #ifdef ODSI_DEV
 void jita_log(void);
-typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; } jita_stats_t;
+typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; } jita_stats_t;
 extern jita_stats_t jita_stats;
 #endif
 
@@ -150,6 +157,10 @@ static void save_flush(run_t *r)
 #ifdef ODSI_DEV
 const char *gba_shot_frames;   // SHOTS autorun: ",600,1200,"
 bool gba_no_save;              // NOSAVE autorun: play mode without .sav
+bool gba_memhash;              // MEMHASH autorun: state hash every 60 frames
+u32 gba_mh_lo, gba_mh_hi;      // MEMHASH2 lo hi: per frame, per region
+u32 gba_iwdump;                // IWDUMP frame
+u32 gba_tr_lo, gba_tr_hi;      // TRACEW lo hi: IRQ/spin/native trace
 // Scripted buttons for device tests (autorun KEYS): "BTN@start[/period*count][:len],..."
 // e.g. "A@1900/40*250:4" = A for 4 frames at 1900, 1940, ... (250 times).
 const char *gba_key_script;
@@ -212,6 +223,14 @@ static void play_frame(run_t *r, u32 frame)
     r->last_vbl = gbav_vblanks;
 }
 
+static void on_trace(void *ctx, int kind, u32 a, u32 b, u32 c)
+{
+    run_t *r = ctx;
+    u32 f = r->g->frames;
+    if (f >= gba_tr_lo && f <= gba_tr_hi)
+        TRAPLOG("TRC", "f=%lu k=%d a=%08lx b=%lu c=%lu", (unsigned long)f, kind, (unsigned long)a, (unsigned long)b, (unsigned long)c);
+}
+
 static void on_frame(void *ctx, u32 frame)
 {
     run_t *r = ctx;
@@ -238,17 +257,43 @@ static void on_frame(void *ctx, u32 frame)
         }
     }
 #endif
+#ifdef ODSI_DEV
+    if (gba_iwdump && frame == gba_iwdump) {            // IWDUMP: IWRAM at this frame -> SD
+        FILE *f = fopen(ODSI_DIR "/iwram.bin", "wb");
+        if (f) { fwrite(g->iwram, 1, GBA_IWRAM_SIZE, f); fclose(f); }
+    }
+    if (gba_mh_lo && frame >= gba_mh_lo && frame <= gba_mh_hi) {   // MEMHASH2: per frame, per region
+        TRAPLOG("GBA_MH2", "frame=%lu r=%08lx c=%08lx ew=%08lx iw=%08lx io=%08lx pal=%08lx vr=%08lx oam=%08lx",
+                (unsigned long)frame, (unsigned long)odsi_crc32(0, g->r, 60), (unsigned long)odsi_crc32(0, &g->cycles, 8),
+                (unsigned long)odsi_crc32(0, g->ewram, GBA_EWRAM_SIZE), (unsigned long)odsi_crc32(0, g->iwram, GBA_IWRAM_SIZE),
+                (unsigned long)odsi_crc32(0, g->io, sizeof(g->io)), (unsigned long)odsi_crc32(0, g->pal, sizeof(g->pal)),
+                (unsigned long)odsi_crc32(0, g->vram, GBA_VRAM_SIZE), (unsigned long)odsi_crc32(0, g->oam, sizeof(g->oam)));
+    }
+    if (gba_memhash && frame % 60 == 0) {               // MEMHASH: divergence search vs the Mac core
+        u32 h = 0;
+        h = odsi_crc32(h, g->r, 15 * 4);
+        h = odsi_crc32(h, &g->cycles, sizeof(g->cycles));
+        h = odsi_crc32(h, g->ewram, GBA_EWRAM_SIZE);
+        h = odsi_crc32(h, g->iwram, GBA_IWRAM_SIZE);
+        h = odsi_crc32(h, g->io, sizeof(g->io));
+        h = odsi_crc32(h, g->pal, sizeof(g->pal));
+        h = odsi_crc32(h, g->vram, GBA_VRAM_SIZE);
+        h = odsi_crc32(h, g->oam, sizeof(g->oam));
+        TRAPLOG("GBA_MH", "frame=%lu mh=%08lx", (unsigned long)frame, (unsigned long)h);
+    }
+#endif
     if (frame % 60 == 0) {
         u32 ms = tm_ms() - r->t0;
         TRAPLOG("GBA_FRAME", "frame=%lu real_ms=%lu fps_x10=%lu dispcnt=%04x bldcnt=%04x bldy=%02x "
                 "pc=%08lx instructions=%llu spin_skipped=%llu page_misses=%lu miss_ms=%lu "
-                "render_ms=%lu poll_ms=%lu frame_cb_ms=%lu",
+                "render_ms=%lu poll_ms=%lu frame_cb_ms=%lu xl_blocks=%lu xl_ms=%lu",
                 (unsigned long)frame, (unsigned long)ms,
                 (unsigned long)(ms ? frame * 10000ull / ms : 0), IO16(g, 0), IO16(g, 0x50),
                 IO16(g, 0x54) & 31, (unsigned long)g->r[15],
                 (unsigned long long)g->instructions, (unsigned long long)g->spin_skipped,
                 (unsigned long)r->misses, (unsigned long)r->miss_ms,
-                (unsigned long)r->render_ms, (unsigned long)r->poll_ms, (unsigned long)r->frame_cb_ms);
+                (unsigned long)r->render_ms, (unsigned long)r->poll_ms, (unsigned long)r->frame_cb_ms,
+                (unsigned long)XL_BLOCKS, (unsigned long)XL_MS);
     }
     scanKeys();
     if (r->play) play_frame(r, frame);
@@ -343,6 +388,9 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     g->on_frame = on_frame;
     g->on_poll = on_poll;
     g->prof_ticks = prof_ticks;
+#ifdef ODSI_DEV
+    if (gba_tr_hi) g->on_trace = on_trace;
+#endif
     if (gba_jita_on && !jita_init(g))
         TRAPLOG("GBA_JITA", "init_failed=1");
     memset(g->sram, 0xFF, GBA_SRAM_SIZE);
@@ -408,6 +456,11 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
                 (unsigned long long)jita_stats.tinsns,
                 (unsigned long)(jita_stats.insns ? jita_stats.nat_t * 4 * 10 / jita_stats.insns : 0),
                 (unsigned long)jita_stats.itcm, (unsigned long)jita_stats.itcm_free);
+    if (gba_jita_on)
+        TRAPLOG("GBA_XL_PHASES", "blocks=%lu recs=%lu scan_ms=%lu emit_ms=%lu cache_ms=%lu",
+                (unsigned long)jita_stats.blocks, (unsigned long)jita_stats.recs,
+                (unsigned long)(jita_stats.t_scan / (BUS_CLOCK / 1000)), (unsigned long)(jita_stats.t_emit / (BUS_CLOCK / 1000)),
+                (unsigned long)(jita_stats.t_cache / (BUS_CLOCK / 1000)));
     if (gba_jita_on) jita_log();
 #endif
     out->frames = g->frames;

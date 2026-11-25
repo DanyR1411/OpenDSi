@@ -330,6 +330,7 @@ static bool pc_valid(u32 pc)
 
 static void enter_irq(gba_t *g, u32 next_pc)
 {
+    if (g->on_trace) { gba_fold(g); g->on_trace(g->ctx, 1, next_pc, (u32)g->cycles, g->r[13]); }
     g->epoch++;
     g->bios_last = 0xE25EF004;          // BIOS read value during an IRQ
     u32 old = cpsr_full(g);
@@ -763,6 +764,7 @@ GBA_HOT static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
             u64 room = max_instructions - g->instructions;
             if ((u64)k * n >= room) k = room > n ? (u32)((room - 1) / n) : 0;
             if (k) {
+                if (g->on_trace) g->on_trace(g->ctx, 2, npc, k, C);
                 g->cycles += (u64)k * C;
                 g->instructions += (u64)k * n;
                 g->tick_pending += k * C;

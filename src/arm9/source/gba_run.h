@@ -25,7 +25,11 @@ bool gba_run_probe(const char *path, uint32_t max_frames, int save_type, gba_run
 // Exit: hold L + R + START + SELECT.
 bool gba_play(const char *path, int save_type, uint32_t max_frames, gba_run_result_t *out);  // max 0xFFFFFFFF = endless
 extern const char *gba_key_script;   // DEV: scripted buttons
-extern bool gba_no_save;             // DEV: play mode without .sav load/write
+extern bool gba_no_save;
+extern bool gba_memhash;
+extern uint32_t gba_mh_lo, gba_mh_hi;
+extern uint32_t gba_iwdump;
+extern uint32_t gba_tr_lo, gba_tr_hi;   // DEV: trace window           // DEV: dump IWRAM at this frame   // DEV: per-region hashes per frame in [lo, hi]             // DEV: state hash every 60 frames             // DEV: play mode without .sav load/write
 extern const char *gba_shot_frames;  // DEV: screenshot frames ",600,1200,"
 
 #endif

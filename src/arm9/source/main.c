@@ -203,7 +203,9 @@ static void run_gba_inner(const char *path, bool examine_only, uint32_t frames)
     if (frames) {                                       // test run (autorun GBAPROBE)
         set_msg("Run the GBA core. Push B to stop.");
         draw_top();
+        if (play_wifi_off) net_pause();                 // no Wi-Fi next to SD reads (ARM7 freeze class)
         ok = gba_run_probe(path, frames, st, &r);
+        net_resume();
     } else {                                            // play
         set_msg("Exit: hold L+R+START+SELECT.");
         draw_top();
@@ -318,6 +320,24 @@ static void autorun_one(const char *line)
         play_wifi_off = true;
     else if (!strcmp(line, "WIFIOFF OFF"))
         play_wifi_off = false;
+    else if (!strncmp(line, "XLMASK ", 7)) {
+        extern u32 xl_mask;
+        xl_mask = (u32)atoi(line + 7);
+    }
+    else if (!strncmp(line, "TRACEW ", 7)) {
+        char *sp = strchr(line + 7, ' ');
+        gba_tr_lo = (uint32_t)atoi(line + 7);
+        gba_tr_hi = sp ? (uint32_t)atoi(sp + 1) : gba_tr_lo;
+    }
+    else if (!strncmp(line, "IWDUMP ", 7))
+        gba_iwdump = (uint32_t)atoi(line + 7);
+    else if (!strncmp(line, "MEMHASH2 ", 9)) {
+        char *sp = strchr(line + 9, ' ');
+        gba_mh_lo = (uint32_t)atoi(line + 9);
+        gba_mh_hi = sp ? (uint32_t)atoi(sp + 1) : gba_mh_lo;
+    }
+    else if (!strcmp(line, "MEMHASH"))
+        gba_memhash = true;
     else if (!strcmp(line, "NOSAVE"))
         gba_no_save = true;
     else if (!strncmp(line, "SHOTS ", 6)) {

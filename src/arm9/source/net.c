@@ -426,6 +426,9 @@ static bool ever_linked;   // a link came up in this session
 #define IDLE_MS 90000
 static uint32_t last_rx_ms;
 
+static int connect_timeouts;
+static void connect_fail_reset(void) { connect_timeouts = 0; }
+
 static void connect_failed(int err)
 {
     static int fails;
@@ -450,6 +453,16 @@ static void connect_failed(int err)
         net_retry("static_ip_fallback");
         return;
     }
+    // Silent dead link (seen 2026-11-25: "linked", but no ping answer and
+    // only connect timeouts): after 10 timeouts in a row join the AP again.
+    connect_timeouts = (err == ETIMEDOUT || err == EHOSTUNREACH) ? connect_timeouts + 1 : 0;
+    if (connect_timeouts >= 10) {
+        BOOTLOG("NET", "state=rejoin reason=connect_timeouts n=%d", connect_timeouts);
+        connect_timeouts = 0;
+        net_reinit();
+        net_retry("rejoin");
+        return;
+    }
     st = NS_CONNECT;
     set_status("host not reachable, retry");
     next_try_ms = tm_ms() + RETRY_MS;
@@ -458,6 +471,7 @@ static void connect_failed(int err)
 static void link_up(void)
 {
     unsigned long nb = 0;
+    connect_fail_reset();
     ioctl(sock, FIONBIO, &nb);       // back to blocking I/O for the protocol
     st = NS_LINKED;
     ever_linked = true;

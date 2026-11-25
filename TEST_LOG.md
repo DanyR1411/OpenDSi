@@ -228,7 +228,16 @@ Chaining: entries per run 76 -> about 1,200 GBA instructions (Seaglass: 27,613 -
 | + 4-bit tag per slot | 41.7 | 35.9 | 32.5 | |
 | + word compare instead of memcmp | **43.4** | **36.1** | **32.7** | entry overhead -55 % |
 
-Why straight-line Thumb is not translated: translated code is in main RAM and the ARM9 I-cache is 8 KB; a block entry costs many line fills, while the interpreter runs from ITCM. Loops amortize this, straight code does not. Next: stubs and the hottest blocks in the free ITCM (about 3.6 KB).
+| + stubs in ITCM (free ITCM tail, no .nds bytes) | 43.5 | 36.0 | - | |
+| + hot blocks promoted into ITCM | 43.6 | 36.0 | 32.6 | identical with/without: promotion removed |
+
+**ITCM overflow bug (found and fixed):** with promotion, Seaglass hung in melonDS. GDB (melonDS stub): data abort in `xtranslate`, address r6 + r0 = 0x01008000 = one word past ITCM. After an overflow the emitter stops, but branch fix-ups still patch cb[cn]; the main arena has 64 words of slack, the ITCM region had none. Fix: 8 words of slack. Lesson: my build filter matched "error" in lower case only and hid an assembler "Error:" once, so a DSi run used an old binary; filters are now case-insensitive.
+
+**Release, 1800 frames (DSi, 2026-11-25 17:30):** Lazarus 37.5 fps (e488b4cd exact), Seaglass 45.6 (31eac65b exact), FireRed 47.3 (28b38309 exact). .nds 279.6 KB.
+
+**Network fixes (same day):** (1) idle link 90 s -> close + redial (half-open TCP); (2) 10 connect timeouts in a row -> join the AP again (seen: "linked" with IP, but no ping answer and "host not reachable").
+
+Why straight-line Thumb is not translated: translated code is in main RAM and the ARM9 I-cache is 8 KB; a block entry costs many line fills, while the interpreter runs from ITCM. Loops amortize this, straight code does not. Remaining native cost is mostly data access (GBA RAM in main RAM, stubs); next ideas: inline IWRAM fast path for predictable bases, direct block linking without C, software return stack for Thumb returns.
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 

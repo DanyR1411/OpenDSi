@@ -42,7 +42,7 @@ bool jita_init(gba_t *g);
 bool gba_jita_on = true;   // block translator, ARM + Thumb (TEST_LOG 1i, 1j), exact
 #ifdef ODSI_DEV
 void jita_log(void);
-typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; } jita_stats_t;
+typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; } jita_stats_t;
 extern jita_stats_t jita_stats;
 #endif
 
@@ -249,10 +249,11 @@ bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_resu
                 (unsigned long)jita_stats.words, (unsigned long)(jita_stats.xl_us / 1000),
                 (unsigned long)jita_stats.checks);
     if (gba_jita_on)
-        TRAPLOG("GBA_JITA_TIME", "native_ms=%lu enter_ms=%lu thumb_insns=%llu native_cyc_per_insn_x10=%lu",
+        TRAPLOG("GBA_JITA_TIME", "native_ms=%lu enter_ms=%lu thumb_insns=%llu native_cyc_per_insn_x10=%lu itcm_blocks=%lu itcm_free=%lu",
                 (unsigned long)(jita_stats.nat_t / (BUS_CLOCK / 1000)), (unsigned long)(jita_stats.all_t / (BUS_CLOCK / 1000)),
                 (unsigned long long)jita_stats.tinsns,
-                (unsigned long)(jita_stats.insns ? jita_stats.nat_t * 4 * 10 / jita_stats.insns : 0));
+                (unsigned long)(jita_stats.insns ? jita_stats.nat_t * 4 * 10 / jita_stats.insns : 0),
+                (unsigned long)jita_stats.itcm, (unsigned long)jita_stats.itcm_free);
     if (gba_jita_on) jita_log();
 #endif
     out->frames = g->frames;

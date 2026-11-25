@@ -59,21 +59,33 @@ typedef struct {
     u32 *code;                         // NULL: not translated (yet)
     u32 *src;                          // copy of the source (RAM code)
     u16 nsrc, maxc;                    // source words (0 = ROM, no check), max cycles between checks
-    u16 hits;
-    u8 bad, store;
+    u16 hits;                          // entries before translation, then runs (ITCM promotion)
+    u8 bad, store, itcm;               // itcm: 1 = in ITCM, 2 = no room
 #ifdef ODSI_DEV
     u32 runs, insns;
 #endif
 } ablock_t;
 
-typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; } jita_stats_t;
+typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; } jita_stats_t;
 jita_stats_t jita_stats;
 
 static u32 *arena;
 static gba_t *xg;                       // core (for the hotness filter reset)
 static u32 aused;
 static ablock_t *atab;
-static u32 stub_ld[4], stub_st[4], rstub_ld, rstub_st;
+static u32 *stub_ld[4], *stub_st[4], *rstub;            // in ITCM when it fits
+// Free ITCM tail (after the linked ITCM code; no bytes in the .nds): the
+// stubs run there (called on every native load/store). Hot blocks were
+// also tried there: no measurable gain (TEST_LOG 1j), so blocks stay in RAM.
+extern char __itcm_end[];
+static u32 *itcm_base, itcm_words, itcm_used, itcm_stub_end;
+static u32 climit;                                       // words available at cb
+
+// Drain the write buffer (code written to ITCM: not cached, but buffered).
+__attribute__((target("arm"), noinline)) static void drain_wb(void)
+{
+    asm volatile("mcr p15, 0, %0, c7, c10, 4" :: "r"(0) : "memory");
+}
 
 // ------------------------------------------------------------ emitter ---
 static u32 *cb;
@@ -84,7 +96,7 @@ static int nlit;
 
 static void E(u32 w)
 {
-    if (aused + cn >= A_ARENA_WORDS - 64 || cn >= 1100) { ovf = true; return; }
+    if (cn >= climit || cn >= 1100) { ovf = true; return; }
     cb[cn++] = w;
 }
 
@@ -99,7 +111,7 @@ static void ldr_g(u32 rd, u32 off) { E(0xE59C0000 | (rd << 12) | off); }
 static void str_g(u32 cond, u32 rd, u32 off) { E((cond << 28) | 0x058C0000 | (rd << 12) | off); }
 
 static u32 b_word(u32 cond, u32 from, u32 to) { return (cond << 28) | 0x0A000000 | (((s32)to - (s32)(from + 2)) & 0x00FFFFFF); }
-static u32 bl_abs(u32 to_abs) { return 0xEB000000 | (((s32)to_abs - (s32)(aused + cn + 2)) & 0x00FFFFFF); }
+static u32 bl_abs(const u32 *to) { return 0xEB000000 | (((s32)(to - (cb + cn + 2))) & 0x00FFFFFF); }
 
 // ------------------------------------------------------------- stubs ----
 // Single access. in: r11 = GBA address, lr = return. Hit: r11 = host
@@ -750,7 +762,7 @@ static bool emit_multi(const rec_t *rc)
     u32 hb = get_reg(rb, SA);
     if (kind == K_PUSH) E(0xE240B000 | (hb << 16) | bytes);       // sub r11, Rb, #bytes
     else if (hb != SA) E(0xE1A0B000 | hb);                       // mov r11, Rb
-    E(bl_abs(kind == K_POP || kind == K_LDM ? rstub_ld : rstub_st));
+    E(bl_abs(rstub));
     E(bytes);                                                    // data word for the stub
     add_miss(rc->pc);
     u32 k = 0;
@@ -839,7 +851,7 @@ static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src
     return nr;
 }
 
-__attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, ablock_t *b)
+__attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, ablock_t *b, bool to_itcm)
 {
     bool thumb = key & 1;
     u32 start = key & ~1u;
@@ -891,7 +903,12 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         if (rec[i].kind == K_B && rec[i].aux >= start && rec[i].aux < end)
             for (int j = 0; j < nr; j++) if (rec[j].pc == rec[i].aux) target[j] = 1;
 
-    cb = arena + aused; cn = 0; nlit = 0; ovf = false; nmiss = 0; nfwd = 0; pn = px = 0;
+    // 8 words of slack: after an overflow, fix-ups still patch cb[cn] (one
+    // word past the last one written). At the end of ITCM that is no memory
+    // (data abort, found with melonDS + GDB).
+    if (to_itcm) { cb = itcm_base + itcm_used; climit = itcm_used + 8 < itcm_words ? itcm_words - itcm_used - 8 : 0; }
+    else { cb = arena + aused; climit = A_ARENA_WORDS - 64 - aused; }
+    cn = 0; nlit = 0; ovf = false; nmiss = 0; nfwd = 0; pn = px = 0;
     E(0xE92D4FF0);                      // push {r4-r11, lr}
     E(0xE1A0C000);                      // mov r12, r0
     ldr_g(SB, OFF_NZCV);
@@ -1002,12 +1019,29 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     b->nsrc = (u16)(rom ? 0 : (end - start));                    // bytes to compare
     b->maxc = (u16)maxc;
     b->store = store;
-    aused += cn;
+    b->itcm = to_itcm;
+    b->hits = 0;
     jita_stats.blocks++;
-    jita_stats.words = aused;
-    DC_FlushRange(cb, cn * 4);
-    IC_InvalidateRange(cb, code_words * 4);
+    if (to_itcm) {
+        itcm_used += cn;
+        drain_wb();
+    } else {
+        aused += cn;
+        jita_stats.words = aused;
+        DC_FlushRange(cb, cn * 4);
+        IC_InvalidateRange(cb, code_words * 4);
+    }
     return true;
+}
+
+static void emit_stubs(void)
+{
+    static const u32 am[3] = { 0, 1, 3 };
+    for (int i = 0; i < 3; i++) {
+        stub_ld[am[i]] = cb + cn; emit_stub(true, am[i]);
+        stub_st[am[i]] = cb + cn; emit_stub(false, am[i]);
+    }
+    rstub = cb + cn; emit_rstub();
 }
 
 __attribute__((long_call, noinline)) static void arena_reset(void)
@@ -1015,16 +1049,14 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     aused = 0;
     memset(atab, 0, sizeof(ablock_t) << A_HASH_BITS);
     if (xg) memset(xg->xl_hot, 0, sizeof(xg->xl_hot));
-    cb = arena; cn = 0; nlit = 0; ovf = false;
-    static const u32 am[3] = { 0, 1, 3 };
-    for (int i = 0; i < 3; i++) {
-        stub_ld[am[i]] = cn; emit_stub(true, am[i]);
-        stub_st[am[i]] = cn; emit_stub(false, am[i]);
+    itcm_used = itcm_stub_end;                               // ITCM blocks go too
+    if (!itcm_stub_end) {                                    // stubs in the main arena
+        cb = arena; cn = 0; nlit = 0; ovf = false; climit = A_ARENA_WORDS;
+        emit_stubs();
+        aused = cn;
+        DC_FlushRange(arena, aused * 4);
+        IC_InvalidateRange(arena, aused * 4);
     }
-    rstub_ld = rstub_st = cn; emit_rstub();
-    aused = cn;
-    DC_FlushRange(arena, aused * 4);
-    IC_InvalidateRange(arena, aused * 4);
     jita_stats.flushes++;
 }
 
@@ -1062,7 +1094,7 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 #ifdef ODSI_DEV
     u32 t0 = cpuGetTiming();
 #endif
-    bool ok = xtranslate(g, key, b);
+    bool ok = xtranslate(g, key, b, false);
 #ifdef ODSI_DEV
     jita_stats.xl_us += (cpuGetTiming() - t0) / (BUS_CLOCK / 1000000);
 #endif
@@ -1070,7 +1102,7 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
         arena_reset();
         b = &atab[hslot(key)];
         b->key = key; b->hits = XL_HOT;
-        if (!xtranslate(g, key, b)) { b->bad = 1; b->code = NULL; }
+        if (!xtranslate(g, key, b, false)) { b->bad = 1; b->code = NULL; }
     }
     return b->code ? b : NULL;
 }
@@ -1173,6 +1205,17 @@ bool jita_init(gba_t *g)
     if (!arena || !atab) return false;
     memset(&jita_stats, 0, sizeof(jita_stats));
     xg = g;
+    if (!itcm_stub_end) {
+        u32 lo = ((u32)(uintptr_t)__itcm_end + 31) & ~31u, hi = 0x01008000;
+        if (lo < hi && hi - lo >= 1024) {
+            itcm_base = (u32 *)(uintptr_t)lo; itcm_words = (hi - lo) / 4;
+            cb = itcm_base; cn = 0; nlit = 0; ovf = false; climit = itcm_words - 8;
+            emit_stubs();
+            if (!ovf) itcm_stub_end = cn;
+            drain_wb();
+        }
+    }
+    jita_stats.itcm_free = (itcm_words - itcm_stub_end) * 4;
     arena_reset();
     jita_stats.flushes = 0;
     g->jit_arm = xlate_enter;

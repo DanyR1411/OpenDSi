@@ -370,6 +370,7 @@ int main(int argc, char **argv)
     (void)argc; (void)argv;
     uint32_t t_boot0;
 
+    tm_timer_start();               // T=0 here: the SD init is timed too
     // Video: two text consoles. Dark background, light text.
     video_init();
 
@@ -377,14 +378,17 @@ int main(int argc, char **argv)
     printf("OpenDSi %s\nStart the SD card. Wait.\n", ODSI_VERSION);
 
     bool sd = fatInitDefault();
+    uint32_t fat_ms = tm_ms();
     tm_init(sd);
-    t_boot0 = tm_ms();
+    tm_defer(true);                 // boot lines: one SD write per log
+    t_boot0 = 0;
     crash_init();
     crash_stage = "boot";
 
     nds_check_last_session();   // must run before the new BOOT line
-    BOOTLOG("BOOT", "version=%s mode=%s sd=%d arm9_scfg_ext=%08lx",
-            ODSI_VERSION, isDSiMode() ? "DSi" : "DS", sd,
+    tm_rotate_logs();
+    BOOTLOG("BOOT", "version=%s mode=%s sd=%d sd_init_ms=%lu arm9_scfg_ext=%08lx",
+            ODSI_VERSION, isDSiMode() ? "DSi" : "DS", sd, (unsigned long)fat_ms,
             (unsigned long)(isDSiMode() ? REG_SCFG_EXT : 0));
 
     if (sd) {
@@ -394,28 +398,30 @@ int main(int argc, char **argv)
     }
     read_dir();
     keysSetRepeat(20, 4);
+    crash_stage = "menu";
+    redraw();                       // menu visible before the Wi-Fi init
+    uint32_t menu_ms = tm_ms();
 
     net_start(net_run_request);
-    BOOTLOG("BOOT_DONE", "boot_ms=%lu", (unsigned long)(tm_ms() - t_boot0));
+    BOOTLOG("BOOT_DONE", "boot_ms=%lu menu_ms=%lu", (unsigned long)(tm_ms() - t_boot0),
+            (unsigned long)menu_ms);
     tm_capture_screen_state("boot");
-    // Measured on DSi (2026-11-25): long SD reads during the Wi-Fi join at
-    // boot froze ARM7 (SD and reboot both stopped). Start the autorun only
-    // after the join ends (max 30 s).
-    {
+    tm_defer(false);                // write the boot lines now
+    // Autorun only if a command file exists. Measured on DSi (2026-11-25):
+    // long SD reads during the Wi-Fi join at boot froze ARM7, so wait for
+    // the join to end first (max 30 s). Without the file: no wait.
+    struct stat ast;
+    if (sd && stat(ODSI_DIR "/autorun.txt", &ast) == 0) {
         uint32_t t = tm_ms();
-        // Wait for the full link (or a failure/retry state). Measured
-        // 2026-11-25: a run that started during the TCP connect froze ARM7.
         while (!net_linked() && !net_failed_or_waiting() && tm_ms() - t < 30000) {
             cothread_yield_irq(IRQ_VBLANK);
             net_poll();
             crash_main_beat++;
         }
         BOOTLOG("AUTORUN_GATE", "wait_ms=%lu linked=%d", (unsigned long)(tm_ms() - t), net_linked());
+        autorun();
+        redraw();
     }
-    autorun();
-    crash_stage = "menu";
-
-    redraw();
     uint32_t last_top = 0;
     while (1) {
         cothread_yield_irq(IRQ_VBLANK);   // lets the Wi-Fi thread run

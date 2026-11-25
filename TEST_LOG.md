@@ -145,6 +145,16 @@ Faults found on the way: (1) without spin skip the VBlank wait loop ran natively
 
 All exact: host STATE_HASH and framebuffer hash; melonDS state CRC for FireRed/Seaglass 300 frames. Speed unchanged (melonDS FireRed 36.9 s, Seaglass 60.2 s). IPv4-only Wi-Fi checked in melonDS (DHCP, link 630 ms, PUT of the 267 KB .nds at 215 KB/s with CRC OK, GET byte-identical); WPA2 runs in the unchanged ARM7 library. Kept: the 16 KB DLDI area (our patcher copies our own DLDI driver into DS-mode children; a flashcart driver can need the full size). Measured trap: with `#pragma GCC optimize("O3")` alone under a global `-Os` the core ran 14 % slower; the hot objects now get `-O3` on the command line.
 
+## 1f. Boot Path (2026-11-25)
+
+Faults found in the boot path:
+1. **The menu waited for the Wi-Fi link at every boot** (autorun gate ran even without `autorun.txt`): on the DSi the full link time (3-5 s), in melonDS without a host 30 s. Now the menu is drawn before the Wi-Fi init; the gate runs only when `autorun.txt` exists.
+2. **The last-session check read the whole BOOT.LOG at every boot** (the log only grows: 46 KB on the DSi). Now it reads the last 512 bytes. Logs over 64 KB rotate to `*.OLD` at boot (bounded size).
+3. **Each boot log line was a separate SD open/append/close** (5-7 per boot). Now boot lines collect in a heap buffer and are written once per log after the menu is up; a crash log line flushes them first; the Wi-Fi mirror still sends each line live.
+4. The ms timer now starts before the SD init (`sd_init_ms` in the BOOT line).
+
+melonDS (DS mode): menu visible at **16 ms** from the timer start (SD init 8 ms); before: after the 30 s gate (no host) or after the link. DSi measurement pending.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.

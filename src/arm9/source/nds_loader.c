@@ -495,18 +495,24 @@ bool nds_boot(const char *path, bool dry_run, nds_result_t *r)
 void nds_check_last_session(void)
 {
     // If BOOT.LOG ends with NDS_JUMP, the last launch never came back.
+    // Only the last 512 bytes are read (the log was read whole: boot time
+    // grew with the log).
     FILE *f = fopen(LOG_BOOT, "r");
     if (!f)
         return;
-    char line[512], last[512] = "";
-    while (fgets(line, sizeof(line), f))
-        if (line[0] == 'T')
-            snprintf(last, sizeof(last), "%s", line);
+    char tail[513];
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    long from = size > 512 ? size - 512 : 0;
+    fseek(f, from, SEEK_SET);
+    size_t n = fread(tail, 1, 512, f);
     fclose(f);
-    if (strstr(last, " NDS_JUMP ")) {
-        size_t n = strlen(last);
-        if (n && last[n - 1] == '\n')
-            last[n - 1] = 0;
+    tail[n] = 0;
+    while (n && (tail[n - 1] == '\n' || tail[n - 1] == '\r'))
+        tail[--n] = 0;
+    char *last = strrchr(tail, '\n');
+    last = last ? last + 1 : tail;
+    if (last[0] == 'T' && strstr(last, " NDS_JUMP ")) {
         BOOTLOG("PREV_SESSION", "result=no_return_after_jump note=target_ran_or_hung "
                 "last=\"%s\"", last);
     }

@@ -1,3 +1,4 @@
+#include <stdlib.h>
 // OpenDSi telemetry. Clean-room code.
 #include <nds.h>
 #include <stdarg.h>
@@ -55,13 +56,71 @@ uint32_t tm_us(void)
     return (uint32_t)((tm_ticks() * 1000000ull) / BUS_CLOCK);
 }
 
-void tm_init(bool sd_ok)
+void tm_timer_start(void)
 {
     cpuStartTiming(0);
+}
+
+void tm_init(bool sd_ok)
+{
     tm_sd_ok = sd_ok;
     if (sd_ok) {
         mkdir(ODSI_DIR, 0777);
         mkdir(ODSI_LOG_DIR, 0777);
+    }
+}
+
+// Deferred lines (boot): one heap buffer per log, written in one open/append/
+// close instead of one per line. Flushed before anything risky (crash log,
+// end of boot).
+#define DEFER_CAP 1536
+static char *dbuf[2];
+static int dlen[2];
+static const char *const dpath[2] = { LOG_BOOT, LOG_TRAP };
+
+static void write_lines(const char *path, const char *text, int n)
+{
+    if (!tm_sd_ok || n <= 0) return;
+    tm_fs_busy = true;
+    FILE *f = fopen(path, "a");
+    if (f) {
+        fwrite(text, 1, n, f);
+        fclose(f);
+    }
+    tm_fs_busy = false;
+}
+
+void tm_flush(void)
+{
+    for (int i = 0; i < 2; i++) {
+        if (dbuf[i] && dlen[i]) write_lines(dpath[i], dbuf[i], dlen[i]);
+        dlen[i] = 0;
+    }
+}
+
+void tm_defer(bool on)
+{
+    if (on) {
+        for (int i = 0; i < 2; i++)
+            if (!dbuf[i]) { dbuf[i] = malloc(DEFER_CAP); dlen[i] = 0; }
+    } else {
+        tm_flush();
+        for (int i = 0; i < 2; i++) { free(dbuf[i]); dbuf[i] = NULL; }
+    }
+}
+
+void tm_rotate_logs(void)
+{
+    if (!tm_sd_ok) return;
+    static const char *const logs[2] = { LOG_BOOT, LOG_TRAP };
+    for (int i = 0; i < 2; i++) {
+        struct stat st;
+        if (stat(logs[i], &st) == 0 && st.st_size > 64 * 1024) {
+            char old[64];
+            snprintf(old, sizeof(old), "%.*sOLD", (int)strlen(logs[i]) - 3, logs[i]);
+            remove(old);
+            rename(logs[i], old);
+        }
     }
 }
 
@@ -75,14 +134,21 @@ void tm_log(const char *path, const char *tag, const char *fmt, ...)
     va_end(ap);
 
     if (tm_sd_ok) {
-        tm_fs_busy = true;
-        FILE *f = fopen(path, "a");
-        if (f) {
-            fputs(line, f);
-            fputc('\n', f);
-            fclose(f);
+        int k = path == dpath[0] ? 0 : path == dpath[1] ? 1 : -1;
+        if (k < 0) tm_flush();                  // crash log: earlier lines first
+        int len = (int)strlen(line);
+        if (k >= 0 && dbuf[k]) {
+            if (dlen[k] + len + 1 > DEFER_CAP) tm_flush();
+            if (len + 1 <= DEFER_CAP) {
+                memcpy(dbuf[k] + dlen[k], line, len);
+                dbuf[k][dlen[k] + len] = '\n';
+                dlen[k] += len + 1;
+            }
+        } else {
+            line[len] = '\n';
+            write_lines(path, line, len + 1);
+            line[len] = 0;
         }
-        tm_fs_busy = false;
     }
     if (tm_mirror) {
         const char *base = strrchr(path, '/');

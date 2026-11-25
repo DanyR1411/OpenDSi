@@ -34,6 +34,26 @@ All results below come from logs. "Not tested" means not tested.
 | 20 | Bad static IP: fallback to DHCP | PASS: marker file + reboot, next boot DHCP links in 0.5 s | not run (reboot path proven in #15) |
 | 21 | Link stability | - | 20 min linked, no drop (uptime 1228 s) |
 
+## 1b. GBA Core (clean-room interpreter, added 2026-11-25 night)
+
+Mac host probe (`src/tools/gbaprobe`), same core as the DSi build:
+
+| ROM | Frames | Result | Evidence |
+|---|---|---|---|
+| FireRed (BPRE) | 1800 | runs, no stop | copyright, Game Freak, intro, Gengar vs Nidorino (`docs/img/gbacore_host_frames.png`) |
+| Seaglass (BPEE hack) | 1800 | runs, no stop | copyright, logo, grass, bike-rider scene |
+| Seaglass, paged ROM (16 x 64 KB slots) | 900 | identical to unpaged: 29,344,369 instructions | 12,401 page misses |
+
+Core faults found by the probe and fixed:
+1. DISPCNT reset value must be 0x0080 (forced blank). With 0, FireRed never enabled the VBlank IRQ.
+2. IntrWait re-execution applied to every SWI. Seaglass's VBlank handler calls CpuSet while the main thread waits; CpuSet looped forever (instruction trace).
+
+DSi build (melonDS, DS mode, ARM9 67 MHz): the core draws the FireRed copyright screen on the top screen. Speed 0.8 fps (about 160 k GBA instructions/s). The interpreter is a diagnostic tool; play speed needs native execution.
+
+DSi hardware: the first GBA probe run (0.3.0) did not come back. Root cause found in melonDS with GDB: a blocking `connect()` never returned during the run and the watchdog was paused. Fixed in 0.3.2 (non-blocking connect, 5 s timeout; watchdog pause max 30 s; hang during SD access -> reboot after 12 s). Device re-test: pending (needs one power cycle).
+
+Emulator artifact (not an OpenDSi fault): in melonDS DS mode, all Wi-Fi transmit stops about 65 s after boot (raw server test, new connections also fail). The real DSi opened a new link at 1228 s uptime.
+
 ## 2. Crash Dumps (DSi hardware, 0.1.0)
 
 Each logged PC matches the disassembly of `build/arm9.elf`.
@@ -86,6 +106,6 @@ Result: no return. Exact stop point after the jump: **not measured**. OpenDSi ha
 1. Join + DHCP took 5.07-5.18 s on every boot. A static IP cuts it to 2.96 s (tested, #19). The rest is the WPA2 handshake.
    Measured DSWiFi limits: a scan after `Wifi_DisconnectAP()` finds 0 APs; `Wifi_SetIP(0,...)` does not start DHCP on a live link; a second `Wifi_InitDefault()` in one session hangs in `swiIntrWait`. OpenDSi avoids all three.
 2. Retail `.nds` needs a clean-room card-read patch and save redirection.
-3. GBA needs an execution core and ROM paging (16 MB ROM > 12 MB cache).
+3. GBA: the interpreter core runs both test ROMs (host). For play speed the DSi needs native execution (ARM9 runs GBA code, MPU traps I/O). ROM paging exists (64 KB pages, 8 MB cache).
 4. ARM7 exception path is not tested on hardware (no remote recovery when ARM7 is dead).
 5. The test plan names New Super Mario Bros. and Pokémon Unbound. The card has neither. Substitutes: Mario Kart DS, Pokémon Seaglass.

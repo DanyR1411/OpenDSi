@@ -53,6 +53,7 @@ static void io_notify(gba_t *g, u32 a, u32 v, int size)
 // ------------------------------------------------------------------ DMA --
 static const u32 dma_count_mask[4] = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
 
+static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl);
 static void dma_run(gba_t *g, int n)
 {
     g->in_dma++;
@@ -66,7 +67,8 @@ static void dma_run(gba_t *g, int n)
     if (fifo) { count = 4; word = true; dctl = 2; }         // sound FIFO: 4 words, fixed destination
     int step = word ? 4 : 2;
     u32 s = g->dma_src[n], d = g->dma_dst[n];
-    for (u32 i = 0; i < count; i++) {
+    bool bulk = !fifo && dma_fast(g, &s, &d, count, word, sctl, dctl);   // same result, no bus calls
+    for (u32 i = 0; !bulk && i < count; i++) {
         if (word) gba_write32(g, d & ~3u, gba_read32(g, s & ~3u));
         else      gba_write16(g, d & ~1u, gba_read16(g, s & ~1u));
         if (sctl == 0) s += step; else if (sctl == 1) s -= step;
@@ -515,6 +517,55 @@ static inline const u8 *rom_at(gba_t *g, u32 o)
     u8 *p = g->rom_pages[o >> 16];
     if (!p) { g->rom_gen++; g->brk = 1; p = g->rom_miss(g->ctx, o >> 16); }   // brk: refresh fetch window
     return p + (o & 0xFFFF);
+}
+
+// DMA bulk path: source and destination each stay in one plain region
+// (EWRAM, IWRAM, palette, VRAM, OAM; source also Game Pak ROM). Per unit
+// exactly what gba_read16/32 + gba_write16/32 do there, without the bus
+// dispatch: same addresses, mirrors, VRAM dirty bits and mem_writes count.
+static inline bool dma_plain(u32 a, bool src)
+{
+    u32 r = a >> 24;
+    return r == 2 || r == 3 || r == 5 || r == 6 || r == 7 || (src && r >= 8 && r <= 0xD);
+}
+static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl)
+{
+    int step = word ? 4 : 2;
+    s32 ds = sctl == 0 ? step : sctl == 1 ? -step : 0;
+    s32 dd = (dctl == 0 || dctl == 3) ? step : dctl == 1 ? -step : 0;
+    u32 s = *ps, d = *pd;
+    u32 s_end = s + (u32)(ds * (s32)(count - 1)), d_end = d + (u32)(dd * (s32)(count - 1));
+    if (!dma_plain(s, true) || (s >> 24) != (s_end >> 24) || !dma_plain(d, false) || (d >> 24) != (d_end >> 24))
+        return false;
+    u32 sr = s >> 24, dr = d >> 24, smask = 0, dmask = 0;
+    u8 *sp = (sr >= 8) ? NULL : sr == 6 ? g->vram : region(g, s, &smask);
+    u8 *dp = dr == 6 ? g->vram : region(g, d, &dmask);
+    if ((sr < 8 && sr != 6 && !sp) || (dr != 6 && !dp)) return false;
+    for (u32 i = 0; i < count; i++) {
+        for (int h = 0; h < (word ? 2 : 1); h++) {
+            u32 a = (word ? (s & ~3u) : (s & ~1u)) + 2 * (u32)h, v;
+            if (sr >= 8) {                                        // gba_read16: Game Pak
+                u32 o = a & 0x01FFFFFF;
+                if (o + 1 < g->rom_size) { const u8 *p = rom_at(g, o); v = p[0] | p[1] << 8; }
+                else v = (u16)(o >> 1);
+            } else if (sr == 6) { u32 o = vram_off(a); v = g->vram[o] | g->vram[o + 1] << 8; }
+            else v = sp[a & smask] | sp[(a + 1) & smask] << 8;
+            u32 w = (word ? (d & ~3u) : (d & ~1u)) + 2 * (u32)h;  // gba_write16
+            g->mem_writes++;
+            switch (dr) {
+            case 0x02: *(u16a *)&g->ewram[w & 0x3FFFE] = (u16)v; break;
+            case 0x03: *(u16a *)&g->iwram[w & 0x7FFE] = (u16)v; break;
+            case 0x05: *(u16a *)&g->pal[w & 0x3FE] = (u16)v; break;
+            case 0x06: { u32 o = vram_off(w) & ~1u; *(u16a *)&g->vram[o] = (u16)v; g->vram_dirty[o >> 15] |= 1u << ((o >> 10) & 31); break; }
+            default: *(u16a *)&g->oam[w & 0x3FE] = (u16)v; break;
+            }
+        }
+        if (word) g->mem_writes++;                                // gba_write32 counts once more
+        s += (u32)ds; d += (u32)dd;
+    }
+    (void)dmask;
+    *ps = s; *pd = d;
+    return true;
 }
 
 static inline bool rom_addr(u32 a) { return (a >> 24) >= 0x08 && (a >> 24) <= 0x0D; }

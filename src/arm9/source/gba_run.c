@@ -630,6 +630,33 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
                     (unsigned long)(h[6] * 1000 / tot), (unsigned long)(h[7] * 1000 / tot), (unsigned long)(h[8] * 1000 / tot),
                     (unsigned long)(h[0] * 1000 / tot));
     }
+    {
+        extern u32 gbav_pc_itcm[64], gbav_pc_arena, gbav_pc_main, gbav_pc_other;
+        u32 it = 0;
+        for (int i = 0; i < 64; i++) it += gbav_pc_itcm[i];
+        extern u32 jita_stub_lo, jita_stub_hi;
+        TRAPLOG("GBA_STUBS", "itcm_stubs=%08lx-%08lx", (unsigned long)jita_stub_lo, (unsigned long)jita_stub_hi);
+        TRAPLOG("GBA_PCS", "itcm=%lu arena=%lu mainram=%lu other=%lu", (unsigned long)it, (unsigned long)gbav_pc_arena,
+                (unsigned long)gbav_pc_main, (unsigned long)gbav_pc_other);
+        char line[400]; int o = 0;
+        line[0] = 0;
+        for (int i = 0; i < 64; i++)
+            if (gbav_pc_itcm[i] * 200 > it && o < (int)sizeof(line) - 24)
+                o += snprintf(line + o, sizeof(line) - o, "%03x:%lu ", i << 9, (unsigned long)gbav_pc_itcm[i]);
+        TRAPLOG("GBA_PCS_ITCM", "%s", line);
+        extern u32 gbav_pc_mr[256];
+        o = 0; line[0] = 0;
+        for (int i = 0; i < 256; i++)
+            if (gbav_pc_mr[i] * 50 > gbav_pc_main && o < (int)sizeof(line) - 24)
+                o += snprintf(line + o, sizeof(line) - o, "%05x:%lu ", i << 10, (unsigned long)gbav_pc_mr[i]);
+        TRAPLOG("GBA_PCS_MAIN", "%s", line);
+        extern u32 gbav_pc_fine[96];
+        o = 0; line[0] = 0;
+        for (int i = 0; i < 96; i++)
+            if (gbav_pc_fine[i] > 150 && o < (int)sizeof(line) - 24)
+                o += snprintf(line + o, sizeof(line) - o, "%04x:%lu ", i << 6, (unsigned long)gbav_pc_fine[i]);
+        TRAPLOG("GBA_PCS_FINE", "%s", line);
+    }
     if (gba_jita_on) jita_log();
 #endif
     out->frames = g->frames;

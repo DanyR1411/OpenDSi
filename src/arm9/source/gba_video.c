@@ -27,6 +27,18 @@ void gba_render(const gba_t *g, u16 *fb, int stride, u16 or_mask);   // gba_ppu.
 static bool bitmap_shown;               // last frame used the bitmap fallback
 static gba_t *prof_g;                   // phase sampling (3 samples per DS frame)
 u32 gbav_phase_hist[16];
+// PC sampler (DEV): interrupted pc from the BIOS IRQ frame {r0-r3, r12, lr}.
+u32 gbav_pc_itcm[64], gbav_pc_arena, gbav_pc_main, gbav_pc_other, gbav_pc_mr[256], gbav_pc_fine[96];
+extern char __sp_irq[];
+extern u32 *jita_arena_lo, *jita_arena_hi;
+static inline void pc_sample(void)
+{
+    u32 pc = *(volatile u32 *)((uintptr_t)__sp_irq - 4) - 4;
+    if (pc - 0x01000000u < 0x8000u) { gbav_pc_itcm[(pc - 0x01000000u) >> 9]++; if (pc - 0x01000000u < 96 * 64) gbav_pc_fine[(pc - 0x01000000u) >> 6]++; }
+    else if (jita_arena_lo && pc >= (u32)(uintptr_t)jita_arena_lo && pc < (u32)(uintptr_t)jita_arena_hi) gbav_pc_arena++;
+    else if ((pc >> 24) == 2) { gbav_pc_main++; if (pc - 0x02000000u < 0x40000u) gbav_pc_mr[(pc - 0x02000000u) >> 10]++; }
+    else gbav_pc_other++;
+}
 static void vcount_irq(void);
 static void vblank_irq(void);
 static volatile bool st_ready, st_busy;   // staged state (see vblank_irq)
@@ -39,6 +51,10 @@ void gbav_start(gba_t *g)
     g->vram_dirty[0] = g->vram_dirty[1] = g->vram_dirty[2] = ~0u;
     prof_g = g;
     for (int i = 0; i < 16; i++) gbav_phase_hist[i] = 0;
+    for (int i = 0; i < 64; i++) gbav_pc_itcm[i] = 0;
+    gbav_pc_arena = gbav_pc_main = gbav_pc_other = 0;
+    for (int i = 0; i < 256; i++) gbav_pc_mr[i] = 0;
+    for (int i = 0; i < 96; i++) gbav_pc_fine[i] = 0;
     u16 *oam = (u16 *)0x07000000;
     for (int i = 0; i < 128; i++) oam[i * 4] = 0x0200;      // all sprites hidden
     REG_DISPCNT = DISPLAY_SCREEN_OFF;
@@ -91,7 +107,7 @@ static u32 vcount_n, vcount_bad;
 static void vcount_irq(void)
 {
     vcount_n++;
-    if (prof_g) gbav_phase_hist[prof_g->phase & 15]++;
+    if (prof_g) { gbav_phase_hist[prof_g->phase & 15]++; pc_sample(); }
     u16 line = REG_VCOUNT;
     if (line != 16 && line != 176) vcount_bad++;
     if (line < 96) {
@@ -131,7 +147,7 @@ volatile u32 gbav_vblanks;              // DS VBlanks during the game (frame pac
 static void vblank_irq(void)
 {
     gbav_vblanks++;
-    if (prof_g) gbav_phase_hist[prof_g->phase & 15]++;
+    if (prof_g) { gbav_phase_hist[prof_g->phase & 15]++; pc_sample(); }
     if (!st_ready || st_busy) return;
     if (st.full) {
         vu32 *pd = (vu32 *)0x05000000, *od = (vu32 *)0x07000000;

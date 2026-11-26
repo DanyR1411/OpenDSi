@@ -91,6 +91,7 @@ typedef struct {
     u8 fixed;                          // Thumb: fixed mapping, entered via tx_entry
     u8 pflive;                         // Game Pak code with prefetch: stubs keep the credit
     u32 *lent;                         // linked entry (budget check for the first segment), NULL: not linkable
+    u8 mru;                            // set[0] only: way used last
     u16 nwords;                        // arena words (code, literals, source copy): FIFO eviction
 #ifdef ODSI_DEV
     u32 runs, insns, natc;             // XL_PROF: runs, GBA instructions, native bus ticks (chain start block)
@@ -753,6 +754,8 @@ static u32 *epi_abs;                    // shared exit (fixed-mapping Thumb bloc
 // LR -> r9. One shared entry/exit loads/stores them, so a block holds only
 // its body (TEST_LOG 1n: per-block prologue/epilogue made blocks ~170 words).
 static u32 *tx_entry, *tx_exit;
+u32 *jita_arena_lo, *jita_arena_hi;      // for the DEV pc sampler
+u32 jita_stub_lo, jita_stub_hi;
 // Link slots in use (to unlink on eviction).
 #define XL_SLOTS 8192
 static u32 *slot_list[XL_SLOTS];
@@ -1776,20 +1779,25 @@ static void ensure_room(void)
 __attribute__((section(".itcm.text.jita"), target("arm"), noinline))
 static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 {
-    ablock_t *b = aset(key);
-    if (b[0].key == key) {
-    } else if (b[1].key == key) {                                // hit in way 1: make it way 0
-        ablock_t t = b[0]; b[0] = b[1]; b[1] = t;
-    } else {
+    ablock_t *set = aset(key), *b;
+    // 2-way set; set[0].mru = way used last (no entry copies: the table is
+    // far larger than the D-cache, a swap cost two 44-byte moves).
+    if (set[0].key == key) { b = &set[0]; set[0].mru = 0; }
+    else if (set[1].key == key) { b = &set[1]; set[0].mru = 1; }
+    else {
         // New key. A key that is only counted (not hot) never displaces a
         // translated block; a hot key displaces the least recently used way.
-        if (b[0].code && b[1].code && !hot) return NULL;
-        if (b[0].code || !b[1].code) {                            // way 0 -> way 1, new key in way 0
+        if (set[0].code && set[1].code && !hot) return NULL;
+        u32 w;
+        if (!set[0].code) w = 0;
+        else if (!set[1].code) w = 1;
+        else w = set[0].mru ? 0 : 1;                             // LRU way
 #ifdef ODSI_DEV
-            if (b[1].code) jita_stats.coll++;                    // translated block lost to a collision
+        if (set[w].code) jita_stats.coll++;                      // translated block lost to a collision
 #endif
-            b[1] = b[0];
-        }
+        b = &set[w];
+        memset(b, 0, sizeof(*b));
+        set[0].mru = (u8)w;                                      // the new key is the most recent
         b->key = key; b->code = NULL; b->hits = 0; b->bad = 0;
 #ifdef ODSI_DEV
         b->runs = 0; b->insns = 0; b->natc = 0;
@@ -2053,6 +2061,7 @@ __attribute__((long_call, noinline)) static void stubs_rebuild(gba_t *g)
     emit_stubs();
     itcm_stub_end = ovf ? 0 : cn;
     drain_wb();
+    jita_stub_lo = (u32)(uintptr_t)itcm_base; jita_stub_hi = (u32)(uintptr_t)(itcm_base + cn);
 }
 
 bool jita_init(gba_t *g)
@@ -2061,6 +2070,7 @@ bool jita_init(gba_t *g)
     if (!arena) arena = aligned_alloc(32, A_ARENA_WORDS * 4);
     if (!atab) atab = calloc(1u << A_HASH_BITS, sizeof(ablock_t));
     if (!arena || !atab) return false;
+    jita_arena_lo = arena; jita_arena_hi = arena + A_ARENA_WORDS;
     memset(&jita_stats, 0, sizeof(jita_stats));
     xg = g;
     if (!itcm_base) {

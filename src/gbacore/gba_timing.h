@@ -54,6 +54,7 @@ static inline void gba_timing_update(gba_t *g)
     g->pf_cap0 = (u8)(8 * g->ts16[8]);
     g->pf_nx0 = (u8)(g->tn16[8] - g->ts16[8]);
     g->t_epoch++;
+    for (int z = 0; z <= 32; z++) g->mtab[z] = (u8)(z >= 24 ? 1 : z >= 16 ? 2 : z >= 8 ? 3 : 4);   // = t_mul_m
 }
 
 // Prefetch buffer runs for n cycles (CPU off the Game Pak bus). code = pc.

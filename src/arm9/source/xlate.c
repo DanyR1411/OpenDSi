@@ -33,7 +33,7 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlnolink;
+u32 gba_xlnolink, gba_xlnotime;
 #else
 #define gba_xlnolink 0
 #endif
@@ -57,6 +57,7 @@ u32 gba_xlnolink;
 #define OFF_XLLO ((u32)offsetof(gba_t, xl_lo))
 #define OFF_XLSLOT ((u32)offsetof(gba_t, xl_slot))
 #define OFF_MW ((u32)offsetof(gba_t, mem_writes))
+#define OFF_MTAB ((u32)offsetof(gba_t, mtab))
 #define OFF_XLHI ((u32)offsetof(gba_t, xl_hi))
 #define OFF_XVJEND ((u32)offsetof(gba_t, xvj_end))
 _Static_assert(offsetof(gba_t, tns16) + 16 < 4096 && offsetof(gba_t, pf_c) < 4096, "timing offsets");
@@ -828,14 +829,18 @@ static void tseg(u32 add)
 }
 
 // Pipeline refill of a taken branch to a known target (+ credit = 0).
-static void trefill(u32 cond, u32 t)
+static void trefill_k(u32 cond, u32 t, bool keep_credit)
 {
     u32 rr = (t >> 24) & 15;
     u32 ref = T_THUMB ? tg->tns16[rr] : (u32)tg->tn32[rr] + tg->ts32[rr];
     add_extra(cond, ref);
+    if (!keep_credit) return;
     E(0xE3A0E000);                               // mov lr, #0
     E((cond << 28) | 0x05CCE000 | OFF_PFC);      // strb<cond> lr, [r12, #pf_c]
 }
+static void trefill(u32 cond, u32 t) { trefill_k(cond, t, true); }
+// Branch inside the block: the credit matters only in Game Pak code.
+static void trefill_in(u32 cond, u32 t) { trefill_k(cond, t, T_PF); }
 // Exit to a known target through a link slot (Thumb Game Pak blocks): the
 // slot holds the shared exit until the runtime links it to the target's
 // linked entry. The exit stores the address of its 'ldr pc' in g->xl_slot.
@@ -885,11 +890,8 @@ static void tmul(u32 cond, u32 hs, bool sgn, u32 extra)
     if (sgn) E(c | 0x0020BFC0 | (hs << 16) | hs);   // eor r11, hs, hs, asr #31
     else E(c | 0x01A0B000 | hs);                    // mov r11, hs
     E(c | 0x016FBF1B);                              // clz r11, r11
-    E(c | 0x01A0B1AB);                              // mov r11, r11, lsr #3
-    E(c | 0x024BE003);                              // sub lr, r11, #3
-    E(c | 0x000EEFCE);                              // and lr, lr, lr, asr #31
-    E(c | 0x028EB003);                              // add r11, lr, #3      (min(clz/8, 3))
-    E(c | 0x026BB004 | 0) ;                         // rsb r11, r11, #4     (m)
+    E(c | 0x008CB00B);                              // add r11, r12, r11
+    E(c | 0x05DBB000 | OFF_MTAB);                   // ldrb r11, [r11, #mtab]   (m: 1..4)
     if (extra) E(c | 0x028BB000 | extra);           // add r11, r11, #extra
     E(c | 0x008AA80B);                              // add r10, r10, r11, lsl #16
     if (T_PF) {
@@ -1209,7 +1211,7 @@ static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src
     return nr;
 }
 
-#define XL_SEG 96                       // worst-case cycles between budget checks
+#define XL_SEG 128                      // worst-case cycles between budget checks
 // Upper bound of one record's cycles (worst region, no prefetch savings).
 static u32 rec_w(const rec_t *rc)
 {
@@ -1219,9 +1221,16 @@ static u32 rec_w(const rec_t *rc)
     case K_LDST: case K_HALF: w += T_DW; break;
     case K_CONST: if (rc->extra) w += T_DW + (u32)tg->tn16[8]; break;   // literal + N fetch
     case K_PUSH: case K_POP: case K_LDM: case K_STM: case K_AMULTI:
-        w += 6 * (u32)__builtin_popcount(rc->kind == K_AMULTI ? (op & 0xFFFF) : (op & 0x1FF)) + 1 + T_RMAX; break;
+        w += 6 * (u32)__builtin_popcount(rc->kind == K_AMULTI ? (op & 0xFFFF) : (op & 0x1FF)) + 1;
+        if (rc->kind == K_POP && ((op >> 24) & 1)) w += T_RMAX;  // POP {pc}: refill
+        break;
     case K_MUL: case K_MULL: w += 4; break;
-    case K_B: case K_BL: case K_BX: w += T_RMAX; break;
+    case K_B: case K_BL: {                                      // known target: its own refill
+        u32 rr = (rc->aux >> 24) & 15;
+        w += T_THUMB ? tg->tns16[rr] : (u32)tg->tn32[rr] + tg->ts32[rr];
+        break;
+    }
+    case K_BX: w += T_RMAX; break;
     }
     return w;
 }
@@ -1282,17 +1291,24 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         if (cart && creg > 9) { b->bad = 1; return true; }        // Game Pak code outside WS0: interpreter
         T_THUMB = thumb;
         T_PF = cart && g->pf_en;
+#ifdef ODSI_DEV
+        if (gba_xlnotime) T_PF = false;                    // MEASUREMENT ONLY (inexact): no dynamic credit code
+#endif
         T_ROMNP = cart && !g->pf_en;
         T_SM1 = (thumb ? g->ts16[creg] : g->ts32[creg]) - 1u;
         T_CAP = g->pf_cap0; T_NX = g->pf_nx0;
         T_K = 0; T_CZERO = false;
         b->pflive = T_PF;
-        static const u8 dregs[8] = { 2, 3, 8, 9, 10, 11, 12, 13 };    // stub regions
+        // Bounds only over what native code can reach: the stubs accept
+        // EWRAM, IWRAM and Game Pak WS0 data; code runs from BIOS (via
+        // exits only), EWRAM, IWRAM and WS0.
+        static const u8 dregs[4] = { 2, 3, 8, 9 };
+        static const u8 cregs[5] = { 0, 2, 3, 8, 9 };
         T_DW = 0; T_RMAX = 0;
-        for (int k = 0; k < 8; k++) if (g->tn32[dregs[k]] > T_DW) T_DW = g->tn32[dregs[k]];
+        for (int k = 0; k < 4; k++) if (g->tn32[dregs[k]] > T_DW) T_DW = g->tn32[dregs[k]];
         T_DW += 1 + T_NX;
-        for (int k = 0; k < 16; k++) {
-            u32 a = g->tns16[k], c = (u32)g->tn32[k] + g->ts32[k];
+        for (int k = 0; k < 5; k++) {
+            u32 a = g->tns16[cregs[k]], c = (u32)g->tn32[cregs[k]] + g->ts32[cregs[k]];
             if (a > T_RMAX) T_RMAX = a;
             if (c > T_RMAX) T_RMAX = c;
         }
@@ -1500,11 +1516,11 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
             }
             int ti = (t >= start && t < end && !((t - start) % unit)) ? rec_at[(t - start) / unit] : -1;
             if (ti >= 0 && t > pc) {    // forward: native branch (patched)
-                trefill(cond, t);
+                trefill_in(cond, t);
                 fwd[nfwd].at = cn; fwd[nfwd].cond = cond; fwd[nfwd].idx = (u32)ti; nfwd++;
                 E(0);
             } else if (ti >= 0) {       // backward: to the label (its check does the budget)
-                trefill(cond, t);
+                trefill_in(cond, t);
                 E(b_word(cond, cn, (u32)label_at[ti]));
             } else {
                 if (cond != 0xE) { skip = cn; E(0); }

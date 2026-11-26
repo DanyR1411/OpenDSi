@@ -668,7 +668,7 @@ void net_poll(void)
             next_try_ms = 0;
         } else if (s == ASSOCSTATUS_CANNOTCONNECT) {
             net_retry("cannot_connect");
-        } else if (tm_ms() - scan_start_ms > 40000) {
+        } else if (tm_ms() - scan_start_ms > 12000) {        // normal: ~5.1 s; a stuck join is retried (was 40 s)
             BOOTLOG("NET", "state=assoc_timeout last=%s", ASSOCSTATUS_STRINGS[s]);
             if (cfg_ip[0]) {
                 BOOTLOG("NET", "state=static_ip_fallback reason=assoc_timeout");
@@ -740,6 +740,7 @@ void net_poll(void)
 bool net_linked(void) { return st == NS_LINKED; }
 
 bool net_failed_or_waiting(void) { return st == NS_RETRY || st == NS_FAILED || st == NS_OFF; }
+bool net_off_or_failed(void) { return st == NS_FAILED || st == NS_OFF; }
 
 // True when no Wi-Fi join is in progress (linked, waiting, failed or off).
 bool net_settled(void)

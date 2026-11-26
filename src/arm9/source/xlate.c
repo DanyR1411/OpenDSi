@@ -93,7 +93,7 @@ typedef struct {
     u32 *lent;                         // linked entry (budget check for the first segment), NULL: not linkable
     u16 nwords;                        // arena words (code, literals, source copy): FIFO eviction
 #ifdef ODSI_DEV
-    u32 runs, insns;
+    u32 runs, insns, natc;             // XL_PROF: runs, GBA instructions, native bus ticks (chain start block)
 #endif
 } ablock_t;
 
@@ -1763,7 +1763,7 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
         }
         b->key = key; b->code = NULL; b->hits = 0; b->bad = 0;
 #ifdef ODSI_DEV
-        b->runs = 0; b->insns = 0;
+        b->runs = 0; b->insns = 0; b->natc = 0;
 #endif
     }
     if (!b->code) {
@@ -1892,7 +1892,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         }
         g->phase = GBA_PH_XL;
 #ifdef XL_PROF
-        jita_stats.nat_t += cpuGetTiming() - tb;
+        { u32 dt = cpuGetTiming() - tb; jita_stats.nat_t += dt; b->natc += dt; }
 #endif
         if (g->xl_slot) {                                             // left through a link slot: its literal
             u32 ins = *(const u32 *)(uintptr_t)g->xl_slot;            // ldr pc, [pc, #off]
@@ -1985,8 +1985,13 @@ void jita_log(void)
     for (int k = 0; k < 8; k++) {
         ablock_t *best = NULL;
         for (u32 i = 0; i < (1u << A_HASH_BITS); i++)
-            if (atab[i].code && atab[i].insns && (!best || atab[i].insns > best->insns)) best = &atab[i];
+            if (atab[i].code && atab[i].natc && (!best || atab[i].natc > best->natc)) best = &atab[i];
         if (!best) break;
+        TRAPLOG("GBA_JITA_BLK", "key=%08lx natc_ms=%lu cyc_per_insn_x10=%lu runs=%lu insns=%lu", (unsigned long)best->key,
+                (unsigned long)(best->natc / (BUS_CLOCK / 1000)), (unsigned long)(best->insns ? (u64)best->natc * 40 / best->insns : 0),
+                (unsigned long)best->runs, (unsigned long)best->insns);
+        best->natc = 0;
+        continue;
         TRAPLOG("GBA_JITA_BLK", "key=%08lx maxc=%u runs=%lu insns=%lu",
                 (unsigned long)best->key, best->maxc, (unsigned long)best->runs, (unsigned long)best->insns);
         best->insns = 0;

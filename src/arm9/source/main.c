@@ -504,11 +504,14 @@ int main(int argc, char **argv)
     tm_defer(false);                // write the boot lines now
     // Autorun only if a command file exists. Measured on DSi (2026-11-25):
     // long SD reads during the Wi-Fi join at boot froze ARM7, so wait for
-    // the join to end first (max 30 s). Without the file: no wait.
+    // the join to end first (max 60 s). Without the file: no wait.
     struct stat ast;
     if (sd && stat(ODSI_DIR "/autorun.txt", &ast) == 0) {
         uint32_t t = tm_ms();
-        while (!net_linked() && !net_failed_or_waiting() && tm_ms() - t < 30000) {
+        // Up to 60 s, through join retries (a join that stalls after a reboot
+        // is retried after 12 s; the run turns the radio off, so wait here).
+        extern bool net_off_or_failed(void);
+        while (!net_linked() && !net_off_or_failed() && tm_ms() - t < 60000) {
             cothread_yield_irq(IRQ_VBLANK);
             net_poll();
             crash_main_beat++;

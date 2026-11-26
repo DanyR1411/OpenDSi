@@ -93,6 +93,7 @@ _Static_assert(sizeof(gba_t) <= 7 * 1024, "gba_t too large for DTCM");
 // recursion overflowed the 8.6 KB DTCM stack into the core struct (Lazarus,
 // frame ~1930: crash in dma_run, sp inside gba_core; TEST_LOG 1r).
 #define RUN_STACK_BYTES (32 * 1024)
+#define DTCM_MIN_ROOM (5 * 1024)    // core-only depth on DTCM: see GBA_STACK dtcm_used
 typedef struct { gba_t *g; u32 frames; u64 max_ins; } run_args_t;
 static void run_entry(void *arg) { run_args_t *a = arg; gba_run(a->g, a->frames, a->max_ins); }
 __attribute__((naked, target("arm"), noinline))
@@ -106,7 +107,33 @@ static void call_on_stack(void *arg, void (*fn)(void *), void *sp_top)
                  "pop {r4, pc}\n\t");
 }
 
+// Hybrid stack: the core runs on the DTCM stack (zero wait state: FireRed
+// +3 % against a main-RAM stack). The deep callbacks (SD reads, the frame
+// callback with saves, video and log flush) move to the aux stack in main
+// RAM. Host probe: the deepest core-only chain is two levels of sound-DMA
+// recursion (dma_run -> write -> sync -> tick -> snd_timer -> dma_run).
+static u8 *aux_top;          // top of the aux stack, NULL = core already on it
+static bool on_aux;
+typedef struct { void *ctx; u32 arg; u8 *ret; } cb_args_t;
+#define ON_AUX(fn, c, a, rettype) do {                                     \
+        if (aux_top && !on_aux) {                                         \
+            cb_args_t ca = { (c), (a), NULL };                            \
+            on_aux = true;                                                \
+            call_on_stack(&ca, fn##_aux, aux_top);                        \
+            on_aux = false;                                               \
+            return (rettype)ca.ret;                                       \
+        }                                                                 \
+    } while (0)
+
+static u8 *page_miss_body(void *ctx, u32 page);
+static void page_miss_aux(void *a) { cb_args_t *c = a; c->ret = page_miss_body(c->ctx, c->arg); }
 static u8 *page_miss(void *ctx, u32 page)
+{
+    ON_AUX(page_miss, ctx, page, u8 *);
+    return page_miss_body(ctx, page);
+}
+
+static u8 *page_miss_body(void *ctx, u32 page)
 {
     run_t *r = ctx;
     int s = r->hand;
@@ -185,6 +212,7 @@ u32 gba_iwdump;                // IWDUMP frame
 u32 gba_tr_lo, gba_tr_hi;      // TRACEW lo hi: IRQ/spin/native trace
 u32 gba_iprof_lo, gba_iprof_hi;   // IPROF lo hi
 u32 gba_xl_thr;                // XLHOT n (0 = default)
+bool gba_main_stack;           // MAINSTACK: whole run on the main-RAM stack (A/B)
 // Scripted buttons for device tests (autorun KEYS): "BTN@start[/period*count][:len],..."
 // e.g. "A@1900/40*250:4" = A for 4 frames at 1900, 1940, ... (250 times).
 const char *gba_key_script;
@@ -255,7 +283,21 @@ static void on_trace(void *ctx, int kind, u32 a, u32 b, u32 c)
         TRAPLOG("TRC", "f=%lu k=%d a=%08lx b=%lu c=%lu", (unsigned long)f, kind, (unsigned long)a, (unsigned long)b, (unsigned long)c);
 }
 
+static void on_frame_body(void *ctx, u32 frame);
+static void on_frame_aux(void *a) { cb_args_t *c = a; on_frame_body(c->ctx, c->arg); }
 static void on_frame(void *ctx, u32 frame)
+{
+    if (aux_top && !on_aux) {
+        cb_args_t ca = { ctx, frame, NULL };
+        on_aux = true;
+        call_on_stack(&ca, on_frame_aux, aux_top);
+        on_aux = false;
+        return;
+    }
+    on_frame_body(ctx, frame);
+}
+
+static void on_frame_body(void *ctx, u32 frame)
 {
     run_t *r = ctx;
     gba_t *g = r->g;
@@ -494,7 +536,21 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
 #ifdef ODSI_DEV
     if (run_stack) for (u32 *p = (u32 *)run_stack; p < (u32 *)(run_stack + RUN_STACK_BYTES); p++) *p = 0x57AC57ACu;
 #endif
-    if (run_stack) call_on_stack(&ra, run_entry, run_stack + RUN_STACK_BYTES);
+    // DTCM room below the current sp (core frames + IRQ nesting need < 3 KB,
+    // measured: GBA_STACK dtcm_used). Too little room: whole run on the aux stack.
+    extern char __sbss_end[];
+    u32 sp_now; asm volatile("mov %0, sp" : "=r"(sp_now));
+    u32 dtcm_room = sp_now - (u32)(uintptr_t)__sbss_end;
+#ifdef ODSI_DEV
+    u32 *dlo = (u32 *)(((uintptr_t)__sbss_end + 3) & ~3u), *dhi = (u32 *)((sp_now - 256) & ~3u);
+    for (u32 *p = dlo; p < dhi; p++) *p = 0x57AC57ACu;
+    if (gba_main_stack) dtcm_room = 0;                   // A/B: whole run on main RAM
+#endif
+    if (run_stack && dtcm_room >= DTCM_MIN_ROOM) {
+        aux_top = run_stack + RUN_STACK_BYTES;
+        run_entry(&ra);
+        aux_top = NULL;
+    } else if (run_stack) call_on_stack(&ra, run_entry, run_stack + RUN_STACK_BYTES);
     else gba_run(g, max_frames, 0xFFFFFFFFFFFFull);
     tm_defer(false);
 #ifdef ODSI_DEV
@@ -502,8 +558,11 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
         (void)paint_lo; (void)paint_hi; (void)wm_stack;
         u32 *lo = (u32 *)run_stack, *p = lo;
         while (p && p < lo + RUN_STACK_BYTES / 4 && *p == 0x57AC57ACu) p++;
-        TRAPLOG("GBA_STACK", "run_stack_used_bytes=%lu of %u",
-                (unsigned long)(RUN_STACK_BYTES - ((uintptr_t)p - (uintptr_t)lo)), RUN_STACK_BYTES);
+        u32 *d = dlo;
+        while (d < dhi && *d == 0x57AC57ACu) d++;
+        TRAPLOG("GBA_STACK", "run_stack_used_bytes=%lu of %u dtcm_room=%lu dtcm_used=%lu",
+                (unsigned long)(RUN_STACK_BYTES - ((uintptr_t)p - (uintptr_t)lo)), RUN_STACK_BYTES,
+                (unsigned long)dtcm_room, (unsigned long)(sp_now - (u32)(uintptr_t)d));
     }
 #endif
     gbav_stop();

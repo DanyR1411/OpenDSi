@@ -367,6 +367,19 @@ Changes (exact: Mac refs unchanged, melonDS Seaglass/FireRed 300 and Seaglass 18
 - ARM LDM/STM translated (no S bit, no r15, base not in the list with writeback): one range check, plain loads/stores, n extra cycles like exec_arm.
 - Tried and reverted (no gain on the DSi): translator call at interpreter loop entry (43.9 fps); FIFO-DMA fast path (not state-neutral: the nested sync inside sound-DMA FIFO writes processes pending time).
 
+**DSi results, 2026-11-26 01:10-02:05 (all exact):**
+
+| Change | Lazarus gameplay fps | FireRed bench fps (60 fps windows) |
+|---|---|---|
+| before (entry hook reverted) | 44.7 | 73-77 |
+| + ARM LDM/STM, short-backward hook | 46.1 | 73.0 (84 %) |
+| short-backward hook off (A/B) | 45.8 | 73.5 (85 %) |
+| hotness threshold 6 / 13 (A/B) | 46.4 / 46.4 | - |
+| whole run on DTCM stack (A/B, unsafe for Lazarus) | - | 75.8 |
+| **hybrid stack: core on DTCM, SD/frame callbacks on main RAM** | **47.9** | **75.4 (90 %)** |
+
+Hybrid stack: host backtrace probe (deepest chain: two levels of sound-DMA recursion) and DSi watermark: the core needs 2,028 B of the 6,216 B DTCM room (Lazarus); the run falls back to the main-RAM stack if the room is below 5 KB. Callbacks that go to the aux stack: ROM page miss (SD read), frame callback (video, audio, saves, log flush).
+
 DSi regression with the night build (1800 frames, exact): Lazarus 48.4 fps (07aa0186), Seaglass 78.5 (fe934084), FireRed 75.3 (49d0475b).
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)

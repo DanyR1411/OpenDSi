@@ -320,6 +320,10 @@ static void autorun_one(const char *line)
         play_wifi_off = true;
     else if (!strcmp(line, "WIFIOFF OFF"))
         play_wifi_off = false;
+    else if (!strcmp(line, "MAINSTACK")) {
+        extern bool gba_main_stack;
+        gba_main_stack = true;
+    }
     else if (!strncmp(line, "XLHOT ", 6)) {
         extern u32 gba_xl_thr;
         gba_xl_thr = (u32)atoi(line + 6);

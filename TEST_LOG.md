@@ -460,3 +460,24 @@ Result: no return. Exact stop point after the jump: **not measured**. OpenDSi ha
 | short backward branch to before the block = chain-stopping exit | 55.8 | no gain, reverted |
 | IPROF by cause (interpreted instructions per last native exit pc; `IPROF lo hi [window]`) | - | 524 k after breaks (I/O, IRQ), 446 k after exits at 0x08114E5C (return site, 7-instruction block rejected by XL_THUMB_MIN 8) |
 | short blocks allowed when they end in BX/BL/B/POP {pc} | 55.5 | interpreter 46 -> 39 %, translator entry/exit 10.6 -> 13 %: the gain moves into entry/exit cost. Needs direct block linking first. Reverted. |
+
+## Timing branch: speed work (2026-11-26, DSi, all exact unless noted)
+
+| Change | Lazarus bench fps (avg / median) |
+|---|---|
+| timing model + exact translator (start) | 34.1 / 44.7 |
+| budget checks inside blocks (segments), 2 MB arena | 36.8 / 39.8 |
+| stubs: constant costs per path, plain / prefetch variants | 39.3 / 46.1 |
+| shared Thumb tail (inline fetch), checks every 96 cycles | 39.7 / 44.6 |
+| direct block linking + short chaining blocks | 39.2 / 44.7 |
+| tight bounds (reachable regions, exact refill), MUL m via table, checks every 128 | **42.0-42.1 / 47.2** |
+| tier-2 region speculation (inline guarded accesses) | 39.2 (slower: reverted) |
+| budget check via ITCM helper | inexact with linking on Unbound: reverted |
+
+FireRed bench at be566e2: 64.5 fps (median 72.5), CRC 897eaf76 = Mac reference (main, old timing: 82.8).
+Main (old timing) Lazarus: 56.0 fps. XL_PROF (Lazarus): native 770 M instructions, 610 M of them ARM (IWRAM mixer); 25 ARM9 cycles per native instruction (main: 13).
+
+Findings:
+- Inflated worst-case bounds (WS1/WS2 regions, worst refill on every branch) put a budget check every 2-4 instructions in the mixer loop.
+- Tier-2 inline accesses: guesses were right (15.2 M hits, 156 misses), but code got bigger and slower: translated code runs from main RAM through the 8 KB I-cache, the stubs from ITCM. On the DSi, code density matters more than instruction count.
+- Upper bound for removing all dynamic prefetch-credit code: +10 % (measurement build, inexact).

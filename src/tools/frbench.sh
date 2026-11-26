@@ -1,6 +1,6 @@
 #!/bin/bash
 # FireRed gameplay benchmark on the DSi (scripted intro + Oak + bedroom walk,
-# 8600 frames, no speed cap). Expected state CRC: 656b1297 (Mac core).
+# 8600 frames, no speed cap). Expected state CRC: ${2:-897eaf76} (Mac core).
 # Usage: src/tools/frbench.sh [label]   (installs src/OpenDSi.nds = DEV build)
 cd "$(dirname "$0")/../.."
 OUT="device_logs/frbench_$(date +%H%M%S)_${1:-run}"; mkdir -p "$OUT"
@@ -19,6 +19,6 @@ w=[]
 for a,b in zip(fr,fr[1:]):
     dt=g('real_ms',b)-g('real_ms',a); w.append(60000/dt if dt else 0)
 w.sort()
-print(f"frames={g('frames',end)} real_ms={g('real_ms',end)} avg_fps={g('fps_x10',end)/10} min={w[0]:.1f} p10={w[len(w)//10]:.1f} median={w[len(w)//2]:.1f} full60={sum(x>=59 for x in w)*100//len(w)}% misses={g('page_misses',end)} miss_ms={g('miss_ms',end)} crc={crc} {'EXACT' if crc=='656b1297' else 'DIFF'}")
+print(f"frames={g('frames',end)} real_ms={g('real_ms',end)} avg_fps={g('fps_x10',end)/10} min={w[0]:.1f} p10={w[len(w)//10]:.1f} median={w[len(w)//2]:.1f} full60={sum(x>=59 for x in w)*100//len(w)}% misses={g('page_misses',end)} miss_ms={g('miss_ms',end)} crc={crc} {'EXACT' if crc=='${2:-897eaf76}' else 'DIFF'}")
 PY
 echo "$OUT"

@@ -91,6 +91,10 @@ typedef struct {
     u8 fixed;                          // Thumb: fixed mapping, entered via tx_entry
     u8 pflive;                         // Game Pak code with prefetch: stubs keep the credit
     u32 *lent;                         // linked entry (budget check for the first segment), NULL: not linkable
+    u32 *base;                         // first word of the block's code (code may start after a prologue)
+    u16 nsite, sites_at;               // tier 1: call sites, position of their table (u16 per site)
+    u8 tier;                           // 0: tier 1 (profiling), 1: tier 2 (speculated)
+    u8 t1runs;                         // tier-1 runs before tier 2
     u16 nwords;                        // arena words (code, literals, source copy): FIFO eviction
 #ifdef ODSI_DEV
     u32 runs, insns;
@@ -181,6 +185,15 @@ static void stub_time(u32 D, bool pf, bool cart)
     E(0xE5CC0000 | OFF_PFC);                              // strb r0, [r12, #pf_c]
 }
 
+// Call-site profile: the word after the site's miss branch collects the
+// regions the site saw (1 IWRAM, 2 EWRAM, 4 Game Pak); tier 2 reads it.
+static void stub_prof(u32 bit)
+{
+    E(0xE59E0004);                      // ldr r0, [lr, #4]
+    E(0xE3800000 | bit);                // orr r0, r0, #bit
+    E(0xE58E0004);                      // str r0, [lr, #4]
+}
+
 static void emit_stub(bool load, u32 amask, bool pf)
 {
     u32 fx[8]; int nf = 0;              // miss branches (cond in top bits)
@@ -219,6 +232,7 @@ static void emit_stub(bool load, u32 amask, bool pf)
         fx[nf++] = 0x00000000 | cn; E(0);                // beq miss
         E(0xE1A0B80B);                  // mov r11, r11, lsl #16
         E(0xE080B82B);                  // add r11, r0, r11, lsr #16
+        stub_prof(4);
         stub_time((amask == 3 ? tg->tn32[8] : tg->tn16[8]) + I, pf, true);
         bhit = cn; E(0);                // b hit
     } else {
@@ -228,12 +242,14 @@ static void emit_stub(bool load, u32 amask, bool pf)
     ldr_g(0, OFF_IWRAM);
     E(0xE1A0B88B);                      // mov r11, r11, lsl #17
     E(0xE080B8AB);                      // add r11, r0, r11, lsr #17
+    stub_prof(1);
     stub_time(1 + I, pf, false);
     u32 biwhit = cn; E(0);              // b hit
     u32 ew = cn;
     ldr_g(0, OFF_EWRAM);
     E(0xE1A0B70B);                      // mov r11, r11, lsl #14
     E(0xE080B72B);                      // add r11, r0, r11, lsr #14
+    stub_prof(2);
     stub_time((amask == 3 ? 6 : 3) + I, pf, false);
     u32 hit = cn;
 #ifdef ODSI_DEV
@@ -259,7 +275,7 @@ static void emit_stub(bool load, u32 amask, bool pf)
     E(0xE49D0004);                      // ldr r0, [sp], #4
     E(0xE128F000);                      // msr cpsr_f, r0
     E(0xE49D0004);                      // ldr r0, [sp], #4
-    E(0xE28EF004);                      // add pc, lr, #4
+    E(0xE28EF008);                      // add pc, lr, #8   (over the miss branch and the profile word)
     u32 miss = cn;
     E(0xE49D0004);
     E(0xE128F000);
@@ -742,6 +758,11 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
 
 // --------------------------------------------------------- emission -----
 static u32 pn, px;                      // pending counts (since the last flush)
+static u16 site_at[AMAX];               // tier 1: positions of the call-site profile words
+static int nsite;
+static bool xl_tier2;                    // translating tier 2: prof_bits[] holds each site's regions
+static u8 prof_bits[AMAX];
+static bool T_ROMBLK;                    // block code is in the Game Pak (stores cannot hit it)
 static struct { u32 at, pc, n, x; } miss[AMAX];
 static int nmiss;
 static struct { u32 at, cond, idx; } fwd[AMAX];
@@ -1036,8 +1057,34 @@ static void emit_mem(const rec_t *rc, bool half)
     if (P) { if (regoff) addsub_reg(SA, hb, hm, shbits, U); else addsub_imm(SA, hb, imm, U); }
     else if (hb != SA) E(0xE1A0B000 | hb);                       // mov r11, Rb
     bool store = kind == 1 || kind == 3 || kind == 5;
-    E(bl_abs(store ? stub_st[T_PF][amask[kind]] : stub_ld[T_PF][amask[kind]]));
-    add_miss(pc);
+    int site = nsite < AMAX ? nsite : AMAX - 1;
+    u32 bits = xl_tier2 ? prof_bits[site] : 0;
+    bool inl = (bits == 1 || bits == 2) && (!store || T_ROMBLK)
+#ifdef ODSI_DEV
+               && !(store && gba_xlverify)
+#endif
+               ;
+    u32 dcost = 0;
+    if (inl) {                          // tier 2: speculated region, flag-free guard, no stub
+        u32 R = bits == 1 ? 3 : 2, A = amask[kind];
+        E(0xE1A0EC2B);                  // mov lr, r11, lsr #24
+        E(0xE22EE000 | R);              // eor lr, lr, #region
+        if (A) E(0xE18EE00B | ((A == 3 ? 30u : 31u) << 7));   // orr lr, lr, r11, lsl #30/31 (alignment)
+        E(0xE16FEF1E);                  // clz lr, lr
+        E(0xE1A0E2AE);                  // mov lr, lr, lsr #5        (1: guess right)
+        E(0xE08FF10E);                  // add pc, pc, lr, lsl #2
+        E(0xE1A00000);                  // nop
+        add_miss(pc);                   // guess wrong: leave before the access
+        if (R == 3) { E(0xE1A0B88B); ldr_g(SB, OFF_IWRAM); E(0xE08EB8AB); }   // r11 = iwram + (a & 0x7FFF)
+        else { E(0xE1A0B70B); ldr_g(SB, OFF_EWRAM); E(0xE08EB72B); }          // r11 = ewram + (a & 0x3FFFF)
+        dcost = (R == 3 ? 1 : (A == 3 ? 6 : 3)) + (store ? 0 : 1);
+        nsite++;
+    } else {
+        E(bl_abs(store ? stub_st[T_PF][amask[kind]] : stub_ld[T_PF][amask[kind]]));
+        add_miss(pc);
+        if (nsite < AMAX) site_at[nsite++] = (u16)cn;
+        E(0);                                                    // profile word (regions seen)
+    }
     if (!store) {
         if (mapped(rd)) E(host_op[kind] | (hmap[rd] << 12));
         else { E(host_op[kind] | (SB << 12)); str_g(0xE, SB, rd * 4); }
@@ -1050,6 +1097,11 @@ static void emit_mem(const rec_t *rc, bool half)
         if (regoff) { if (mapped(rm)) hm = hmap[rm]; else { ldr_g(SB, rm * 4); hm = SB; } }
         if (regoff) addsub_reg(hb2, hb2, hm, shbits, U); else addsub_imm(hb2, hb2, imm, U);
         if (!mapped(rn)) str_g(0xE, SA, rn * 4);
+    }
+    if (dcost) {                        // inline access: its cost (and credit) as constants
+        if (cond != 0xE) add_extra(0xE, dcost);
+        else if (T_PF) { px += dcost; tseg(dcost); }
+        else px += dcost;
     }
     if (cond != 0xE) cb[skip] = b_word(inv(cond), skip, cn);
 }
@@ -1290,6 +1342,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         bool cart = creg >= 8 && creg <= 13;
         if (cart && creg > 9) { b->bad = 1; return true; }        // Game Pak code outside WS0: interpreter
         T_THUMB = thumb;
+        T_ROMBLK = cart;
         T_PF = cart && g->pf_en;
 #ifdef ODSI_DEV
         if (gba_xlnotime) T_PF = false;                    // MEASUREMENT ONLY (inexact): no dynamic credit code
@@ -1344,7 +1397,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     // (data abort, found with melonDS + GDB).
     if (to_itcm) { cb = itcm_base + itcm_used; climit = itcm_used + 8 < itcm_words ? itcm_words - itcm_used - 8 : 0; }
     else { cb = arena + aused; climit = evict_pos - aused - 8; }   // 8 words slack: live code behind evict_pos
-    cn = 0; nlit = 0; ovf = false; nmiss = 0; nfwd = 0; pn = px = 0;
+    cn = 0; nlit = 0; ovf = false; nmiss = 0; nfwd = 0; pn = px = 0; nsite = 0;
     // Budget segments: a check point at the block start, at every label and
     // whenever the worst case since the last one would pass XL_SEG cycles.
     // A check exits (before the record, exact) if used + segment bound > lim.
@@ -1557,6 +1610,9 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         nsrc = (end - start + (start & 2) + 3) / 4;
         for (u32 i = 0; i < nsrc; i++) E(s[i]);
     }
+    u32 sites_at = cn;
+    if (!xl_tier2)                                               // tier 1: where the profile words are
+        for (int k = 0; k < nsite; k += 2) E((u32)site_at[k] | (k + 1 < nsite ? (u32)site_at[k + 1] << 16 : 0));
     if (ovf || maxc >= CAP) return false;
 #ifdef ODSI_DEV
     static int xld_n;
@@ -1571,6 +1627,11 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     }
 #endif
     b->code = cb + body_at;
+    b->base = cb;
+    b->nsite = xl_tier2 ? 0 : (u16)nsite;
+    b->sites_at = (u16)sites_at;
+    b->tier = xl_tier2 ? 1 : 0;
+    b->t1runs = 0;
     b->src = cb + code_words;
     b->nsrc = (u16)(rom ? 0 : (end - start));                    // bytes to compare
     b->maxc = (u16)maxc;
@@ -1800,6 +1861,34 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
     return b->code ? b : NULL;
 }
 
+// Tier 2: translate again with each call site's observed region; old
+// linked entries jump to the new code.
+#define XL_TIER2_RUNS 32
+__attribute__((noinline)) static void tier2_promote(gba_t *g, u32 key, ablock_t *b)
+{
+    u32 ns = b->nsite < AMAX ? b->nsite : AMAX;
+    const u32 *tab = b->base + b->sites_at;
+    for (u32 k = 0; k < ns; k++) {
+        u32 pos = (tab[k >> 1] >> ((k & 1) * 16)) & 0xFFFF;
+        prof_bits[k] = (u8)(b->base[pos] & 7);
+    }
+    for (u32 k = ns; k < AMAX; k++) prof_bits[k] = 0;
+    u32 *old_lent = b->lent;
+    ensure_room();
+    xl_tier2 = true;
+    bool ok = xtranslate(g, key, b, false);
+    xl_tier2 = false;
+    if (!ok || !b->code) {                                       // no room in one piece: keep tier 1 behaviour
+        b->tier = 1; b->code = NULL; b->bad = 0; b->hits = XL_HOT;
+        return;
+    }
+    if (old_lent && b->lent) {                                   // links to the old version: on to the new one
+        *old_lent = 0xEA000000 | (((s32)(b->lent - (old_lent + 2))) & 0x00FFFFFF);
+        DC_FlushRange(old_lent, 4);
+        IC_InvalidateRange(old_lent, 4);
+    }
+}
+
 // Called by the interpreter after a taken branch (key = pc | 1 in Thumb).
 // Runs blocks back to back while each one fits the remaining budget.
 // Returns the next pc; *n = instructions run natively, *x = extra cycles.
@@ -1953,6 +2042,11 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         }
 #endif
         if (b->store) g->mem_writes++;
+        if (!b->tier && b->nsite && ++b->t1runs >= XL_TIER2_RUNS && !g->on_trace) {
+            u32 ev0b = jita_stats.flushes;
+            tier2_promote(g, pc | t, b);
+            if (jita_stats.flushes != ev0b) link_slot = NULL;      // eviction: pending link may be gone
+        }
 #ifdef XL_PROF
         jita_stats.runs++;
         b->runs++; b->insns += n;

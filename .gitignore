@@ -19,3 +19,7 @@ third_party/dswifi_ipv4/lib/
 src/tools/xlbench/xlbench
 src/tools/xlbench/xlbench.dSYM/
 src/tools/xlbench/xlate_host.c
+
+# Private console dumps (BIOS, firmware, NAND): never commit
+DSI_HARWARE_DUMPS/
+DSI_HARDWARE_DUMPS/

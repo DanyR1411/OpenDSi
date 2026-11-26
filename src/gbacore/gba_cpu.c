@@ -1081,6 +1081,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 if (R) { ret = rd32(g, a) & ~1u; a += 4; }
                 r[13] = a;
                 TCYC(t_data(g, a0, pop16(list) + R, true, 1, pc));
+                if (!R) THUMB_NEXT_SEQ();                        // no pc: not a branch
                 { npc = (ret); goto thumb_done; }
             }
             // ---- format 15: STMIA / LDMIA
@@ -1128,8 +1129,9 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
             IPROF(pc);
             g->ins_pending++;
             {   // branch: pipeline refill (POP without pc and not-taken paths: plain fetch)
-                u32 fc = t_fetch(g, pc + 4, false);                // own pipeline fetch (S)
-                if (npc != pc + 2) fc += t_branch(g, npc, g->cpsr & F_T);
+                // Every way into thumb_done is a branch (B to the next instruction
+                // too: the pipeline refills).
+                u32 fc = t_fetch(g, pc + 4, false) + t_branch(g, npc, g->cpsr & F_T);
                 if (fc > 1) GBA_CYC(g, fc - 1);
             }
             if (__builtin_expect(g->tick_pending + g->ins_pending >= g->next_event, 0))

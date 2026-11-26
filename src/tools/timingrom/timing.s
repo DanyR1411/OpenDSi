@@ -127,6 +127,7 @@ tests:
     .word 0x03001000 + (r_arm2 - ram_code)
     .word t_fwd + 1
     .word 0x03001000 + (r_plotw - ram_code)
+    .word t_bnext + 1
     .word 0
 
 @ ---- Thumb tests in ROM (each: 40-iteration loop) ----
@@ -372,6 +373,14 @@ t_fwd:
 5:  subs    r5, #1
     bne     1b
     pop     {r4-r7, pc}
+
+    .thumb_func
+t_bnext:                                @ B to the next instruction (still a pipeline refill)
+    movs    r0, #40
+1:  b       2f
+2:  subs    r0, #1
+    bne     1b
+    bx      lr
 
 @ ---- routines copied to IWRAM and EWRAM ----
     .align 2

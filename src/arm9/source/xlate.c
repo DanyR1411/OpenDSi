@@ -50,6 +50,10 @@ extern u32 gba_xldump;
 #define OFF_TN16 ((u32)offsetof(gba_t, tn16))
 #define OFF_TN32 ((u32)offsetof(gba_t, tn32))
 #define OFF_TNS16 ((u32)offsetof(gba_t, tns16))
+#define OFF_XVJ ((u32)offsetof(gba_t, xvj_ptr))
+#define OFF_XLLO ((u32)offsetof(gba_t, xl_lo))
+#define OFF_XLHI ((u32)offsetof(gba_t, xl_hi))
+#define OFF_XVJEND ((u32)offsetof(gba_t, xvj_end))
 _Static_assert(offsetof(gba_t, tns16) + 16 < 4096 && offsetof(gba_t, pf_c) < 4096, "timing offsets");
 _Static_assert(offsetof(gba_t, r) == 0, "r");
 _Static_assert(offsetof(gba_t, rom_pages) < 4096 - 2048, "pages");
@@ -101,7 +105,11 @@ static u32 aused;
 #define BLOCK_MAX_WORDS 1300             // largest block incl. literals and source copy
 static u32 ring_lo, evict_pos;
 static ablock_t *atab;
-static u32 *stub_ld[4], *stub_st[4], *rstub, *rstub_ld;            // in ITCM when it fits
+static u32 *stub_ld[4], *stub_st[4], *rstub, *rstub_ld;
+#ifdef ODSI_DEV
+extern u32 gba_xlverify;
+static bool xv_journal;                 // stubs emitted with the XLVERIFY store journal
+#endif            // in ITCM when it fits
 // Free ITCM tail (after the linked ITCM code; no bytes in the .nds): the
 // stubs run there (called on every native load/store). Hot blocks were
 // also tried there: no measurable gain (TEST_LOG 1j), so blocks stay in RAM.
@@ -152,6 +160,15 @@ static void emit_stub(bool load, u32 amask)
     E(0xE10F0000);                      // mrs r0, cpsr
     E(0xE52D0004);                      // str r0, [sp, #-4]!
     if (amask) { E(0xE31B0000 | amask); fx[nf++] = 0x10000000 | cn; E(0); }   // tst r11, #m ; bne miss
+    if (!load) {                        // store into the running block's own code: leave before it
+        E(0xE59C0000 | OFF_XLLO);       // ldr r0, [r12, #xl_lo]
+        E(0xE15B0000);                  // cmp r11, r0
+        u32 bok = cn; E(0);             // bcc ok
+        E(0xE59C0000 | OFF_XLHI);       // ldr r0, [r12, #xl_hi]
+        E(0xE15B0000);                  // cmp r11, r0
+        fx[nf++] = 0x30000000 | cn; E(0);                // bcc miss
+        cb[bok] = b_word(0x3, bok, cn);
+    }
     E(0xE1A00C2B);                      // mov r0, r11, lsr #24
     E(0xE5CC0000 | OFF_TREG);           // strb r0, [r12, #t_reg]  (region, for the timing at the hit)
     E(0xE3500003);                      // cmp r0, #3
@@ -193,6 +210,24 @@ static void emit_stub(bool load, u32 amask)
     // credit grows by it, or a Game Pak data access clears it and the next
     // fetch is N (+ N16 - S16).
     E(0xE52D1004);                      // str r1, [sp, #-4]!
+#ifdef ODSI_DEV
+    if (!load && xv_journal) {          // XLVERIFY: journal the store (host address, old value, width)
+        E(0xE59C0000 | OFF_XVJ);        // ldr r0, [r12, #xvj_ptr]
+        E(0xE3500000);                  // cmp r0, #0
+        u32 bj0 = cn; E(0);             // beq skip
+        E(0xE59C1000 | OFF_XVJEND);     // ldr r1, [r12, #xvj_end]
+        E(0xE1500001);                  // cmp r0, r1
+        u32 bj1 = cn; E(0);             // bhs skip
+        E(0xE480B004);                  // str r11, [r0], #4
+        E(amask == 3 ? 0xE59B1000 : amask == 1 ? 0xE1DB10B0 : 0xE5DB1000);   // ldr/ldrh/ldrb r1, [r11]
+        E(0xE4801004);                  // str r1, [r0], #4
+        E(0xE3A01000 | (amask == 3 ? 4 : amask == 1 ? 2 : 1));   // mov r1, #width
+        E(0xE4801004);                  // str r1, [r0], #4
+        E(0xE58C0000 | OFF_XVJ);        // str r0, [r12, #xvj_ptr]
+        cb[bj0] = b_word(0x0, bj0, cn);
+        cb[bj1] = b_word(0x2, bj1, cn);
+    }
+#endif
     E(0xE5DC0000 | OFF_TREG);           // ldrb r0, [r12, #t_reg]
     E(0xE08C0000);                      // add r0, r12, r0
     E(0xE5D01000 | (amask == 3 ? OFF_TN32 : OFF_TN16));   // ldrb r1, [r0, #tn32/tn16]
@@ -253,6 +288,18 @@ static void emit_rstub(bool load)
     E(0xE31B0003);                      // tst r11, #3
     u32 bal = cn; E(0);                 // bne miss
     E(0xE52D1004);                      // str r1, [sp, #-4]!
+    u32 bsmc = 0;
+    if (!load) {                        // stores overlapping the running block's code: leave before them
+        E(0xE59C0000 | OFF_XLHI);       // ldr r0, [r12, #xl_hi]
+        E(0xE15B0000);                  // cmp r11, r0
+        u32 bok = cn; E(0);             // bcs ok   (starts at/after the code end)
+        E(0xE59E1000);                  // ldr r1, [lr]  (bytes)
+        E(0xE08B1001);                  // add r1, r11, r1
+        E(0xE59C0000 | OFF_XLLO);       // ldr r0, [r12, #xl_lo]
+        E(0xE1510000);                  // cmp r1, r0
+        bsmc = cn; E(0);                // bhi miss1 (ends after the code start)
+        cb[bok] = b_word(0x2, bok, cn);
+    }
     E(0xE1A00C2B);                      // mov r0, r11, lsr #24
     E(0xE3500003);                      // cmp r0, #3
     u32 biw = cn; E(0);                 // beq iw
@@ -309,6 +356,33 @@ static void emit_rstub(bool load)
     cb[bewt] = b_word(0xE, bewt, ewt);
     cb[bnt] = b_word(0x0, bnt, nt);
     cb[btoew] = b_word(0x1, btoew, ewbase);
+#ifdef ODSI_DEV
+    if (!load && xv_journal) {          // XLVERIFY: journal every stored word
+        E(0xE59C0000 | OFF_XVJ);        // ldr r0, [r12, #xvj_ptr]
+        E(0xE3500000);                  // cmp r0, #0
+        u32 bj0 = cn; E(0);             // beq skip
+        E(0xE92D000C);                  // push {r2, r3}
+        E(0xE59E2000);                  // ldr r2, [lr]   (bytes)
+        E(0xE3A03000);                  // mov r3, #0
+        u32 loop = cn;
+        E(0xE59C1000 | OFF_XVJEND);     // ldr r1, [r12, #xvj_end]
+        E(0xE1500001);                  // cmp r0, r1
+        u32 bj1 = cn; E(0);             // bhs done
+        E(0xE08B1003);                  // add r1, r11, r3
+        E(0xE4801004);                  // str r1, [r0], #4
+        E(0xE79B1003);                  // ldr r1, [r11, r3]
+        E(0xE4801004);                  // str r1, [r0], #4
+        E(0xE3A01004);                  // mov r1, #4
+        E(0xE4801004);                  // str r1, [r0], #4
+        E(0xE2833004);                  // add r3, r3, #4
+        E(0xE1530002);                  // cmp r3, r2
+        E(b_word(0x3, cn, loop));       // blo loop
+        cb[bj1] = b_word(0x2, bj1, cn);
+        E(0xE58C0000 | OFF_XVJ);        // str r0, [r12, #xvj_ptr]
+        E(0xE8BD000C);                  // pop {r2, r3}
+        cb[bj0] = b_word(0x0, bj0, cn);
+    }
+#endif
     E(0xE49D1004);                      // ldr r1, [sp], #4
     E(0xE49D0004);                      // ldr r0, [sp], #4
     E(0xE128F000);                      // msr cpsr_f, r0
@@ -325,6 +399,7 @@ static void emit_rstub(bool load)
     cb[biw] = b_word(0x0, biw, iw);
     cb[bew] = b_word(0x0, bew, ew);
     cb[bm1] = b_word(0xE, bm1, miss1);
+    if (bsmc) cb[bsmc] = b_word(0x8, bsmc, miss1);
     cb[bm2] = b_word(0x8, bm2, miss1);
     cb[bm3] = b_word(0x8, bm3, miss1);
     cb[bh] = b_word(0xE, bh, hit);
@@ -1432,6 +1507,9 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
 
 static void emit_stubs(void)
 {
+#ifdef ODSI_DEV
+    xv_journal = gba_xlverify != 0;
+#endif
     static const u32 am[3] = { 0, 1, 3 };
     for (int i = 0; i < 3; i++) {
         stub_ld[am[i]] = cb + cn; emit_stub(true, am[i]);
@@ -1488,6 +1566,10 @@ u32 gba_xlverify;                       // XLVERIFY: re-run every native block i
 u32 gba_xldump;                         // XLDUMP key: log the native code of that block (first translation)
 u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc);
 static u32 xv_bad;
+#define XVJ_N 4096
+static u32 xvj_buf[3 * XVJ_N], xvj_fin[XVJ_N];
+static u32 xv_rd(u32 a, u32 w) { return w == 4 ? *(u32 *)a : w == 2 ? *(u16 *)a : *(u8 *)a; }
+static void xv_wr(u32 a, u32 w, u32 v) { if (w == 4) *(u32 *)a = v; else if (w == 2) *(u16 *)a = (u16)v; else *(u8 *)a = (u8)v; }
 #endif                             // g->t_epoch the translations were made for
 
 static inline u32 hslot(u32 key) { return ((key >> 1) ^ (key >> 13)) & ((1u << A_HASH_BITS) - 1); }
@@ -1640,10 +1722,15 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #endif
         g->phase = GBA_PH_NATIVE;
         g->pf_live = b->pflive;
+        g->xl_lo = pc; g->xl_hi = b->nsrc ? pc + b->nsrc : pc;     // RAM block: its source range (ROM: empty)
         if (g->on_trace) g->on_trace(g->ctx, 5, pc | t, (u32)(g->cycles + g->ins_pending + tn + tx), 0);   // start cycle
 #ifdef ODSI_DEV
         u32 xv_r[16], xv_nzcv = g->nzcv, xv_cpsr = g->cpsr; u8 xv_pfc = g->pf_c, xv_ns = g->t_nseq;
-        if (gba_xlverify) memcpy(xv_r, g->r, sizeof(xv_r));
+        if (gba_xlverify && g->frames >= gba_xlverify) {
+            memcpy(xv_r, g->r, sizeof(xv_r));
+            g->xvj_ptr = (u32)(uintptr_t)xvj_buf;
+            g->xvj_end = (u32)(uintptr_t)(xvj_buf + 3 * XVJ_N - 3);
+        }
 #endif
         if (b->fixed) {
             tentry_fn te = (tentry_fn)(uintptr_t)tx_entry;
@@ -1660,26 +1747,42 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #endif
         u32 v = g->jit_dyn_n, n = v & 0xFFFF;
 #ifdef ODSI_DEV
-        if (gba_xlverify && n) {
+        if (gba_xlverify && n && g->frames >= gba_xlverify) {
             u32 pr[16], p_nzcv = g->nzcv, p_cpsr = g->cpsr; u8 p_pfc = g->pf_c, p_ns = g->t_nseq;
             memcpy(pr, g->r, sizeof(pr));
             u64 c_cyc = g->cycles, c_ins = g->instructions; u32 c_tp = g->tick_pending, c_ip = g->ins_pending;
             u32 c_brk = g->brk, c_mw = g->mem_writes, c_ep = g->epoch, c_ne = g->next_event;
+            // Undo the native stores (journal, reverse order), keep their final values.
+            u32 *je = (u32 *)(uintptr_t)g->xvj_ptr, nj = je ? (u32)(je - xvj_buf) / 3 : 0;
+            bool jfull = !je || nj >= XVJ_N - 1;
+            g->xvj_ptr = 0;
+            for (u32 k = 0; k < nj; k++) xvj_fin[k] = xv_rd(xvj_buf[3 * k], xvj_buf[3 * k + 2]);
+            for (u32 k = nj; k-- > 0; ) xv_wr(xvj_buf[3 * k], xvj_buf[3 * k + 2], xvj_buf[3 * k + 1]);
             memcpy(g->r, xv_r, sizeof(xv_r)); g->nzcv = xv_nzcv; g->cpsr = xv_cpsr; g->pf_c = xv_pfc; g->t_nseq = xv_ns;
             u32 epc = 0;
             u32 cyc = gba_verify_steps(g, pc, t, n, &epc);
+            int mbad = -1;
+            for (u32 k = 0; k < nj && mbad < 0; k++)
+                if (xv_rd(xvj_buf[3 * k], xvj_buf[3 * k + 2]) != xvj_fin[k]) mbad = (int)k;
+            for (u32 k = 0; k < nj; k++) xv_wr(xvj_buf[3 * k], xvj_buf[3 * k + 2], xvj_fin[k]);   // native result back
             bool bad = cyc != n + (v >> 16) || epc != npc || g->pf_c != p_pfc;
-            if (b->store && epc != npc) bad = false;              // re-run read the block's own writes: other path
-            if (!b->store) for (int k = 0; k < 15 && !bad; k++) bad = g->r[k] != pr[k];
+            int rbad = -1;
+            for (int k = 0; k < 15 && rbad < 0; k++) if (g->r[k] != pr[k]) rbad = k;
+            if (rbad >= 0 || mbad >= 0) bad = true;
+            if (jfull) bad = false;                                // journal overflow: cannot undo
+            if (bad && mbad >= 0 && xv_bad < 40)
+                TRAPLOG("XL_VMEM", "key=%08lx host_addr=%08lx native=%08lx interp=%08lx w=%lu", (unsigned long)(pc | t),
+                        (unsigned long)xvj_buf[3 * mbad], (unsigned long)xvj_fin[mbad],
+                        (unsigned long)xv_rd(xvj_buf[3 * mbad], xvj_buf[3 * mbad + 2]), (unsigned long)xvj_buf[3 * mbad + 2]);
             if ((pc | t) == gba_xldump && xv_bad < 400) {
                 xv_bad++;
                 TRAPLOG("XL_VK", "key=%08lx n=%lu native=%lu interp=%lu npc=%08lx ipc=%08lx store=%d", (unsigned long)(pc | t), (unsigned long)n,
                         (unsigned long)(n + (v >> 16)), (unsigned long)cyc, (unsigned long)npc, (unsigned long)epc, b->store);
             }
             if (bad && xv_bad++ < 40)
-                TRAPLOG("XL_VERIFY", "key=%08lx n=%lu native_cyc=%lu interp_cyc=%lu npc=%08lx ipc=%08lx pfc=%u/%u r0=%08lx/%08lx chain=%d",
+                TRAPLOG("XL_VERIFY", "key=%08lx n=%lu native_cyc=%lu interp_cyc=%lu npc=%08lx ipc=%08lx pfc=%u/%u reg=%d nat=%08lx int=%08lx store=%d chain=%d",
                         (unsigned long)(pc | t), (unsigned long)n, (unsigned long)(n + (v >> 16)), (unsigned long)cyc,
-                        (unsigned long)npc, (unsigned long)epc, p_pfc, g->pf_c, (unsigned long)pr[0], (unsigned long)g->r[0], chain);
+                        (unsigned long)npc, (unsigned long)epc, p_pfc, g->pf_c, rbad, (unsigned long)(rbad >= 0 ? pr[rbad] : 0), (unsigned long)(rbad >= 0 ? g->r[rbad] : 0), b->store, chain);
             memcpy(g->r, pr, sizeof(pr)); g->nzcv = p_nzcv; g->cpsr = p_cpsr; g->pf_c = p_pfc; g->t_nseq = p_ns;
             g->cycles = c_cyc; g->instructions = c_ins; g->tick_pending = c_tp; g->ins_pending = c_ip;
             g->brk = c_brk; g->mem_writes = c_mw; g->epoch = c_ep; g->next_event = c_ne;

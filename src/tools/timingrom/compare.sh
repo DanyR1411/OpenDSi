@@ -10,7 +10,7 @@ CLEAN=1 AUTORUN="${EXTRA:+$EXTRA
 GBAPROBE 61 /roms/gba/timing.gba" src/tools/emu_run.sh src/OpenDSi.nds 120 /dev/null
 python3 - "$S/host.bin" emu/sd/OpenDSi/iwram.bin <<'PY'
 import struct,sys
-names="empty ldr_iw ldr_ew ldr_rom str pushpop mul shiftreg literal call ldmstm cond thumb_iw thumb_ew arm_iw arm_ew halfbyte rom_ldm lit_data hireg io long arm2 fwd plot".split()
+names="empty ldr_iw ldr_ew ldr_rom str pushpop mul shiftreg literal call ldmstm cond thumb_iw thumb_ew arm_iw arm_ew halfbyte rom_ldm lit_data hireg io long arm2 fwd plot bnext".split()
 H=open(sys.argv[1],'rb').read(); D=open(sys.argv[2],'rb').read()
 bad=0
 for p in (0, 1):

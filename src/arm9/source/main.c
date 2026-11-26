@@ -324,9 +324,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xldump;
         gba_xldump = (u32)strtoul(line + 7, NULL, 16);
     }
-    else if (!strcmp(line, "XLVERIFY")) {
+    else if (!strncmp(line, "XLVERIFY", 8)) {               // XLVERIFY [from_frame]
         extern u32 gba_xlverify;
-        gba_xlverify = 1;
+        gba_xlverify = line[8] == ' ' ? (u32)atoi(line + 9) : 1;
+        if (!gba_xlverify) gba_xlverify = 1;
     }
     else if (!strcmp(line, "MAINSTACK")) {
         extern bool gba_main_stack;
@@ -351,6 +352,10 @@ static void autorun_one(const char *line)
         char *sp = strchr(line + 7, ' ');
         gba_tr_lo = (uint32_t)atoi(line + 7);
         gba_tr_hi = sp ? (uint32_t)atoi(sp + 1) : gba_tr_lo;
+    }
+    else if (!strncmp(line, "EWDUMP ", 7)) {
+        extern u32 gba_ewdump;
+        gba_ewdump = (u32)atoi(line + 7);
     }
     else if (!strncmp(line, "IWDUMP ", 7))
         gba_iwdump = (uint32_t)atoi(line + 7);

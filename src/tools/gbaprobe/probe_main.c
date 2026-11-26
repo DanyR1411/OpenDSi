@@ -176,6 +176,10 @@ static void on_frame(void *ctx, u32 frame)
             printf("\n");
         }
     }
+    if (getenv("EWDUMP") && frame == (u32)atoi(getenv("EWDUMP"))) {   // EWDUMP=frame EWDUMPFILE=path
+        FILE *f = fopen(getenv("EWDUMPFILE"), "wb");
+        if (f) { fwrite(g->ewram, 1, GBA_EWRAM_SIZE, f); fclose(f); }
+    }
     if (getenv("IWDUMP") && frame == (u32)atoi(getenv("IWDUMP"))) {
         FILE *f = fopen(getenv("IWDUMPFILE"), "wb");
         if (f) { fwrite(g->iwram, 1, GBA_IWRAM_SIZE, f); fclose(f); }

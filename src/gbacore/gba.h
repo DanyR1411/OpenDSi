@@ -54,6 +54,8 @@ typedef struct gba_s {
     u8 pf_live;            // translator: running block is Game Pak code with prefetch (stubs update pf_c)
     u8 pf_cap0, pf_nx0, t_reg, t_epoch;   // WS0: credit cap 8*S16, N16-S16; stub scratch; WAITCNT changes
     u8 tns16[16];          // N16 + S16 per region (Thumb pipeline refill)
+    u32 xvj_ptr, xvj_end;  // DEV XLVERIFY: native store journal (host addr, old value, width), 0 = off
+    u32 xl_lo, xl_hi;      // translator: GBA source range of the running RAM block (stores into it exit: self-modifying code)
     u32 spsr;
     u32 bios_last;         // last BIOS fetch: what a BIOS read returns from outside the BIOS
     u32 nzcv;              // GBA NZCV in bits 31-28 (authoritative; cpsr flags are

@@ -1,25 +1,38 @@
 #!/usr/bin/env python3
-# Cycle-aligned replay: DSi TRACEW (k=5 start cycle, k=3 n/x per native run)
-# against a Mac trace (pc, cycle per instruction). Prints native runs whose
-# cycles differ from the interpreter. Usage: xlreplay.py host_trace dsi_trc [offset]
+# Cycle-aligned replay of native runs. Inputs: Mac trace (lines "pc op cycle"
+# or "pc cycle") and the DSi TRACEW log (k=5 start cycle, k=3 n/x per run).
+# Finds, per native run, the Mac instruction at the same pc nearest to the
+# DSi start cycle; reports the first run whose offset differs from the one
+# before (the run before it, or what ran between them, is wrong), and runs
+# whose own cycles differ. Usage: xlreplay.py mac_trace dsi_trc
 import sys,re
-H=[(int(a,16),int(b)) for a,b in (l.split() for l in open(sys.argv[1]) if re.match(r'^[0-9a-f]{8} \d+$', l.strip()))]
-off=int(sys.argv[3]) if len(sys.argv)>3 else 4
-at={}
-for i,(p,c) in enumerate(H): at[(p,c)]=i
-bad=runs=un=0; start=None
+H=[]
+for l in open(sys.argv[1]):
+    f=l.split()
+    if len(f)==3 and re.match(r'^[0-9a-f]{8}$',f[0]) and f[2].isdigit(): H.append((int(f[0],16),int(f[2]),f[1]))
+    elif len(f)==2 and re.match(r'^[0-9a-f]{8}$',f[0]) and f[1].isdigit(): H.append((int(f[0],16),int(f[1]),''))
+occ={}
+for i,(p,c,o) in enumerate(H): occ.setdefault(p,[]).append((c,i))
+runs=[]; start=None
 for l in open(sys.argv[2]):
     m=re.search(r'k=5 a=([0-9a-f]+) b=(\d+)',l)
     if m: start=(int(m.group(1),16)&~1,int(m.group(2))); continue
     m=re.search(r'k=3 a=([0-9a-f]+) b=(\d+) c=(\d+)',l)
-    if m and start:
-        pc,n,x=int(m.group(1),16)&~1,int(m.group(2)),int(m.group(3)); runs+=1
-        j=at.get((start[0],start[1]+off))
-        if j is None: un+=1; continue
-        hc=H[j+n][1]-H[j][1]
-        if hc!=n+x:
-            bad+=1
-            if bad<=6:
-                print(f"pc={pc:08x} n={n} native={n+x} host={hc} next_host={H[j+n][0]:08x}")
-                print('   ',' '.join(f"{H[i][0]&0xffff:04x}:{H[i+1][1]-H[i][1]}" for i in range(j,min(j+n+1,j+40))))
-print("runs",runs,"unaligned",un,"mismatches",bad)
+    if m and start: runs.append((start[0],start[1],int(m.group(2)),int(m.group(3))))
+prev=None; shown=0
+for k,(pc,c,n,x) in enumerate(runs):
+    cand=occ.get(pc,[])
+    if not cand: continue
+    hc,j=min(cand,key=lambda t:abs(t[0]-(c+(prev or 0))))
+    off=hc-c
+    own = H[j+n][1]-H[j][1] if j+n < len(H) else None
+    if prev is not None and off!=prev and shown<4:
+        shown+=1
+        pr=runs[k-1]
+        print(f"offset {prev} -> {off} at run {k} pc={pc:08x}; previous run pc={pr[0]:08x} n={pr[2]} native={pr[2]+pr[3]}")
+    if own is not None and own!=n+x and shown<8:
+        shown+=1
+        print(f"run {k} pc={pc:08x} n={n} native={n+x} mac={own}")
+        print('   ',' '.join(f"{H[i][0]&0xffffff:06x}:{H[i+1][1]-H[i][1]}" for i in range(j,min(j+n+1,j+48))))
+    prev=off
+print("runs",len(runs))

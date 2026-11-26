@@ -208,7 +208,7 @@ const char *gba_shot_frames;   // SHOTS autorun: ",600,1200,"
 bool gba_no_save;              // NOSAVE autorun: play mode without .sav
 bool gba_memhash;              // MEMHASH autorun: state hash every 60 frames
 u32 gba_mh_lo, gba_mh_hi;      // MEMHASH2 lo hi: per frame, per region
-u32 gba_iwdump;                // IWDUMP frame
+u32 gba_iwdump, gba_ewdump;                // IWDUMP frame
 u32 gba_tr_lo, gba_tr_hi;      // TRACEW lo hi: IRQ/spin/native trace
 u32 gba_iprof_lo, gba_iprof_hi;   // IPROF lo hi [window]
 u32 gba_iprof_win;
@@ -330,6 +330,10 @@ static void on_frame_body(void *ctx, u32 frame)
     if (gba_iwdump && frame == gba_iwdump) {            // IWDUMP: IWRAM at this frame -> SD
         FILE *f = fopen(ODSI_DIR "/iwram.bin", "wb");
         if (f) { fwrite(g->iwram, 1, GBA_IWRAM_SIZE, f); fclose(f); }
+    }
+    if (gba_ewdump && frame == gba_ewdump) {            // EWDUMP: EWRAM at this frame -> SD
+        FILE *f = fopen(ODSI_DIR "/ewram.bin", "wb");
+        if (f) { fwrite(g->ewram, 1, GBA_EWRAM_SIZE, f); fclose(f); }
     }
 #ifdef ODSI_IPROF
     if (gba_iprof_lo) {                                 // IPROF lo hi: interpreted pcs in [lo, hi)

@@ -1304,7 +1304,12 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         bool loop = false;
         for (int i = 0; i < nr; i++)
             if (rec[i].kind == K_B && rec[i].aux >= start && rec[i].aux <= rec[i].pc) loop = true;
-        if (!loop && (!XL_THUMB_STRAIGHT || nr < XL_THUMB_MIN)) { b->bad = 1; return true; }
+        // Short blocks too when they end in a branch: with block linking the
+        // chain goes on natively (call-via-register stubs, returns).
+        const rec_t *lr_ = &rec[nr - 1];
+        bool chains = lr_->kind == K_BX || lr_->kind == K_BL || (lr_->kind == K_POP && ((lr_->op >> 24) & 1)) ||
+                      (lr_->kind == K_B && (lr_->op >> 28) == 0xE);
+        if (!loop && (!XL_THUMB_STRAIGHT || (nr < XL_THUMB_MIN && !(chains && rom)))) { b->bad = 1; return true; }
     }
 #ifdef ODSI_DEV
     u32 tp1 = cpuGetTiming();

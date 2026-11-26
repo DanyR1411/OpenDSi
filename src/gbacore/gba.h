@@ -84,7 +84,9 @@ typedef struct gba_s {
     u16 keys;              // KEYINPUT (active low, 0x3FF = none); frontend sets it, then epoch++
     u8 save_type;          // GBA_SAVE_*: set by the frontend before gba_reset
     u8 save_dirty;
-    u8 in_dma;             // a DMA transfer is running (dma_run): I/O fast path for display registers
+    u8 in_dma;
+    volatile u8 phase;
+    u32 *iprof;            // DEV: interpreted-instruction histogram (256-byte pc buckets), NULL = off     // what the CPU does now (GBA_PH_*): sampled by DS IRQs (profiling only)             // a DMA transfer is running (dma_run): I/O fast path for display registers
     u32 vram_dirty[3];
     // Direct Sound FIFOs A/B: 32 bytes each, one byte played per overflow of
     // the selected timer, DMA1/2 (special timing) refills 16 bytes.
@@ -198,6 +200,7 @@ typedef u16 __attribute__((may_alias, aligned(2))) u16a;
 #define GBA_VRAM_SIZE  (96 * 1024)
 #define GBA_SRAM_SIZE  (128 * 1024)
 // Save chip on the 8-bit bus at 0x0E000000 (0 = default Flash 128 KB).
+enum { GBA_PH_OTHER, GBA_PH_INTERP, GBA_PH_NATIVE, GBA_PH_XL, GBA_PH_TRANSL, GBA_PH_HALT, GBA_PH_SYNC, GBA_PH_FRAME, GBA_PH_SD };
 enum { GBA_SAVE_FLASH128 = 0, GBA_SAVE_FLASH64, GBA_SAVE_SRAM, GBA_SAVE_NONE, GBA_SAVE_EEPROM };
 int gba_save_type_from_tag(const char *tag);   // "FLASH1M_V..." etc. -> GBA_SAVE_*
 

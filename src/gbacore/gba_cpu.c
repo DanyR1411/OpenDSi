@@ -812,6 +812,7 @@ GBA_HOT static void loop_sync(gba_t *g)
 // Anything else that moves the timing (I/O access: gba_sync) sets g->brk.
 #define THUMB_NEXT_SEQ() do {                                                   \
         g->ins_pending++;                                                     \
+        IPROF(pc);                                                            \
         if (__builtin_expect(--bud <= 0, 0))                                  \
             { loop_sync(g); pc = next; goto thumb_tail_after; }               \
         pc = next;                                                            \
@@ -833,6 +834,22 @@ typedef struct {
     bool trace, jit;
 } rstate_t;
 
+#if defined(ODSI_IPROF) && defined(ARM9)   // build with CFLAGS+=-DODSI_IPROF (costs a check per instruction)
+// Interpreted-instruction profile (diagnostics): 64-byte buckets of pc,
+// only while g->iprof is set by the frontend.
+static inline u32 iprof_idx(u32 p)
+{
+    switch (p >> 24) {
+    case 8: case 9: return (p & 0x1FFFFFF) >> 8;              // ROM: 0 .. 0x1FFFF
+    case 3: return 0x20000 + ((p & 0x7FFF) >> 8);             // IWRAM
+    case 2: return 0x20080 + ((p & 0x3FFFF) >> 8);            // EWRAM
+    default: return 0x20480;
+    }
+}
+#define IPROF(p) do { if (__builtin_expect(g->iprof != NULL, 0)) g->iprof[iprof_idx(p)]++; } while (0)
+#else
+#define IPROF(p) do { } while (0)
+#endif
 #define TCYC(n) do { GBA_CYC(g, (n)); bud -= (s32)(n); } while (0)
 GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
 {
@@ -1061,6 +1078,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 npc = pc;
             }
             thumb_done:;
+            IPROF(pc);
             g->ins_pending++;
             if (__builtin_expect(g->tick_pending + g->ins_pending >= g->next_event, 0))
                 loop_sync(g);
@@ -1071,10 +1089,13 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
             // before the event; the last part runs normally. Identical state.
             if (__builtin_expect(npc < pc && pc - npc <= 32 && !trace, 0))
                 spin_check(g, npc, max_instructions);
-            // Native blocks (Thumb) after a taken branch, except short
-            // backward ones (polling loops: spin skip). They run only if they
-            // end before the next event: same state as interpreting.
-            if (__builtin_expect(jit, 0) && !g->brk && !(npc < pc && pc - npc <= 32) && xl_want(g, npc | 1)) {
+            // Native blocks (Thumb) after a taken branch. They run only if
+            // they end before the next event: same state as interpreting.
+            // Short backward branches too: a counting loop cut by the budget
+            // (exit at its head, Lazarus: an event every scanline) must get back
+            // into native code. Polling loops: their branch stays interpreted
+            // (not translated), so the spin skip still sees it.
+            if (__builtin_expect(jit, 0) && !g->brk && xl_want(g, npc | 1)) {
                 u32 jn, jx;
                 u32 jpc = g->jit_arm(g, npc | 1, g->next_event - g->tick_pending - g->ins_pending, left, &jn, &jx);
                 if (jn) {
@@ -1133,6 +1154,7 @@ GBA_HOT static void run_arm(gba_t *g, rstate_t *st)
             }
                 u32 op = __builtin_expect(woff < fw.lim, 1) ? *(const u32a *)(fw.base + woff) : rd32(g, pc);
                 npc = exec_arm(g, pc, op);
+                IPROF(pc);
             g->ins_pending++;
             if (__builtin_expect(g->tick_pending + g->ins_pending >= g->next_event, 0))
                 loop_sync(g);

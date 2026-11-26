@@ -115,6 +115,8 @@ static u8 *page_miss(void *ctx, u32 page)
         r->g->rom_pages[r->slot_page[s]] = NULL;
     u8 *dst = r->cache + (u32)s * PAGE;
     u32 t = tm_ms();
+    u8 ph_in = r->g->phase;
+    r->g->phase = GBA_PH_SD;
     tm_fs_busy = true;
     fseek(r->f, (long)page * PAGE, SEEK_SET);
     size_t n = fread(dst, 1, PAGE, r->f);
@@ -122,6 +124,7 @@ static u8 *page_miss(void *ctx, u32 page)
     if (n < PAGE)
         memset(dst + n, 0xFF, PAGE - n);
     r->miss_ms += tm_ms() - t;
+    r->g->phase = ph_in;
     r->slot_page[s] = (int)page;
     r->g->rom_pages[page] = dst;
     r->misses++;
@@ -180,6 +183,7 @@ bool gba_memhash;              // MEMHASH autorun: state hash every 60 frames
 u32 gba_mh_lo, gba_mh_hi;      // MEMHASH2 lo hi: per frame, per region
 u32 gba_iwdump;                // IWDUMP frame
 u32 gba_tr_lo, gba_tr_hi;      // TRACEW lo hi: IRQ/spin/native trace
+u32 gba_iprof_lo, gba_iprof_hi;   // IPROF lo hi
 // Scripted buttons for device tests (autorun KEYS): "BTN@start[/period*count][:len],..."
 // e.g. "A@1900/40*250:4" = A for 4 frames at 1900, 1940, ... (250 times).
 const char *gba_key_script;
@@ -254,6 +258,8 @@ static void on_frame(void *ctx, u32 frame)
 {
     run_t *r = ctx;
     gba_t *g = r->g;
+    u8 ph_in = g->phase;
+    g->phase = GBA_PH_FRAME;
     crash_main_beat++;
     if (IO16(g, 0) & 0x80)
         r->forced_blank_frames++;
@@ -281,6 +287,23 @@ static void on_frame(void *ctx, u32 frame)
         FILE *f = fopen(ODSI_DIR "/iwram.bin", "wb");
         if (f) { fwrite(g->iwram, 1, GBA_IWRAM_SIZE, f); fclose(f); }
     }
+#ifdef ODSI_IPROF
+    if (gba_iprof_lo) {                                 // IPROF lo hi: interpreted pcs in [lo, hi)
+        if (frame == gba_iprof_lo && !g->iprof) g->iprof = calloc(0x20481, 4);   // ROM / IWRAM / EWRAM / other (iprof_idx)
+        if (frame == gba_iprof_hi && g->iprof) {
+            for (int k = 0; k < 24; k++) {              // top 24 buckets
+                u32 best = 0, bi = 0;
+                for (u32 i = 0; i < 0x20481; i++) if (g->iprof[i] > best) { best = g->iprof[i]; bi = i; }
+                if (!best) break;
+                u32 pcb = bi < 0x20000 ? 0x08000000 + (bi << 8) : bi < 0x20080 ? 0x03000000 + ((bi - 0x20000) << 8)
+                        : bi < 0x20480 ? 0x02000000 + ((bi - 0x20080) << 8) : 0;
+                TRAPLOG("IPROF", "pc=%08lx count=%lu", (unsigned long)pcb, (unsigned long)best);
+                g->iprof[bi] = 0;
+            }
+            free(g->iprof); g->iprof = NULL; gba_iprof_lo = 0;
+        }
+    }
+#endif
     if (gba_mh_lo && frame >= gba_mh_lo && frame <= gba_mh_hi) {   // MEMHASH2: per frame, per region
         TRAPLOG("GBA_MH2", "frame=%lu r=%08lx c=%08lx ew=%08lx iw=%08lx io=%08lx pal=%08lx vr=%08lx oam=%08lx",
                 (unsigned long)frame, (unsigned long)odsi_crc32(0, g->r, 60), (unsigned long)odsi_crc32(0, &g->cycles, 8),
@@ -332,6 +355,7 @@ static void on_frame(void *ctx, u32 frame)
     net_poll();
     cothread_yield();
     r->frame_cb_ms += tm_ms() - t_cb;
+    g->phase = ph_in;
 }
 
 // Every 32 scanlines: let the Wi-Fi/IP threads run. Once per GBA frame is
@@ -508,6 +532,17 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
                 (unsigned long)jita_stats.blocks, (unsigned long)jita_stats.recs,
                 (unsigned long)(jita_stats.t_scan / (BUS_CLOCK / 1000)), (unsigned long)(jita_stats.t_emit / (BUS_CLOCK / 1000)),
                 (unsigned long)(jita_stats.t_cache / (BUS_CLOCK / 1000)));
+    {
+        extern u32 gbav_phase_hist[16];
+        u32 *h = gbav_phase_hist, tot = 0;
+        for (int i = 0; i < 9; i++) tot += h[i];
+        if (tot)
+            TRAPLOG("GBA_PHASES", "samples=%lu interp=%lu native=%lu xl=%lu transl=%lu halt=%lu sync=%lu frame=%lu sd=%lu other=%lu",
+                    (unsigned long)tot, (unsigned long)(h[1] * 1000 / tot), (unsigned long)(h[2] * 1000 / tot),
+                    (unsigned long)(h[3] * 1000 / tot), (unsigned long)(h[4] * 1000 / tot), (unsigned long)(h[5] * 1000 / tot),
+                    (unsigned long)(h[6] * 1000 / tot), (unsigned long)(h[7] * 1000 / tot), (unsigned long)(h[8] * 1000 / tot),
+                    (unsigned long)(h[0] * 1000 / tot));
+    }
     if (gba_jita_on) jita_log();
 #endif
     out->frames = g->frames;

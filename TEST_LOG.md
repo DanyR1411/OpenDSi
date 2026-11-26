@@ -360,6 +360,13 @@ Lazarus costs (267 s run): translation 31.8 s (45k blocks: Lazarus runs far more
 
 **Direct block linking (tried, reverted):** linkable exits (branch/fallthrough/BL to ROM blocks) with a flag-free budget check and a patchable branch; C patched the site when the target ran next; one budget bound (every Thumb block <= 256 cycles); all links undone before code memory was reused. Exact (melonDS, FireRed bench 656b1297). FireRed bench: 18k links made, C-level block entries 4.5 M -> 2.3 M, but 74.7-74.9 fps vs 76.2-76.9 without links (p10 55.7 vs 58): with profiling off a C entry is cheap, and the per-exit check, the 256-cycle cap and undoing links at 128 evictions cost as much. Reverted (right-sizing: no gain, no complexity). Duplication from overlapping blocks (host harness): FireRed x2.37, Lazarus x1.81.
 
+**Where Lazarus spends its time (DSi, sampling profiler):** each code path writes a phase byte (one store per transition); the DS VCount/VBlank IRQs (3 per frame) count the interrupted phase. Lazarus gameplay (48,099 samples): interpreter 47.6 %, native 22.7 %, translation 10.5 %, translator entry/lookup 9.3 %, halt 5.1 %, frame callback 3.1 %, sync 0.9 %, SD 0.4 %. Declines near events: only ~3 % of instructions. Interpreted-pc histogram (`IPROF lo hi`, build with -DODSI_IPROF), frames 6000-6600: hot spots are the ARM mixer (0x030058xx-0x030059xx, ~710 instructions per frame interpreted: blocks stop at its `push`/`pop` = ARM LDM/STM) and Thumb counting loops (e.g. 0x08114Exx: a 16-entry search loop) whose native run is cut by the budget at a scanline event: the exit is at the loop head, and short backward branches never called the translator, so the rest of the loop ran interpreted.
+
+Changes (exact: Mac refs unchanged, melonDS Seaglass/FireRed 300 and Seaglass 1800 fe934084; DSi measurement pending: the DSi stopped answering while idle at 00:45, needs a power cycle):
+- the Thumb hook also fires at short backward branches (polling loops: their branch is not translated, so the spin skip still sees it);
+- ARM LDM/STM translated (no S bit, no r15, base not in the list with writeback): one range check, plain loads/stores, n extra cycles like exec_arm.
+- Tried and reverted (no gain on the DSi): translator call at interpreter loop entry (43.9 fps); FIFO-DMA fast path (not state-neutral: the nested sync inside sound-DMA FIFO writes processes pending time).
+
 DSi regression with the night build (1800 frames, exact): Lazarus 48.4 fps (07aa0186), Seaglass 78.5 (fe934084), FireRed 75.3 (49d0475b).
 
 ## 2. Crash Dumps (DSi hardware, 0.1.0)

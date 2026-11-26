@@ -324,6 +324,11 @@ static void autorun_one(const char *line)
         extern u32 xl_mask;
         xl_mask = (u32)atoi(line + 7);
     }
+    else if (!strncmp(line, "IPROF ", 6)) {
+        char *sp = strchr(line + 6, ' ');
+        gba_iprof_lo = (uint32_t)atoi(line + 6);
+        gba_iprof_hi = sp ? (uint32_t)atoi(sp + 1) : gba_iprof_lo + 60;
+    }
     else if (!strncmp(line, "TRACEW ", 7)) {
         char *sp = strchr(line + 7, ' ');
         gba_tr_lo = (uint32_t)atoi(line + 7);

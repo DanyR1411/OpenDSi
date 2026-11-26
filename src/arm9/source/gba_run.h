@@ -29,7 +29,8 @@ extern bool gba_no_save;
 extern bool gba_memhash;
 extern uint32_t gba_mh_lo, gba_mh_hi;
 extern uint32_t gba_iwdump;
-extern uint32_t gba_tr_lo, gba_tr_hi;   // DEV: trace window           // DEV: dump IWRAM at this frame   // DEV: per-region hashes per frame in [lo, hi]             // DEV: state hash every 60 frames             // DEV: play mode without .sav load/write
+extern uint32_t gba_tr_lo, gba_tr_hi;
+extern uint32_t gba_iprof_lo, gba_iprof_hi;   // DEV: interpreted-pc histogram window   // DEV: trace window           // DEV: dump IWRAM at this frame   // DEV: per-region hashes per frame in [lo, hi]             // DEV: state hash every 60 frames             // DEV: play mode without .sav load/write
 extern const char *gba_shot_frames;  // DEV: screenshot frames ",600,1200,"
 
 #endif

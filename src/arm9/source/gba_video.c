@@ -25,6 +25,8 @@ void gba_render(const gba_t *g, u16 *fb, int stride, u16 or_mask);   // gba_ppu.
 #define DY 16
 
 static bool bitmap_shown;               // last frame used the bitmap fallback
+static gba_t *prof_g;                   // phase sampling (3 samples per DS frame)
+u32 gbav_phase_hist[16];
 static void vcount_irq(void);
 static void vblank_irq(void);
 static volatile bool st_ready, st_busy;   // staged state (see vblank_irq)
@@ -35,6 +37,8 @@ void gbav_start(gba_t *g)
     vramSetBankB(VRAM_B_MAIN_SPRITE_0x06400000);
     vramSetBankD(VRAM_D_MAIN_BG_0x06020000);
     g->vram_dirty[0] = g->vram_dirty[1] = g->vram_dirty[2] = ~0u;
+    prof_g = g;
+    for (int i = 0; i < 16; i++) gbav_phase_hist[i] = 0;
     u16 *oam = (u16 *)0x07000000;
     for (int i = 0; i < 128; i++) oam[i * 4] = 0x0200;      // all sprites hidden
     REG_DISPCNT = DISPLAY_SCREEN_OFF;
@@ -87,6 +91,7 @@ static u32 vcount_n, vcount_bad;
 static void vcount_irq(void)
 {
     vcount_n++;
+    if (prof_g) gbav_phase_hist[prof_g->phase & 15]++;
     u16 line = REG_VCOUNT;
     if (line != 16 && line != 176) vcount_bad++;
     if (line < 96) {
@@ -126,6 +131,7 @@ volatile u32 gbav_vblanks;              // DS VBlanks during the game (frame pac
 static void vblank_irq(void)
 {
     gbav_vblanks++;
+    if (prof_g) gbav_phase_hist[prof_g->phase & 15]++;
     if (!st_ready || st_busy) return;
     if (st.full) {
         vu32 *pd = (vu32 *)0x05000000, *od = (vu32 *)0x07000000;

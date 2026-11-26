@@ -255,7 +255,7 @@ static void emit_rstub(void)
 }
 
 // ------------------------------------------------------------ records ---
-enum { K_NO, K_DP, K_MUL, K_MULL, K_LDST, K_HALF, K_B, K_BL, K_CONST, K_PUSH, K_POP, K_LDM, K_STM };
+enum { K_NO, K_DP, K_MUL, K_MULL, K_LDST, K_HALF, K_B, K_BL, K_CONST, K_PUSH, K_POP, K_LDM, K_STM, K_AMULTI };
 
 typedef struct {
     u32 pc;                             // GBA pc of the (first) instruction
@@ -346,6 +346,12 @@ static int classify(u32 op, bool map)
     }
     if ((op & 0x0E000000) == 0x0A000000)
         return (op & (1 << 24)) ? K_BL : K_B;
+    if ((op & 0x0E000000) == 0x08000000) {          // LDM / STM (ARM): plain forms only
+        u32 list = op & 0xFFFF;
+        bool S = op & (1 << 22), W = op & (1 << 21);
+        if (cond != 0xE || S || !list || (list & 0x8000) || rn == 15 || (W && (list & (1u << rn)))) return K_NO;
+        return K_AMULTI;
+    }
     return K_NO;
 }
 
@@ -367,6 +373,10 @@ static void count_uses(const rec_t *r, u8 *use)
     case K_HALF: use[rn]++; use[rd]++; if (!(op & (1 << 22))) use[rm]++; break;
     case K_BL: use[14]++; break;
     case K_CONST: use[r->rd]++; break;
+    case K_AMULTI:
+        use[rn] += 2;
+        for (int i = 0; i < 15; i++) if (op & (1u << i)) use[i]++;
+        break;
     case K_PUSH: case K_POP: case K_LDM: case K_STM: {
         u32 rb = (op >> 16) & 15;
         use[rb] += 2;
@@ -388,6 +398,7 @@ static int arm_rec(u32 op, u32 pc, rec_t *r, bool map)
     case K_DP: if (!(op & (1 << 25)) && (op & 0x10)) { r->extra = 1; r->pcv = pc + 12; } break;
     case K_MUL: r->extra = 3; break;
     case K_MULL: r->extra = 4; break;
+    case K_AMULTI: r->extra = (u8)__builtin_popcount(op & 0xFFFF); break;   // exec_arm: n cycles
     case K_LDST: r->extra = (op & (1 << 20)) ? 2 : 1; break;
     case K_HALF: r->extra = 2; break;
     case K_B: case K_BL: r->aux = pc + 8 + (u32)(((s32)(op << 8)) >> 6); break;
@@ -838,6 +849,44 @@ static bool emit_multi(const rec_t *rc)
     return false;
 }
 
+// ARM LDM/STM (no S, no r15, base not in the list when written back):
+// one range check, then plain host loads/stores. Same order and addresses
+// as exec_arm: registers ascending at ascending addresses.
+static void emit_arm_multi(const rec_t *rc)
+{
+    u32 op = rc->op, rn = (op >> 16) & 15, list = op & 0xFFFF;
+    bool P = op & (1 << 24), U = op & (1 << 23), W = op & (1 << 21), L = op & (1 << 20);
+    u32 n = (u32)__builtin_popcount(list), bytes = 4 * n;
+    u32 hb = get_reg(rn, SA);
+    if (U) addsub_imm(SA, hb, P ? 4 : 0, true);                  // r11 = lowest address
+    else addsub_imm(SA, hb, P ? bytes : bytes - 4, false);
+    E(bl_abs(rstub));
+    E(bytes);                                                    // data word for the stub
+    add_miss(rc->pc);
+    u32 k = 0;
+    for (u32 i = 0; i < 15; i++) {
+        if (!(list & (1u << i))) continue;
+        if (L) {
+            if (mapped(i)) E(0xE59B0000 | (hmap[i] << 12) | (4 * k));
+            else { E(0xE59B0000 | (SB << 12) | (4 * k)); str_g(0xE, SB, i * 4); }
+        } else {
+            u32 h = get_reg(i, SB);
+            E(0xE58B0000 | (h << 12) | (4 * k));
+        }
+        k++;
+    }
+    if (W) {
+        if (mapped(rn)) {
+            u32 h = hmap[rn];
+            E((U ? 0xE2800000 : 0xE2400000) | (h << 16) | (h << 12) | bytes);
+        } else {
+            ldr_g(SA, rn * 4);
+            E((U ? 0xE2800000 : 0xE2400000) | (SA << 16) | (SA << 12) | bytes);
+            str_g(0xE, SA, rn * 4);
+        }
+    }
+}
+
 // --------------------------------------------------------- translate ----
 static u8 target[AMAX];
 static s8 rec_at[2 * AMAX + 2];        // record index by (pc - start) / unit, -1 = none
@@ -1006,6 +1055,10 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
             break;
         }
         case K_CONST: emit_const(rc->rd, rc->aux); break;
+        case K_AMULTI:
+            if (!(op & (1 << 20))) store = true;
+            emit_arm_multi(rc);
+            break;
         case K_PUSH: case K_POP: case K_LDM: case K_STM:
             if (rc->kind == K_PUSH || rc->kind == K_STM) store = true;
             if (emit_multi(rc)) { fall = false; continue; }      // POP {pc}: counts done
@@ -1206,7 +1259,9 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
     u32 t0 = cpuGetTiming();
 #endif
     ensure_room();
+    g->phase = GBA_PH_TRANSL;
     bool ok = xtranslate(g, key, b, false);
+    g->phase = GBA_PH_XL;
 #ifdef ODSI_DEV
     u32 cold = cpuGetTiming() - t0;
     jita_stats.xl_us += cold / (BUS_CLOCK / 1000000);
@@ -1238,6 +1293,8 @@ __attribute__((section(".itcm.text.jita"), target("arm"), noinline))
 static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *x_out)
 {
     u32 tn = 0, tx = 0, t = key & 1, pc = key & ~1u;
+    u8 ph_in = g->phase;
+    g->phase = GBA_PH_XL;
 #ifdef XL_PROF
     u32 ta = cpuGetTiming();
 #endif
@@ -1266,6 +1323,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #ifdef XL_PROF
         u32 tb = cpuGetTiming();
 #endif
+        g->phase = GBA_PH_NATIVE;
         if (b->fixed) {
             tentry_fn te = (tentry_fn)(uintptr_t)tx_entry;
             asm volatile("" : "+r"(te));                         // indirect call (ARM)
@@ -1275,6 +1333,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             asm volatile("" : "+r"(f));
             npc = f(g);
         }
+        g->phase = GBA_PH_XL;
 #ifdef XL_PROF
         jita_stats.nat_t += cpuGetTiming() - tb;
 #endif
@@ -1311,6 +1370,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #endif
     *n_out = tn;
     *x_out = tx;
+    g->phase = ph_in;
     return pc;
 }
 

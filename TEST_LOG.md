@@ -378,6 +378,10 @@ Changes (exact: Mac refs unchanged, melonDS Seaglass/FireRed 300 and Seaglass 18
 | whole run on DTCM stack (A/B, unsafe for Lazarus) | - | 75.8 |
 | **hybrid stack: core on DTCM, SD/frame callbacks on main RAM** | **47.9** | **75.4 (90 %)** |
 
+| **2-way block table, counted keys never displace translated blocks** | **53.7** (median 59.7, 52 % at 60) | **80.2 (93 %, p10 70.3)** |
+
+Block table: with the direct-mapped table Lazarus translated 43,150 blocks (28.4 s of translator time in 12,000 frames); new counters showed 34,713 translated blocks lost to collisions and 8,210 to ring eviction. Cause: chain lookups of successor pcs (only counted, not hot) took the slot of a translated block. Now: 2-way sets, way 0 = most recently used, a counted key never displaces code. Result: 1,339 translations, 0.85 s, 177 collision losses, 0 evictions. Exact (melonDS Seaglass/FireRed 300, DSi Lazarus 1cee621f, FireRed 656b1297).
+
 Hybrid stack: host backtrace probe (deepest chain: two levels of sound-DMA recursion) and DSi watermark: the core needs 2,028 B of the 6,216 B DTCM room (Lazarus); the run falls back to the main-RAM stack if the room is below 5 KB. Callbacks that go to the aux stack: ROM page miss (SD read), frame callback (video, audio, saves, log flush).
 
 DSi regression with the night build (1800 frames, exact): Lazarus 48.4 fps (07aa0186), Seaglass 78.5 (fe934084), FireRed 75.3 (49d0475b).

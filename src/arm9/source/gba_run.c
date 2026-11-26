@@ -56,7 +56,7 @@ bool jita_alloc(void);
 bool gba_jita_on = true;   // block translator, ARM + Thumb (TEST_LOG 1i, 1j), exact
 #ifdef ODSI_DEV
 void jita_log(void);
-typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; } jita_stats_t;
+typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; u32 coll, evicted; } jita_stats_t;
 extern jita_stats_t jita_stats;
 #endif
 
@@ -584,6 +584,8 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
                 (unsigned long)jita_stats.retrans, (unsigned long)jita_stats.flushes,
                 (unsigned long)jita_stats.words, (unsigned long)(jita_stats.xl_us / 1000),
                 (unsigned long)jita_stats.checks);
+    if (gba_jita_on)
+        TRAPLOG("GBA_JITA_LOSS", "collisions=%lu evicted=%lu", (unsigned long)jita_stats.coll, (unsigned long)jita_stats.evicted);
     if (gba_jita_on)
         TRAPLOG("GBA_JITA_TIME", "native_ms=%lu enter_ms=%lu thumb_insns=%llu native_cyc_per_insn_x10=%lu itcm_blocks=%lu itcm_free=%lu",
                 (unsigned long)(jita_stats.nat_t / (BUS_CLOCK / 1000)), (unsigned long)(jita_stats.all_t / (BUS_CLOCK / 1000)),

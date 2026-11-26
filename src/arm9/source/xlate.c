@@ -73,7 +73,7 @@ typedef struct {
 #endif
 } ablock_t;
 
-typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; } jita_stats_t;
+typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; u32 coll, evicted; } jita_stats_t;
 jita_stats_t jita_stats;
 
 static u32 *arena;
@@ -1209,6 +1209,16 @@ typedef u32 (*tentry_fn)(gba_t *g, u32 *code);
 static u32 exit_pc[16], exit_n[16];
 
 static inline u32 hslot(u32 key) { return ((key >> 1) ^ (key >> 13)) & ((1u << A_HASH_BITS) - 1); }
+// 2-way sets (adjacent entries). Way 0 = most recently used. Measured on
+// Lazarus with the direct-mapped table: 34,713 translated blocks lost to
+// collisions (mostly chain lookups of pcs that were only being counted)
+// against 8,210 lost to ring eviction.
+static inline ablock_t *aset(u32 key) { return &atab[(((key >> 1) ^ (key >> 12)) << 1) & ((1u << A_HASH_BITS) - 2)]; }
+static inline ablock_t *afind(u32 key)
+{
+    ablock_t *b = aset(key);
+    return b[0].key == key ? &b[0] : b[1].key == key ? &b[1] : NULL;
+}
 
 // Room for one more block at aused: evict the oldest chunk(s) ahead.
 static void ensure_room(void)
@@ -1222,7 +1232,7 @@ static void ensure_room(void)
         // and ends inside it would run overwritten code: DSi crash, 1q).
         for (u32 i = 0; i < (1u << A_HASH_BITS); i++) {
             const u32 *c = atab[i].code;
-            if (c && c < chi && c + atab[i].nwords > clo && c >= arena + ring_lo) { atab[i].code = NULL; atab[i].hits = 0; }
+            if (c && c < chi && c + atab[i].nwords > clo && c >= arena + ring_lo) { atab[i].code = NULL; atab[i].hits = 0; jita_stats.evicted++; }
         }
         evict_pos = hi;
         jita_stats.flushes++;
@@ -1233,8 +1243,20 @@ static void ensure_room(void)
 __attribute__((section(".itcm.text.jita"), target("arm"), noinline))
 static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 {
-    ablock_t *b = &atab[hslot(key)];
-    if (b->key != key) {
+    ablock_t *b = aset(key);
+    if (b[0].key == key) {
+    } else if (b[1].key == key) {                                // hit in way 1: make it way 0
+        ablock_t t = b[0]; b[0] = b[1]; b[1] = t;
+    } else {
+        // New key. A key that is only counted (not hot) never displaces a
+        // translated block; a hot key displaces the least recently used way.
+        if (b[0].code && b[1].code && !hot) return NULL;
+        if (b[0].code || !b[1].code) {                            // way 0 -> way 1, new key in way 0
+#ifdef ODSI_DEV
+            if (b[1].code) jita_stats.coll++;                    // translated block lost to a collision
+#endif
+            b[1] = b[0];
+        }
         b->key = key; b->code = NULL; b->hits = 0; b->bad = 0;
 #ifdef ODSI_DEV
         b->runs = 0; b->insns = 0;
@@ -1279,7 +1301,7 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 #endif
     if (!ok) {
         arena_reset();
-        b = &atab[hslot(key)];
+        b = aset(key);
         b->key = key; b->hits = XL_HOT;
         if (!xtranslate(g, key, b, false)) { b->bad = 1; b->code = NULL; }
     }
@@ -1307,8 +1329,8 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             u32 tg = xl_tag(key) << 4;
             if (b) *c = (u8)(tg | XL_RUN);
             else {
-                ablock_t *e = &atab[hslot(key)];
-                *c = (u8)(tg | ((e->key == key && e->bad) ? XL_NEVER : 1));   // 1: count again (page not loaded)
+                ablock_t *e = afind(key);
+                *c = (u8)(tg | ((e && e->bad) ? XL_NEVER : 1));   // 1: count again (page not loaded)
             }
         }
         if (!b) break;

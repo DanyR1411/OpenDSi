@@ -9,7 +9,7 @@ Status: **0.4.0, in development.** Read [ARCHITECTURE.md](ARCHITECTURE.md) for t
 | Console UI (plain text, dark) | Works on DSi |
 | Homebrew `.nds` loader (DSi and DS mode) | Works on DSi |
 | Retail `.nds` | Loads and checks. No card-read patch yet: the game stops at the first card read. |
-| `.gba` | Clean-room interpreter core + HLE BIOS: FireRed and Seaglass reach their intros. On DSi hardware: 28.4 fps (FireRed), 26.1 fps (Seaglass), bit-exact with the Mac build. Not yet full speed (59.7 fps). |
+| `.gba` | Clean-room core (exact against a reference) + block translator + DS 2D-engine picture + sound + saves. Play: pick a `.gba`; exit with L+R+START+SELECT; saves go to `<game>.sav`. DSi, 1800 frames uncapped: FireRed 75 fps, Seaglass 78 fps, Lazarus 48 fps; Lazarus gameplay ~45 fps (target: stable 60). |
 | Telemetry (`BOOT.LOG`, `TRAP.LOG`, `CRASH.LOG`) | Works on DSi |
 | Crash handler + watchdog (exact PC and registers) | Works on DSi |
 | Wi-Fi debug link (push, pull, run, reboot) | Works on DSi (WPA2) |

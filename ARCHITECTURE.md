@@ -80,39 +80,52 @@ Retail `.nds` files: OpenDSi has **no** card-read patch and **no** save redirect
 ## 6. GBA Module
 
 ```
-open -> header (0x96, complement) -> save tag scan -> memory plan
-     -> core run (interpreter) -> frames to the top screen (DS VRAM)
+open -> header (0x96, complement) -> save tag scan -> memory plan (translator first, then ROM cache)
+     -> run on its own 32 KB stack: interpreter + block translator (exact)
+     -> per GBA frame: picture -> DS 2D engine, sound -> DS channels, buttons, .sav, frame lock
 ```
 
-### 6.1 Interpreter core (src/gbacore, clean-room, from GBATEK)
+### 6.1 Core (src/gbacore, clean-room, from GBATEK)
 
-| Part | Design | Measured |
-|---|---|---|
-| CPU | ARM7TDMI interpreter (ARM + Thumb), HLE BIOS | DSi: 152 ARM9 cycles per GBA instruction (synthetic loop), host 5 ns |
-| State | core struct (regs, I/O, PAL, OAM, page table) 5.7 KB in **DTCM**; EWRAM/IWRAM/VRAM/save in main RAM | DTCM store+load step 251 ns vs main RAM 2159 ns (BENCH) |
-| Code | `gba_run`, `exec_arm`, bus, tick, renderer in **ITCM** (29.4 KB of 32 KB), ARM mode, no libc/libgcc calls | |
-| Timing | event scheduling: `gba_tick` only at HBlank, line end, timer overflow or before I/O access | identical to per-instruction ticks |
-| Inner loop | checks (limits, halt, IRQ) once per break; a break comes from an event, I/O, CPSR/mode change, BIOS call or stop | identical |
-| Spin skip | a short backward loop with the same registers, no write, no event: skip whole iterations up to the next event | FireRed: 81 % of instructions skipped |
-| ROM | 64 KB pages, clock eviction; DSi 128 slots (8 MB), DS mode 12 | FireRed 300 frames: 25 misses, 0.23 s |
-| Renderer | per line into a stack buffer, then straight into DS VRAM; per-tile decode | 17 ms per frame (was 58) |
+| Part | Design |
+|---|---|
+| CPU | ARM7TDMI interpreter (ARM + Thumb), HLE BIOS; Thumb: computed-goto dispatch, threaded sequential tail, event countdown in a register |
+| State | core struct (regs, I/O, PAL, OAM, page table, translator hotness filter) 6.9 KB in **DTCM**; EWRAM/IWRAM/VRAM/save in main RAM |
+| Timing | events only (HBlank/line/timer/DMA as needed); `gba_tick` at events or I/O access; I/O access sets `brk` |
+| Spin skip | identical loop state + no write/event: whole iterations skipped up to the next (observable) event |
+| DMA | DMA into display registers (0x08-0x55) skips the event sync (state-neutral, verified) |
+| Sound | Direct Sound FIFO A/B (32 bytes), timer-driven playback, sound DMA refill (special timing) |
+| Saves | save type from the ROM tag (Flash 128/64 KB, SRAM; EEPROM not yet); 8-bit save bus semantics |
+| Input | KEYINPUT from `g->keys` (frontend) |
+| Accuracy | jsmolka gba-tests: arm, thumb, memory, bios, flash128, flash64, sram, none pass |
 
-**Exactness rule.** Every speed change must give the same result as the plain interpreter: `tools/gbaprobe/check.sh` compares a CRC of registers, cycles, EWRAM, IWRAM, I/O, PAL, VRAM, OAM and save for FireRed and Seaglass (300 and 1800 frames, paged and unpaged) with `ref.txt`; `FBHASH=5` compares all rendered frames. The DSi runs give the same instruction counts as the host.
+### 6.2 Block translator (src/arm9/source/xlate.c, DSi only)
 
-**Wi-Fi quiet mode.** A Wi-Fi join or rejoin while long SD reads run stopped ARM7 on hardware (twice). During a GBA run (scan + core) OpenDSi starts no join; an existing link keeps working.
+| Part | Design |
+|---|---|
+| Front ends | ARM (IWRAM/EWRAM code) and Thumb (ROM and RAM); one record per instruction: an equivalent ARM instruction or a special kind (PUSH/POP/LDM/STM via one range check, BL pair, ROM literal as constant) |
+| Registers | ARM blocks: the 10 most used GBA registers in host r0-r9; Thumb blocks: fixed map r0-r7 -> r0-r7, SP -> r8, LR -> r9, shared entry/exit; r10 = counts, r11/lr scratch, r12 = g |
+| Flags | GBA NZCV in the host CPSR (the ARM9 computes the same flags for every translated instruction) |
+| Memory | stubs (in free ITCM) map IWRAM, EWRAM and loaded ROM pages, flags kept; anything else exits before the instruction |
+| Timing | extra cycles as the interpreter; a run only starts if it ends before the next event; loops check the budget at backward branches without touching the flags (computed jump) |
+| Hook | after taken branches (Thumb incl. short backward ones, ARM into RAM); a 1 KB tagged hotness filter in DTCM keeps the hook to one byte load per branch |
+| Code memory | 1 MB FIFO ring: the oldest 64 KB chunk is evicted (all blocks that overlap it are forgotten); 8 K-slot block table; translator memory is allocated before the ROM cache |
+| RAM code | source words compared at each entry (word compare); changed code is translated again |
 
-### 6.2 Path to full speed (design; proof of concept measured)
+**Exactness rule.** The interpreter is the reference. `tools/gbaprobe/check.sh` (FireRed/Seaglass 300/1800 frames, paged and flat), `frbench.sh` (FireRed gameplay, 656b1297), `lzbench.sh` (Lazarus gameplay, 1cee621f) and the DSi state CRC must match. DEV tools for divergences: `MEMHASH`, `MEMHASH2`, `IWDUMP`, `TRACEW`, `XLMASK`, phase sampler, `IPROF` (TEST_LOG 1q-1s).
 
-Full speed needs about 11.6 M GBA instructions/s (FireRed: 194 k per frame at 59.7 fps). At 134 MHz that is 11.5 ARM9 cycles per GBA instruction. No interpreter reaches that on an in-order ARM946E-S (measured 0.7 instructions per cycle). The ARM9 (ARMv5TE) can run ARMv4T code itself, so the next core is native:
+### 6.3 Frontend (src/arm9/source: gba_run.c, gba_video.c, gba_audio.c)
 
-1. **Block translator.** Translate GBA code blocks (ARM and Thumb) into ARM9 code in a code cache in main RAM. Most data-processing and branch instructions copy 1:1. Loads and stores become calls into the bus fast paths (or inline checks for EWRAM/IWRAM).
-2. **Memory map without MMU.** The ARM946E-S has an MPU, not an MMU, so GBA addresses cannot be remapped. Shared WRAM (32 KB at 0x03000000) has the size and address of GBA IWRAM; DS palette and OAM have the GBA layout at 0x05000000 and 0x07000000. EWRAM (0x02000000) and ROM (0x08000000) addresses must be rewritten by the translator.
-3. **Timing.** Each block adds its cycle count; the block exit checks the next event (same scheduler as the interpreter).
-4. **Check.** The interpreter stays as the reference: same frames, same save data, compared by hash per frame.
+| Part | Design |
+|---|---|
+| Picture | tile modes 0-2 on DS engine A: changed 1 KB VRAM blocks (core dirty bits), palette, OAM and translated registers; staged and applied in the DS VBlank IRQ; 240x160 centered, black bars (VCount IRQ master brightness); bitmap modes: software renderer |
+| Sound | played FIFO bytes -> two 8 KB rings -> DS channels 0/1 (ARM7 via mailbox); pitch = GBA rate; the emulator refills the buffer by skipping the VBlank wait for early frames (audio-driven pacing) |
+| Pacing | one GBA frame per DS VBlank: early = sleep (`cothread_yield_irq`), late = no wait, no catch-up |
+| Play mode | DS buttons -> KEYINPUT; exit L+R+START+SELECT; `<rom>.sav` loaded, written after 60 quiet frames and at exit (only if the CRC changed); Wi-Fi radio off while a game runs |
+| Stack | the run uses a 32 KB main-RAM stack (DMA -> I/O -> event recursion needs 9.2 KB; the DTCM stack has 8.6 KB) |
+| Logging | deferred during runs, flushed once per frame (no SD writes from deep core callbacks) |
 
-Stage order: Thumb data-processing and branches first (most frequent), then loads/stores, then ARM mode.
-
-**Measured (JIT_POC, DSi):** translated Thumb loop 4.3 ARM9 cycles per GBA instruction against 160 for the interpreter, identical result. Register map: GBA r0-r7 -> host r4-r11 (callee-saved, so C helpers keep them); GBA NZCV kept in the host CPSR (save/restore with MRS/MSR only around helper calls and address checks). Code buffer: flush D-cache and invalidate I-cache after writing; call through `blx reg`.
+**Wi-Fi rule.** SD reads together with Wi-Fi traffic have stopped the ARM7 several times (twice reproduced with evidence). During GBA runs the radio is off (release) and test scripts never pull logs while a game runs.
 
 ## 7. Telemetry Format
 

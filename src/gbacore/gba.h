@@ -145,7 +145,7 @@ typedef struct gba_s {
     // byte per hash slot of branch targets: bits 4-7 = tag (which target owns
     // the slot), bits 0-3 = state: 1..XL_HOT taken-branch count, XL_NEVER: do
     // not call the translator, XL_RUN: a block exists, call it.
-    u8 xl_hot[1024];
+    u8 xl_hot[2048];       // 2 KB: 1 KB lost translated targets to collisions (Lazarus 55.0 -> 55.9 fps)
     u8 xl_thr;             // taken branches before a target is translated (1..13; 0 = XL_HOT)
     // Debug trace (DEV/probe): IRQ entries, spin skips, native runs. NULL = off.
     void (*on_trace)(void *ctx, int kind, u32 a, u32 b, u32 c);
@@ -154,7 +154,7 @@ typedef struct gba_s {
 #define XL_HOT 12
 #define XL_NEVER 14
 #define XL_RUN 15
-static inline u32 xl_slot(u32 key) { return ((key >> 1) ^ (key >> 11)) & 1023; }
+static inline u32 xl_slot(u32 key) { return ((key >> 1) ^ (key >> 12)) & 2047; }
 static inline u32 xl_tag(u32 key) { return ((key >> 13) ^ (key >> 21) ^ (key >> 4)) & 15; }
 // true: call the translator for this branch target (hot or translated).
 static inline bool xl_want(gba_t *g, u32 key)

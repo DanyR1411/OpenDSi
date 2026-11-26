@@ -6,6 +6,7 @@
 #include "gba.h"
 double xlb_bench(gba_t *g, const u32 *keys, int n, int reps);
 void xlb_coverage(gba_t *g, const u32 *keys, int n);
+void xlb_classify(gba_t *g, u32 lo, u32 hi);
 static u32 *keys; static int nkeys, cap; static u32 prev_pc = 0xFFFFFFFF;
 static u8 *seen;
 static void on_insn(void *ctx, u32 pc, u32 op, u32 cpsr)
@@ -28,6 +29,10 @@ int main(int argc, char **argv)
     g.rom = malloc(size); fread(g.rom, 1, size, f); fclose(f); g.rom_size = (u32)size;
     gba_mem_alloc(&g); memset(g.sram, 0xFF, GBA_SRAM_SIZE); g.save_type = GBA_SAVE_FLASH128;
     seen = calloc(1, 4 << 20);
+    if (getenv("XLB_CLASSIFY")) {                  // lo,hi (hex): untranslatable Thumb instructions
+        u32 lo = (u32)strtoul(getenv("XLB_CLASSIFY"), NULL, 16), hi = (u32)strtoul(strchr(getenv("XLB_CLASSIFY"), ',') + 1, NULL, 16);
+        gba_reset(&g); xlb_classify(&g, lo, hi); return 0;
+    }
     g.on_insn = on_insn;
     gba_reset(&g);
     gba_run(&g, (u32)atoi(argv[2]), 4000000000ull);

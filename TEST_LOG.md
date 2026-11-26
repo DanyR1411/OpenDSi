@@ -381,6 +381,8 @@ Changes (exact: Mac refs unchanged, melonDS Seaglass/FireRed 300 and Seaglass 18
 | **2-way block table, counted keys never displace translated blocks** | **53.7** (median 59.7, 52 % at 60) | **80.2 (93 %, p10 70.3)** |
 
 | **+ Thumb BX translated (target stays Thumb: native exit to rm & ~1; ARM target: exit before)** | **55.0** (median 61.6, 60 % at 60) | **82.6 (94 %, p10 73.1)** |
+| **+ hotness filter 2 KB (was 1 KB; DTCM)** | **55.9** (median 63.3, 64 % at 60) | **82.8 (95 %, p10 74.9)** |
+| 1 KB filter + block-table lookup on a filter miss (A/B) | 55.7 | 81.2 (twice: lookups of untranslated pcs cost main-RAM accesses) |
 | re-tests after the table fix: hotness threshold 4 / entry hook | 53.3 / 52.5 (no gain, reverted) | - |
 
 Interpreted-pc profile after the table fix (`make DEV=1 IPROF=1`, frames 6000-6600): the hot spots were short Thumb functions that return with `pop {r1}; bx r1` (GCC interworking return); BX ended every block, so each return went back to the interpreter up to the next taken branch. The ARM mixer share dropped from 426 k to 45 k instructions with ARM LDM/STM.

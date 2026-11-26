@@ -46,3 +46,19 @@ void xlb_coverage(gba_t *g, const u32 *keys, int n)
     printf("coverage: %ld instructions translated in %d blocks, %ld distinct (duplication x%.2f)\n",
            total, n, uniq, uniq ? (double)total / uniq : 0);
 }
+
+// Untranslatable Thumb instructions in [lo, hi) (ROM), fixed mapping.
+void xlb_classify(gba_t *g, u32 lo, u32 hi)
+{
+    tg = g;
+    const u16 *src = (const u16 *)(g->rom + (lo - 0x08000000));
+    memset(hmap, NOMAP, sizeof(hmap));
+    for (int r = 0; r < 8; r++) hmap[r] = (u8)r;
+    hmap[13] = 8; hmap[14] = 9;
+    for (u32 i = 0; i < (hi - lo) / 2; i++) {
+        rec_t r;
+        int k = thumb_rec(src, (int)i, (int)((hi - lo) / 2), lo, true, &r, true);
+        if (k == K_NO) printf("NO %08x %04x\n", lo + 2 * i, src[i]);
+        if (k != K_NO && r.n == 2) i++;
+    }
+}

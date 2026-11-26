@@ -86,14 +86,14 @@ static u32 prof_ticks(void) { return (u32)cpuGetTiming(); }
 // Core state in DTCM (1-cycle data RAM, no main-RAM bus traffic for the
 // registers, I/O, palette, OAM and page table). Large memories: main RAM.
 static gba_t gba_core DTCM_BSS;
-_Static_assert(sizeof(gba_t) <= 7 * 1024, "gba_t too large for DTCM");
+_Static_assert(sizeof(gba_t) <= 8 * 1024, "gba_t too large for DTCM");
 
 // The GBA run gets its own 32 KB stack in main RAM. DMA to I/O syncs
 // events, and those can start more DMA (sound FIFO, HBlank DMA): the
 // recursion overflowed the 8.6 KB DTCM stack into the core struct (Lazarus,
 // frame ~1930: crash in dma_run, sp inside gba_core; TEST_LOG 1r).
 #define RUN_STACK_BYTES (32 * 1024)
-#define DTCM_MIN_ROOM (5 * 1024)    // core-only depth on DTCM: see GBA_STACK dtcm_used
+#define DTCM_MIN_ROOM (4 * 1024)    // 2x the measured core-only depth on DTCM (GBA_STACK dtcm_used: 2,028 B)
 typedef struct { gba_t *g; u32 frames; u64 max_ins; } run_args_t;
 static void run_entry(void *arg) { run_args_t *a = arg; gba_run(a->g, a->frames, a->max_ins); }
 __attribute__((naked, target("arm"), noinline))

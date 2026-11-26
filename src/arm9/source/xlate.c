@@ -105,7 +105,8 @@ static u32 aused;
 #define BLOCK_MAX_WORDS 1300             // largest block incl. literals and source copy
 static u32 ring_lo, evict_pos;
 static ablock_t *atab;
-static u32 *stub_ld[4], *stub_st[4], *rstub, *rstub_ld;
+static const gba_t *tg;                 // core during translation (ROM literals, timing tables)
+static u32 *stub_ld[2][4], *stub_st[2][4], *rstub[2], *rstub_ld[2];   // [prefetch variant]
 #ifdef ODSI_DEV
 extern u32 gba_xlverify;
 static bool xv_journal;                 // stubs emitted with the XLVERIFY store journal
@@ -153,9 +154,30 @@ static u32 bl_abs(const u32 *to) { return 0xEB000000 | (((s32)(to - (cb + cn + 2
 // Single access. in: r11 = GBA address, lr = return. Hit: r11 = host
 // address, return to lr + 4. Miss: return to lr (a branch to the miss
 // exit). Flags kept.
-static void emit_stub(bool load, u32 amask)
+// Timing tail of a stub path: data cost D into the counts; prefetch variant
+// (Game Pak code, pf = 1): RAM data adds D to the credit (capped), Game Pak
+// data clears it and the next fetch is N (+ N16 - S16). r0 free, flags saved.
+static void stub_time(u32 D, bool pf, bool cart)
+{
+    if (!pf) { E(0xE28AA800 | D); return; }               // add r10, r10, #D << 16
+    if (cart) {
+        E(0xE28AA800 | (D + tg->pf_nx0));                 // add r10, r10, #(D + N-S) << 16
+        E(0xE3A00000);                                    // mov r0, #0
+        E(0xE5CC0000 | OFF_PFC);                          // strb r0, [r12, #pf_c]
+        return;
+    }
+    E(0xE28AA800 | D);                                    // add r10, r10, #D << 16
+    E(0xE5DC0000 | OFF_PFC);                              // ldrb r0, [r12, #pf_c]
+    E(0xE2800000 | D);                                    // add r0, r0, #D
+    E(0xE3500000 | tg->pf_cap0);                          // cmp r0, #cap
+    E(0x83A00000 | tg->pf_cap0);                          // movhi r0, #cap
+    E(0xE5CC0000 | OFF_PFC);                              // strb r0, [r12, #pf_c]
+}
+
+static void emit_stub(bool load, u32 amask, bool pf)
 {
     u32 fx[8]; int nf = 0;              // miss branches (cond in top bits)
+    u32 I = load ? 1 : 0;
     E(0xE52D0004);                      // str r0, [sp, #-4]!
     E(0xE10F0000);                      // mrs r0, cpsr
     E(0xE52D0004);                      // str r0, [sp, #-4]!
@@ -170,15 +192,14 @@ static void emit_stub(bool load, u32 amask)
         cb[bok] = b_word(0x3, bok, cn);
     }
     E(0xE1A00C2B);                      // mov r0, r11, lsr #24
-    E(0xE5CC0000 | OFF_TREG);           // strb r0, [r12, #t_reg]  (region, for the timing at the hit)
     E(0xE3500003);                      // cmp r0, #3
     u32 biw = cn; E(0);                 // beq iw
     E(0xE3500002);                      // cmp r0, #2
     u32 bew = cn; E(0);                 // beq ew
     u32 bhit = 0;
-    if (load) {
+    if (load) {                         // Game Pak WS0 (0x08/0x09) only: other wait states: interpreter
         E(0xE2400008);                  // sub r0, r0, #8
-        E(0xE3500005);                  // cmp r0, #5
+        E(0xE3500001);                  // cmp r0, #1
         fx[nf++] = 0x80000000 | cn; E(0);                // bhi miss
         E(0xE3CBB4FE);                  // bic r11, r11, #0xFE000000
         ldr_g(0, OFF_ROMSIZE);          // ldr r0, [r12, #rom_size]
@@ -191,6 +212,7 @@ static void emit_stub(bool load, u32 amask)
         fx[nf++] = 0x00000000 | cn; E(0);                // beq miss
         E(0xE1A0B80B);                  // mov r11, r11, lsl #16
         E(0xE080B82B);                  // add r11, r0, r11, lsr #16
+        stub_time((amask == 3 ? tg->tn32[8] : tg->tn16[8]) + I, pf, true);
         bhit = cn; E(0);                // b hit
     } else {
         fx[nf++] = 0xE0000000 | cn; E(0);                // b miss
@@ -199,19 +221,17 @@ static void emit_stub(bool load, u32 amask)
     ldr_g(0, OFF_IWRAM);
     E(0xE1A0B88B);                      // mov r11, r11, lsl #17
     E(0xE080B8AB);                      // add r11, r0, r11, lsr #17
+    stub_time(1 + I, pf, false);
     u32 biwhit = cn; E(0);              // b hit
     u32 ew = cn;
     ldr_g(0, OFF_EWRAM);
     E(0xE1A0B70B);                      // mov r11, r11, lsl #14
     E(0xE080B72B);                      // add r11, r0, r11, lsr #14
+    stub_time((amask == 3 ? 6 : 3) + I, pf, false);
     u32 hit = cn;
-    // Timing (gba_timing.h t_data): data cost of the region (+1 internal
-    // cycle for loads) into the counts; Game Pak code with prefetch: the
-    // credit grows by it, or a Game Pak data access clears it and the next
-    // fetch is N (+ N16 - S16).
-    E(0xE52D1004);                      // str r1, [sp, #-4]!
 #ifdef ODSI_DEV
     if (!load && xv_journal) {          // XLVERIFY: journal the store (host address, old value, width)
+        E(0xE52D1004);                  // str r1, [sp, #-4]!
         E(0xE59C0000 | OFF_XVJ);        // ldr r0, [r12, #xvj_ptr]
         E(0xE3500000);                  // cmp r0, #0
         u32 bj0 = cn; E(0);             // beq skip
@@ -226,37 +246,9 @@ static void emit_stub(bool load, u32 amask)
         E(0xE58C0000 | OFF_XVJ);        // str r0, [r12, #xvj_ptr]
         cb[bj0] = b_word(0x0, bj0, cn);
         cb[bj1] = b_word(0x2, bj1, cn);
+        E(0xE49D1004);                  // ldr r1, [sp], #4
     }
 #endif
-    E(0xE5DC0000 | OFF_TREG);           // ldrb r0, [r12, #t_reg]
-    E(0xE08C0000);                      // add r0, r12, r0
-    E(0xE5D01000 | (amask == 3 ? OFF_TN32 : OFF_TN16));   // ldrb r1, [r0, #tn32/tn16]
-    if (load) E(0xE2811001);            // add r1, r1, #1
-    E(0xE08AA801);                      // add r10, r10, r1, lsl #16
-    E(0xE5DC0000 | OFF_PFLIVE);         // ldrb r0, [r12, #pf_live]
-    E(0xE3500000);                      // cmp r0, #0
-    u32 bdone = cn; E(0);               // beq done
-    E(0xE5DC0000 | OFF_TREG);           // ldrb r0, [r12, #t_reg]
-    E(0xE2400008);                      // sub r0, r0, #8
-    E(0xE3500006);                      // cmp r0, #6
-    u32 bcart = cn; E(0);               // bcc cart
-    E(0xE5DC0000 | OFF_PFC);            // ldrb r0, [r12, #pf_c]
-    E(0xE0800001);                      // add r0, r0, r1
-    E(0xE5DC1000 | OFF_PFCAP);          // ldrb r1, [r12, #pf_cap0]
-    E(0xE1500001);                      // cmp r0, r1
-    E(0x81A00001);                      // movhi r0, r1
-    E(0xE5CC0000 | OFF_PFC);            // strb r0, [r12, #pf_c]
-    u32 bdone2 = cn; E(0);              // b done
-    u32 cart = cn;
-    E(0xE3A00000);                      // mov r0, #0
-    E(0xE5CC0000 | OFF_PFC);            // strb r0, [r12, #pf_c]
-    E(0xE5DC0000 | OFF_PFNX);           // ldrb r0, [r12, #pf_nx0]
-    E(0xE08AA800);                      // add r10, r10, r0, lsl #16
-    u32 done = cn;
-    E(0xE49D1004);                      // ldr r1, [sp], #4
-    cb[bdone] = b_word(0x0, bdone, done);
-    cb[bdone2] = b_word(0xE, bdone2, done);
-    cb[bcart] = b_word(0x3, bcart, cart);
     E(0xE49D0004);                      // ldr r0, [sp], #4
     E(0xE128F000);                      // msr cpsr_f, r0
     E(0xE49D0004);                      // ldr r0, [sp], #4
@@ -280,7 +272,7 @@ static void emit_stub(bool load, u32 amask)
 // the word at [lr] = byte count. Hit (whole range in IWRAM or EWRAM, no
 // mirror wrap): r11 = host address, return to lr + 8. Miss: return to
 // lr + 4. Flags kept. Loads and stores use the same regions.
-static void emit_rstub(bool load)
+static void emit_rstub(bool load, bool pf)
 {
     E(0xE52D0004);                      // str r0, [sp, #-4]!
     E(0xE10F0000);                      // mrs r0, cpsr
@@ -322,16 +314,13 @@ static void emit_rstub(bool load)
     u32 tim = cn;
     if (load) E(0xE2800001);            // add r0, r0, #1
     E(0xE08AA800);                      // add r10, r10, r0, lsl #16
-    E(0xE5DC1000 | OFF_PFLIVE);         // ldrb r1, [r12, #pf_live]
-    E(0xE3510000);                      // cmp r1, #0
-    u32 bnt = cn; E(0);                 // beq no credit
-    E(0xE5DC1000 | OFF_PFC);            // ldrb r1, [r12, #pf_c]
-    E(0xE0800001);                      // add r0, r0, r1
-    E(0xE5DC1000 | OFF_PFCAP);          // ldrb r1, [r12, #pf_cap0]
-    E(0xE1500001);                      // cmp r0, r1
-    E(0x81A00001);                      // movhi r0, r1
-    E(0xE5CC0000 | OFF_PFC);            // strb r0, [r12, #pf_c]
-    u32 nt = cn;
+    if (pf) {                           // Game Pak code with prefetch: credit += cost (capped)
+        E(0xE5DC1000 | OFF_PFC);        // ldrb r1, [r12, #pf_c]
+        E(0xE0800001);                  // add r0, r0, r1
+        E(0xE3500000 | tg->pf_cap0);    // cmp r0, #cap
+        E(0x83A00000 | tg->pf_cap0);    // movhi r0, #cap
+        E(0xE5CC0000 | OFF_PFC);        // strb r0, [r12, #pf_c]
+    }
     E(0xE1A00C2B);                      // mov r0, r11, lsr #24
     E(0xE3500003);                      // cmp r0, #3
     u32 btoew = cn; E(0);               // bne ew base
@@ -354,7 +343,6 @@ static void emit_rstub(bool load)
     u32 hit = cn;
     cb[biwt] = b_word(0xE, biwt, tim);
     cb[bewt] = b_word(0xE, bewt, ewt);
-    cb[bnt] = b_word(0x0, bnt, nt);
     cb[btoew] = b_word(0x1, btoew, ewbase);
 #ifdef ODSI_DEV
     if (!load && xv_journal) {          // XLVERIFY: journal every stored word
@@ -567,7 +555,6 @@ enum { AND, EOR, SUB, RSB, ADD, ADC, SBC, RSC, TST, TEQ, CMP, CMN, ORR, MOV, BIC
 #define HALF_I(L, sh, rn, rd, imm) (0xE1C00090 | ((L) << 20) | ((rn) << 16) | ((rd) << 12) | (((imm) & 0xF0) << 4) | ((sh) << 5) | ((imm) & 0xF))
 #define HALF_R(L, sh, rn, rd, rm) (0xE1800090 | ((L) << 20) | ((rn) << 16) | ((rd) << 12) | ((sh) << 5) | (rm))
 
-static const gba_t *tg;                 // for ROM literal reads during translation
 #ifdef ODSI_DEV
 u32 xl_mask;   // XLMASK bisect: 1 no ARM, 2 no Thumb, 4 no ROM literal const, 8 no PUSH/POP/LDM/STM, 16 no BL, 32 no hi-reg ops
 #define XM(b) (xl_mask & (b))
@@ -1019,7 +1006,7 @@ static void emit_mem(const rec_t *rc, bool half)
     if (P) { if (regoff) addsub_reg(SA, hb, hm, shbits, U); else addsub_imm(SA, hb, imm, U); }
     else if (hb != SA) E(0xE1A0B000 | hb);                       // mov r11, Rb
     bool store = kind == 1 || kind == 3 || kind == 5;
-    E(bl_abs(store ? stub_st[amask[kind]] : stub_ld[amask[kind]]));
+    E(bl_abs(store ? stub_st[T_PF][amask[kind]] : stub_ld[T_PF][amask[kind]]));
     add_miss(pc);
     if (!store) {
         if (mapped(rd)) E(host_op[kind] | (hmap[rd] << 12));
@@ -1062,7 +1049,7 @@ static bool emit_multi(const rec_t *rc)
     u32 hb = get_reg(rb, SA);
     if (kind == K_PUSH) E(0xE240B000 | (hb << 16) | bytes);       // sub r11, Rb, #bytes
     else if (hb != SA) E(0xE1A0B000 | hb);                       // mov r11, Rb
-    E(bl_abs((kind == K_POP || kind == K_LDM) ? rstub_ld : rstub));
+    E(bl_abs((kind == K_POP || kind == K_LDM) ? rstub_ld[T_PF] : rstub[T_PF]));
     E(bytes);                                                    // data word for the stub
     add_miss(rc->pc);
     u32 k = 0;
@@ -1117,7 +1104,7 @@ static void emit_arm_multi(const rec_t *rc)
     u32 hb = get_reg(rn, SA);
     if (U) addsub_imm(SA, hb, P ? 4 : 0, true);                  // r11 = lowest address
     else addsub_imm(SA, hb, P ? bytes : bytes - 4, false);
-    E(bl_abs(L ? rstub_ld : rstub));
+    E(bl_abs(L ? rstub_ld[T_PF] : rstub[T_PF]));
     E(bytes);                                                    // data word for the stub
     add_miss(rc->pc);
     u32 k = 0;
@@ -1537,12 +1524,14 @@ static void emit_stubs(void)
     xv_journal = gba_xlverify != 0;
 #endif
     static const u32 am[3] = { 0, 1, 3 };
-    for (int i = 0; i < 3; i++) {
-        stub_ld[am[i]] = cb + cn; emit_stub(true, am[i]);
-        stub_st[am[i]] = cb + cn; emit_stub(false, am[i]);
+    for (int pf = 0; pf < 2; pf++) {
+        for (int i = 0; i < 3; i++) {
+            stub_ld[pf][am[i]] = cb + cn; emit_stub(true, am[i], pf);
+            stub_st[pf][am[i]] = cb + cn; emit_stub(false, am[i], pf);
+        }
+        rstub[pf] = cb + cn; emit_rstub(false, pf);
+        rstub_ld[pf] = cb + cn; emit_rstub(true, pf);
     }
-    rstub = cb + cn; emit_rstub(false);
-    rstub_ld = cb + cn; emit_rstub(true);
 }
 
 __attribute__((long_call, noinline)) static void arena_reset(void)
@@ -1587,6 +1576,7 @@ typedef u32 (*ablock_fn)(gba_t *g);
 typedef u32 (*tentry_fn)(gba_t *g, u32 *code);
 static u32 exit_pc[16], exit_n[16];
 static u8 xl_epoch;
+static void stubs_rebuild(gba_t *g);
 #ifdef ODSI_DEV
 u32 gba_xlverify;                       // XLVERIFY: re-run every native block in the interpreter, compare
 u32 gba_xldump;                         // XLDUMP key: log the native code of that block (first translation)
@@ -1708,6 +1698,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
     u8 ph_in = g->phase;
     if (__builtin_expect(g->t_epoch != xl_epoch, 0)) {          // WAITCNT changed: costs are in the code
         xl_epoch = g->t_epoch;
+        stubs_rebuild(g);
         arena_reset();
     }
     g->phase = GBA_PH_XL;
@@ -1883,6 +1874,17 @@ bool jita_alloc(void)
     return arena && atab;
 }
 
+// (Re)emit the memory stubs into ITCM (their costs depend on WAITCNT).
+__attribute__((long_call, noinline)) static void stubs_rebuild(gba_t *g)
+{
+    tg = g;
+    if (!itcm_base) return;                                  // stubs in the arena: arena_reset emits them
+    cb = itcm_base; cn = 0; nlit = 0; ovf = false; climit = itcm_words - 8;
+    emit_stubs();
+    itcm_stub_end = ovf ? 0 : cn;
+    drain_wb();
+}
+
 bool jita_init(gba_t *g)
 {
     memset(exit_pc, 0, sizeof(exit_pc)); memset(exit_n, 0, sizeof(exit_n));
@@ -1891,16 +1893,12 @@ bool jita_init(gba_t *g)
     if (!arena || !atab) return false;
     memset(&jita_stats, 0, sizeof(jita_stats));
     xg = g;
-    if (!itcm_stub_end) {
+    if (!itcm_base) {
         u32 lo = ((u32)(uintptr_t)__itcm_end + 31) & ~31u, hi = 0x01008000;
-        if (lo < hi && hi - lo >= 1024) {
-            itcm_base = (u32 *)(uintptr_t)lo; itcm_words = (hi - lo) / 4;
-            cb = itcm_base; cn = 0; nlit = 0; ovf = false; climit = itcm_words - 8;
-            emit_stubs();
-            if (!ovf) itcm_stub_end = cn;
-            drain_wb();
-        }
+        if (lo < hi && hi - lo >= 1024) { itcm_base = (u32 *)(uintptr_t)lo; itcm_words = (hi - lo) / 4; }
     }
+    stubs_rebuild(g);                                         // costs from this run's WAITCNT
+    xl_epoch = g->t_epoch;
     jita_stats.itcm_free = (itcm_words - itcm_stub_end) * 4;
     arena_reset();
     jita_stats.flushes = 0;

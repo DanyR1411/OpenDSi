@@ -113,7 +113,7 @@ static u32 aused;
 static u32 ring_lo, evict_pos;
 static ablock_t *atab;
 static const gba_t *tg;                 // core during translation (ROM literals, timing tables)
-static u32 *stub_ld[2][4], *stub_st[2][4], *rstub[2], *rstub_ld[2];   // [prefetch variant]
+static u32 *stub_ld[2][4], *stub_st[2][4], *rstub[2], *rstub_ld[2], *tseg_stub;   // [prefetch variant]
 #ifdef ODSI_DEV
 extern u32 gba_xlverify;
 static bool xv_journal;                 // stubs emitted with the XLVERIFY store journal
@@ -812,6 +812,13 @@ static void tseg(u32 add)
         return;
     }
     if (!K && !add) return;
+    if (tseg_stub && add < 256) {                // 2-3 words: helper in ITCM (code density: I-cache)
+        E(0xE3A0B000 | K);                       // mov r11, #K
+        if (add) E(0xE38BBC00 | add);            // orr r11, r11, #add << 8
+        E(bl_abs(tseg_stub));
+        T_CZERO = false;
+        return;
+    }
     E(0xE5DCB000 | OFF_PFC);                     // ldrb r11, [r12, #pf_c]
     if (K) {
         E(0xE24BE000 | K);                       // sub lr, r11, #K
@@ -1606,6 +1613,26 @@ static void emit_stubs(void)
     xv_journal = gba_xlverify != 0;
 #endif
     static const u32 am[3] = { 0, 1, 3 };
+    // Credit update helper (gba_timing.h prefetch credit), flags kept.
+    // in: r11 = K | add << 8 (K: savings limit, add: cycles off the bus).
+    // c -= s, x -= s with s = min(c, K); then c = min(c + add, cap).
+    tseg_stub = cb + cn;
+    E(0xE92D0003);                      // stmfd sp!, {r0, r1}
+    E(0xE5DC0000 | OFF_PFC);            // ldrb r0, [r12, #pf_c]
+    E(0xE20B10FF);                      // and r1, r11, #255          (K)
+    E(0xE0401001);                      // sub r1, r0, r1             (c - K)
+    E(0xE1C11FC1);                      // bic r1, r1, r1, asr #31    (max(c - K, 0))
+    E(0xE0401001);                      // sub r1, r0, r1             (s = min(c, K))
+    E(0xE0400001);                      // sub r0, r0, r1
+    E(0xE04AA801);                      // sub r10, r10, r1, lsl #16
+    E(0xE080042B);                      // add r0, r0, r11, lsr #8    (+ add)
+    E(0xE5DC1000 | OFF_PFCAP);          // ldrb r1, [r12, #pf_cap0]
+    E(0xE040B001);                      // sub r11, r0, r1
+    E(0xE00BBFCB);                      // and r11, r11, r11, asr #31
+    E(0xE081000B);                      // add r0, r1, r11            (min(c, cap))
+    E(0xE5CC0000 | OFF_PFC);            // strb r0, [r12, #pf_c]
+    E(0xE8BD0003);                      // ldmfd sp!, {r0, r1}
+    E(0xE1A0F00E);                      // mov pc, lr
     for (int pf = 0; pf < 2; pf++) {
         for (int i = 0; i < 3; i++) {
             stub_ld[pf][am[i]] = cb + cn; emit_stub(true, am[i], pf);
@@ -1734,8 +1761,10 @@ static void ensure_room(void)
         // Every block that overlaps the chunk (a block that starts before it
         // and ends inside it would run overwritten code: DSi crash, 1q).
         for (u32 i = 0; i < (1u << A_HASH_BITS); i++) {
-            const u32 *c = atab[i].code;
-            if (c && c < chi && c + atab[i].nwords > clo && c >= arena + ring_lo) { atab[i].code = NULL; atab[i].hits = 0; jita_stats.evicted++; }
+            const u32 *c = atab[i].lent ? atab[i].lent : atab[i].code;   // block start (linked entry first)
+            if (atab[i].code && c < chi && c + atab[i].nwords > clo && c >= arena + ring_lo) {
+                atab[i].code = NULL; atab[i].lent = NULL; atab[i].hits = 0; jita_stats.evicted++;
+            }
         }
         slots_evict(clo, chi);
         evict_pos = hi;

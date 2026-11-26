@@ -845,21 +845,9 @@ GBA_HOT static void loop_sync(gba_t *g)
 // ins_pending), kept in a register: reloaded at thumb_head (after branches,
 // syncs, fetch-window misses); GBA_CYC in Thumb handlers subtracts too.
 // Anything else that moves the timing (I/O access: gba_sync) sets g->brk.
-#define THUMB_NEXT_SEQ() do {                                                   \
-        g->ins_pending++;                                                     \
-        { u32 fc_ = t_fetch(g, next, false); if (fc_ > 1) TCYC(fc_ - 1); }     \
-        IPROF(pc);                                                            \
-        if (__builtin_expect(--bud <= 0, 0))                                  \
-            { loop_sync(g); pc = next; goto thumb_tail_after; }               \
-        pc = next;                                                            \
-        if (__builtin_expect(g->brk, 0) || __builtin_expect(!--left, 0))      \
-            goto thumb_exit;                                                  \
-        u32 wo_ = pc - fw.lo;                                                 \
-        if (__builtin_expect(wo_ >= fw.lim, 0)) goto thumb_head;              \
-        op = *(const u16a *)(fw.base + wo_);                                  \
-        next = pc + 2;                                                        \
-        goto *thumb_tab[op >> 8];                                             \
-    } while (0)
+// One shared sequential tail (thumb_seq): the fetch timing is inlined once
+// (a copy per handler did not fit ITCM; a call per instruction was slow).
+#define THUMB_NEXT_SEQ() goto thumb_seq
 
 // Inner loops (Thumb / ARM) as separate functions: each gets its own
 // register allocation (measured: one big function spills more).
@@ -1117,6 +1105,22 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 r[14] = next | 1;
                 { npc = (target & ~1u); goto thumb_done; }
             }
+            thumb_seq:
+                g->ins_pending++;
+                { u32 fc_ = t_fetch16_inl(g, next); if (fc_ > 1) TCYC(fc_ - 1); }
+                IPROF(pc);
+                if (__builtin_expect(--bud <= 0, 0))
+                    { loop_sync(g); pc = next; goto thumb_tail_after; }
+                pc = next;
+                if (__builtin_expect(g->brk, 0) || __builtin_expect(!--left, 0))
+                    goto thumb_exit;
+                {
+                    u32 wo_ = pc - fw.lo;
+                    if (__builtin_expect(wo_ >= fw.lim, 0)) goto thumb_head;
+                    op = *(const u16a *)(fw.base + wo_);
+                }
+                next = pc + 2;
+                goto *thumb_tab[op >> 8];
         T_b1:
         T_de:
                 goto T_undef;

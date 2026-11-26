@@ -1181,7 +1181,7 @@ static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src
     return nr;
 }
 
-#define XL_SEG 160                      // worst-case cycles between budget checks
+#define XL_SEG 96                       // worst-case cycles between budget checks
 // Upper bound of one record's cycles (worst region, no prefetch savings).
 static u32 rec_w(const rec_t *rc)
 {

@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "gba.h"
+#include "gba_timing.h"
 
 #if defined(ARM9) && defined(__NDS__)
 #pragma GCC optimize("O3", "no-tree-loop-distribute-patterns")  // no memcpy/memset calls
@@ -174,7 +175,9 @@ static void timers_tick(gba_t *g, u32 cyc)
             if (n > 0 && (ctl & 4)) {
                 ticks = prev_overflows;                     // cascade
             } else {
-                g->tm_last[n] += cyc;
+                u32 cn = cyc;
+                if (g->tm_delay[n]) { u32 d = cn < g->tm_delay[n] ? cn : g->tm_delay[n]; g->tm_delay[n] -= (u8)d; cn -= d; }
+                g->tm_last[n] += cn;
                 ticks = (u32)(g->tm_last[n] >> tm_shift[ctl & 3]);
                 g->tm_last[n] &= (1u << tm_shift[ctl & 3]) - 1;
             }
@@ -259,7 +262,7 @@ GBA_HOT u32 gba_obs_dist(gba_t *g)
         u16 ctl = IO16(g, 0x102 + 4 * n);
         if (!(ctl & 0x80) || (n > 0 && (ctl & 4)))
             continue;
-        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n];
+        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n];
         if (t < d) d = (u32)t;
     }
     return d ? d : 1;
@@ -319,7 +322,7 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
             if (!need && m == n + 1) need = true;       // keep cascade counts exact
         }
         if (!need) continue;
-        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n];
+        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n];
         if (t < d) d = (u32)t;
     }
     return d ? d : 1;
@@ -371,6 +374,7 @@ static void io_write16(gba_t *g, u32 off, u16 v)
     case 0x006: return;                                             // VCOUNT
     case 0x202: IO16(g, off) = old & ~v; return;                    // IF: ack
     case 0x130: return;
+    case 0x204: IO16(g, off) = v & 0x5FFF; gba_timing_update(g); return;   // WAITCNT
     case 0x0A0: case 0x0A2: snd_push(g, 0, v); return;              // FIFO A
     case 0x0A4: case 0x0A6: snd_push(g, 1, v); return;              // FIFO B
     case 0x082:                                                     // SOUNDCNT_H
@@ -389,8 +393,11 @@ static void io_write16(gba_t *g, u32 off, u16 v)
             g->tm_reload[n] = v;
             return;
         }
-        if ((v & 0x80) && !(old & 0x80))
-            g->tm_counter[n] = g->tm_reload[n];                     // start: load
+        if ((v & 0x80) && !(old & 0x80)) {                          // start: load, prescaler from 0
+            g->tm_counter[n] = g->tm_reload[n];
+            g->tm_last[n] = 0;
+            g->tm_delay[n] = 2;                                     // counts from the 2nd cycle after the write (Monomyth timer check)
+        }
         IO16(g, off) = v;
         return;
     }

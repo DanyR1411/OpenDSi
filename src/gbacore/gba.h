@@ -86,6 +86,7 @@ typedef struct gba_s {
     u8 save_dirty;
     u8 in_dma;
     volatile u8 phase;
+    u32 iprof_cause;       // DEV IPROF: last native exit pc (0 = re-entry after a break)
     u32 *iprof;            // DEV: interpreted-instruction histogram (256-byte pc buckets), NULL = off     // what the CPU does now (GBA_PH_*): sampled by DS IRQs (profiling only)             // a DMA transfer is running (dma_run): I/O fast path for display registers
     u32 vram_dirty[3];
     // Direct Sound FIFOs A/B: 32 bytes each, one byte played per overflow of

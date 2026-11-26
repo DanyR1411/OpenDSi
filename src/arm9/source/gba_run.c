@@ -210,7 +210,8 @@ bool gba_memhash;              // MEMHASH autorun: state hash every 60 frames
 u32 gba_mh_lo, gba_mh_hi;      // MEMHASH2 lo hi: per frame, per region
 u32 gba_iwdump;                // IWDUMP frame
 u32 gba_tr_lo, gba_tr_hi;      // TRACEW lo hi: IRQ/spin/native trace
-u32 gba_iprof_lo, gba_iprof_hi;   // IPROF lo hi
+u32 gba_iprof_lo, gba_iprof_hi;   // IPROF lo hi [window]
+u32 gba_iprof_win;
 u32 gba_xl_thr;                // XLHOT n (0 = default)
 bool gba_main_stack;           // MAINSTACK: whole run on the main-RAM stack (A/B)
 // Scripted buttons for device tests (autorun KEYS): "BTN@start[/period*count][:len],..."
@@ -332,14 +333,15 @@ static void on_frame_body(void *ctx, u32 frame)
     }
 #ifdef ODSI_IPROF
     if (gba_iprof_lo) {                                 // IPROF lo hi: interpreted pcs in [lo, hi)
-        if (frame == gba_iprof_lo && !g->iprof) g->iprof = calloc(0x20481, 4);   // ROM / IWRAM / EWRAM / other (iprof_idx)
+        if (frame == gba_iprof_lo && !g->iprof) g->iprof = calloc(0x20481 + 0x8000, 4);   // ROM / IWRAM / EWRAM / other (iprof_idx)
         if (frame == gba_iprof_hi && g->iprof) {
             for (int k = 0; k < 24; k++) {              // top 24 buckets
                 u32 best = 0, bi = 0;
-                for (u32 i = 0; i < 0x20481; i++) if (g->iprof[i] > best) { best = g->iprof[i]; bi = i; }
+                for (u32 i = 0; i < 0x20481 + 0x8000; i++) if (g->iprof[i] > best) { best = g->iprof[i]; bi = i; }
                 if (!best) break;
                 u32 pcb = bi < 0x20000 ? 0x08000000 + (bi << 8) : bi < 0x20080 ? 0x03000000 + ((bi - 0x20000) << 8)
-                        : bi < 0x20480 ? 0x02000000 + ((bi - 0x20080) << 8) : 0;
+                        : bi < 0x20480 ? 0x02000000 + ((bi - 0x20080) << 8) : bi == 0x20480 ? 0
+                        : gba_iprof_win + ((bi - 0x20481) << 1);
                 TRAPLOG("IPROF", "pc=%08lx count=%lu", (unsigned long)pcb, (unsigned long)best);
                 g->iprof[bi] = 0;
             }

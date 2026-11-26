@@ -336,6 +336,8 @@ static void autorun_one(const char *line)
         char *sp = strchr(line + 6, ' ');
         gba_iprof_lo = (uint32_t)atoi(line + 6);
         gba_iprof_hi = sp ? (uint32_t)atoi(sp + 1) : gba_iprof_lo + 60;
+        char *sp2 = sp ? strchr(sp + 1, ' ') : NULL;
+        if (sp2) { extern uint32_t gba_iprof_win; gba_iprof_win = (uint32_t)strtoul(sp2 + 1, NULL, 16); }
     }
     else if (!strncmp(line, "TRACEW ", 7)) {
         char *sp = strchr(line + 7, ' ');

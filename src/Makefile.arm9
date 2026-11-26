@@ -127,6 +127,9 @@ endif
 ifeq ($(IPROF),1)
 DEFINES		+= -DODSI_IPROF
 endif
+ifeq ($(XLPROF),1)
+DEFINES		+= -DXL_PROF
+endif
 
 CFLAGS		:= $(WARNFLAGS) $(INCLUDEFLAGS) $(DEFINES) \
 		   $(ARCH) -Os -ffunction-sections -fdata-sections \

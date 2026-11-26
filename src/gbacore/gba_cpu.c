@@ -846,9 +846,18 @@ static inline u32 iprof_idx(u32 p)
     default: return 0x20480;
     }
 }
-#define IPROF(p) do { if (__builtin_expect(g->iprof != NULL, 0)) g->iprof[iprof_idx(p)]++; } while (0)
+extern u32 gba_iprof_win;                                     // IPROF window base (gba_run.c): exits at 2-byte resolution
+static inline u32 iprof_cidx(u32 c)
+{
+    u32 o = c - gba_iprof_win;
+    if (gba_iprof_win && o < 0x10000) return 0x20481 + (o >> 1);
+    return iprof_idx(c);
+}
+#define IPROF(p) do { if (__builtin_expect(g->iprof != NULL, 0)) g->iprof[iprof_cidx(g->iprof_cause)]++; } while (0)
+#define IPCAUSE(v) (g->iprof_cause = (v))
 #else
 #define IPROF(p) do { } while (0)
+#define IPCAUSE(v) do { } while (0)
 #endif
 #define TCYC(n) do { GBA_CYC(g, (n)); bud -= (s32)(n); } while (0)
 GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
@@ -1103,6 +1112,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                     if (jx) TCYC(jx);
                     npc = jpc;
                     left -= jn;
+                    IPCAUSE(jpc);
                 }
             }
             pc = npc;
@@ -1175,6 +1185,7 @@ GBA_HOT static void run_arm(gba_t *g, rstate_t *st)
                     if (jx) GBA_CYC(g, jx);
                     npc = jpc;
                     left -= jn;
+                    IPCAUSE(jpc);
                 }
             }
             pc = npc;
@@ -1243,6 +1254,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
         // once per instruction (identical result, see check.sh).
         g->brk = 0;
         g->phase = GBA_PH_INTERP;                       // sampled by the DEV phase profiler
+        IPCAUSE(0);                                     // IPROF: re-entry after a break (I/O, IRQ, halt, sync)
         // After a halt step (its tick may reach the frame limit) the old
         // loop checked the limits again after one instruction: keep that.
         u64 room = max_instructions - g->instructions;

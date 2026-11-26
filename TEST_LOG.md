@@ -451,3 +451,12 @@ Result: no return. Exact stop point after the jump: **not measured**. OpenDSi ha
 
 
 **Open lead (04:10, not yet measured on the DSi):** host event histogram for Lazarus (7,000 frames): 30 % of event distances at a sync are under 1,024 cycles (HBlank IRQ/DMA: 2 events per line). A native run is declined when the block's cycle maximum does not fit before the event, and then the interpreter runs to the event. DEV counters `decl_first` / `decl_mcyc` (GBA_JITA_LOSS) are in the build to measure that cost. Possible fix: budget checkpoints inside long straight-line blocks (exit at an instruction boundary), so that a block can start when its first segment fits. The DSi stopped answering after a reboot at 04:02 (needs a power cycle).
+
+**Morning 2026-11-26 (DSi, Lazarus gameplay, all exact):**
+
+| Test | fps | Finding |
+|---|---|---|
+| decline counters | 56.0 | declines cost only 13 M of ~3,350 M cycles (0.4 %): not the cause |
+| short backward branch to before the block = chain-stopping exit | 55.8 | no gain, reverted |
+| IPROF by cause (interpreted instructions per last native exit pc; `IPROF lo hi [window]`) | - | 524 k after breaks (I/O, IRQ), 446 k after exits at 0x08114E5C (return site, 7-instruction block rejected by XL_THUMB_MIN 8) |
+| short blocks allowed when they end in BX/BL/B/POP {pc} | 55.5 | interpreter 46 -> 39 %, translator entry/exit 10.6 -> 13 %: the gain moves into entry/exit cost. Needs direct block linking first. Reverted. |

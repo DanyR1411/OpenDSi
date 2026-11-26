@@ -380,6 +380,11 @@ Changes (exact: Mac refs unchanged, melonDS Seaglass/FireRed 300 and Seaglass 18
 
 | **2-way block table, counted keys never displace translated blocks** | **53.7** (median 59.7, 52 % at 60) | **80.2 (93 %, p10 70.3)** |
 
+| **+ Thumb BX translated (target stays Thumb: native exit to rm & ~1; ARM target: exit before)** | **55.0** (median 61.6, 60 % at 60) | **82.6 (94 %, p10 73.1)** |
+| re-tests after the table fix: hotness threshold 4 / entry hook | 53.3 / 52.5 (no gain, reverted) | - |
+
+Interpreted-pc profile after the table fix (`make DEV=1 IPROF=1`, frames 6000-6600): the hot spots were short Thumb functions that return with `pop {r1}; bx r1` (GCC interworking return); BX ended every block, so each return went back to the interpreter up to the next taken branch. The ARM mixer share dropped from 426 k to 45 k instructions with ARM LDM/STM.
+
 Block table: with the direct-mapped table Lazarus translated 43,150 blocks (28.4 s of translator time in 12,000 frames); new counters showed 34,713 translated blocks lost to collisions and 8,210 to ring eviction. Cause: chain lookups of successor pcs (only counted, not hot) took the slot of a translated block. Now: 2-way sets, way 0 = most recently used, a counted key never displaces code. Result: 1,339 translations, 0.85 s, 177 collision losses, 0 evictions. Exact (melonDS Seaglass/FireRed 300, DSi Lazarus 1cee621f, FireRed 656b1297).
 
 Hybrid stack: host backtrace probe (deepest chain: two levels of sound-DMA recursion) and DSi watermark: the core needs 2,028 B of the 6,216 B DTCM room (Lazarus); the run falls back to the main-RAM stack if the room is below 5 KB. Callbacks that go to the aux stack: ROM page miss (SD read), frame callback (video, audio, saves, log flush).

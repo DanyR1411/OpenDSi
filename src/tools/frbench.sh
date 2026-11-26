@@ -4,7 +4,7 @@
 # Usage: src/tools/frbench.sh [label]   (installs src/OpenDSi.nds = DEV build)
 cd "$(dirname "$0")/../.."
 OUT="device_logs/frbench_$(date +%H%M%S)_${1:-run}"; mkdir -p "$OUT"
-printf 'WIFIOFF ON\nKEYS %s\nGBAPROBE 8600 /roms/gba/Pokemon - FireRed Version (USA).gba\n' "$(cat src/tools/frbench_keys.txt)" > "$OUT/autorun.txt"
+printf "WIFIOFF ON\n${EXTRA:+$EXTRA\n}" > "$OUT/autorun.txt"; printf 'KEYS %s\nGBAPROBE 8600 /roms/gba/Pokemon - FireRed Version (USA).gba\n' "$(cat src/tools/frbench_keys.txt)" >> "$OUT/autorun.txt"
 timeout 1200 python3 -u src/tools/opendsi.py --wait 600 ping push:src/OpenDSi.nds:/OpenDSi.nds push:src/OpenDSi.nds:/boot.nds reboot ping \
     push:"$OUT/autorun.txt":/OpenDSi/autorun.txt reboot ping wait:240 logs:"$OUT/after" > "$OUT/link.txt" 2>&1
 python3 - "$OUT/after/TRAP.LOG" <<'PY'

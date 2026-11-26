@@ -255,7 +255,7 @@ static void emit_rstub(void)
 }
 
 // ------------------------------------------------------------ records ---
-enum { K_NO, K_DP, K_MUL, K_MULL, K_LDST, K_HALF, K_B, K_BL, K_CONST, K_PUSH, K_POP, K_LDM, K_STM, K_AMULTI };
+enum { K_NO, K_DP, K_MUL, K_MULL, K_LDST, K_HALF, K_B, K_BL, K_CONST, K_PUSH, K_POP, K_LDM, K_STM, K_AMULTI, K_BX };
 
 typedef struct {
     u32 pc;                             // GBA pc of the (first) instruction
@@ -500,7 +500,10 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
             case 0: if (hd == 15) return K_NO; a = DPR(ADD, 0, hd, hd, hs, 0, 0); break;
             case 1: a = DPR(CMP, 1, hd, 0, hs, 0, 0); break;
             case 2: if (hd == 15) return K_NO; a = DPR(MOV, 0, 0, hd, hs, 0, 0); break;
-            default: return K_NO;                             // BX: changes or keeps state
+            default:                                          // BX rm (BLX: ARMv5 only)
+                if ((op & 0x80) || hs == 15) return K_NO;
+                k = K_BX; r->rd = (u8)hs; a = 0xE0000000;
+                break;
             }
         }
         break;
@@ -929,7 +932,7 @@ static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src
         nr++;
         i += r->n;
         if (k == K_B && r->aux > r->pc && r->aux > maxfwd) maxfwd = r->aux;
-        bool term = (k == K_B && (r->op >> 28) == 0xE) || k == K_BL ||
+        bool term = (k == K_B && (r->op >> 28) == 0xE) || k == K_BL || k == K_BX ||
                     (k == K_POP && ((r->op >> 24) & 1));
         if (term && maxfwd <= r->pc) break;
     }
@@ -1059,6 +1062,22 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
             if (!(op & (1 << 20))) store = true;
             emit_arm_multi(rc);
             break;
+        case K_BX: {
+            // Thumb BX rm: target stays Thumb (bit 0 set) -> exit to rm & ~1;
+            // ARM target -> leave before the BX (the interpreter switches
+            // state). Flags kept: computed jump on (rm & 1), no TST.
+            u32 h = get_reg(rc->rd, SA);
+            E(0xE200E001 | (h << 16));          // and lr, h, #1
+            E(0xE08FF10E);                      // add pc, pc, lr, lsl #2
+            E(0xE1A00000);                      // nop (skipped)
+            add_miss(pc);                       // lr = 0: ARM state
+            pn += rc->n;
+            flush();
+            E(0xE3C0B001 | (h << 16));          // bic r11, h, #1
+            E(epi_branch(0xE));
+            fall = false;
+            continue;
+        }
         case K_PUSH: case K_POP: case K_LDM: case K_STM:
             if (rc->kind == K_PUSH || rc->kind == K_STM) store = true;
             if (emit_multi(rc)) { fall = false; continue; }      // POP {pc}: counts done

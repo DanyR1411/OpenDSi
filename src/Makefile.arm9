@@ -124,6 +124,9 @@ ASFLAGS		:= -x assembler-with-cpp $(INCLUDEFLAGS) $(DEFINES) \
 ifeq ($(DEV),1)
 DEFINES		+= -DODSI_DEV
 endif
+ifeq ($(IPROF),1)
+DEFINES		+= -DODSI_IPROF
+endif
 
 CFLAGS		:= $(WARNFLAGS) $(INCLUDEFLAGS) $(DEFINES) \
 		   $(ARCH) -Os -ffunction-sections -fdata-sections \

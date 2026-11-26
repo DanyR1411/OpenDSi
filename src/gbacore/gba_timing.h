@@ -84,6 +84,24 @@ GBA_TIMING_FN u32 t_fetch(gba_t *g, u32 pc, bool w32)
     return c;
 }
 
+// Inline form of t_fetch for one Thumb opcode (the interpreter's hot path).
+static inline __attribute__((always_inline)) u32 t_fetch16_inl(gba_t *g, u32 pc)
+{
+    u32 r = (pc >> 24) & 15, fc;
+    if (g->pf_en && r - 8 < 6) {
+        if (__builtin_expect(g->t_nseq, 0)) { fc = g->tn16[r]; g->pf_c = 0; g->t_nseq = 0; }
+        else {
+            u32 s = g->ts16[r], c = g->pf_c;
+            if (c >= s) { g->pf_c = (u8)(c - s + 1); fc = 1; }
+            else { g->pf_c = 0; fc = s - c; }
+        }
+    } else {
+        fc = g->t_nseq ? g->tn16[r] : g->ts16[r];
+        g->t_nseq = 0;
+    }
+    return fc;
+}
+
 // Pipeline refill at a branch target: N + S. Empties the prefetch buffer.
 GBA_TIMING_FN u32 t_branch(gba_t *g, u32 target, bool thumb)
 {

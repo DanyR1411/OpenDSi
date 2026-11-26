@@ -66,7 +66,7 @@ _Static_assert(offsetof(gba_t, rom_size) < 4096 && offsetof(gba_t, iwram) < 4096
 #define RG 12                          // g
 #define NOMAP 0xFF
 #define AMAX 64                        // GBA instructions per block
-#define A_ARENA_WORDS (256 * 1024)     // 1 MB (3 MB tested on Lazarus: 394 vs 471 evictions, +0.8 fps: not worth 2 MB of ROM cache)
+#define A_ARENA_WORDS (512 * 1024)     // 2 MB: timing code + budget checks made blocks bigger (1 MB: 2,345 evictions on Lazarus)
 #define A_HASH_BITS 13                  // 8K blocks (2K: collisions -> 102k retranslations)
 // XL_PROF: per-run timing and exit histogram (costs ~150 cycles per run; off).
 #ifndef XL_THUMB_STRAIGHT
@@ -1194,6 +1194,23 @@ static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src
     return nr;
 }
 
+#define XL_SEG 160                      // worst-case cycles between budget checks
+// Upper bound of one record's cycles (worst region, no prefetch savings).
+static u32 rec_w(const rec_t *rc)
+{
+    u32 op = rc->op;
+    u32 w = rc->n * (T_SM1 + 1) + rc->extra;                     // fetch S (N after data: in T_DW)
+    switch (rc->kind) {
+    case K_LDST: case K_HALF: w += T_DW; break;
+    case K_CONST: if (rc->extra) w += T_DW + (u32)tg->tn16[8]; break;   // literal + N fetch
+    case K_PUSH: case K_POP: case K_LDM: case K_STM: case K_AMULTI:
+        w += 6 * (u32)__builtin_popcount(rc->kind == K_AMULTI ? (op & 0xFFFF) : (op & 0x1FF)) + 1 + T_RMAX; break;
+    case K_MUL: case K_MULL: w += 4; break;
+    case K_B: case K_BL: case K_BX: w += T_RMAX; break;
+    }
+    return w;
+}
+
 __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, ablock_t *b, bool to_itcm)
 {
     bool thumb = key & 1;
@@ -1313,27 +1330,45 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         cb[bbody] = b_word(0xE, bbody, cn);
     }
 
-    u32 maxc = 0;
+    // Budget segments: a check point at the block start, at every label and
+    // whenever the worst case since the last one would pass XL_SEG cycles.
+    // A check exits (before the record, exact) if used + segment bound > lim.
+    static u8 seg_cp[AMAX];
+    static u16 seg_b[AMAX];
+    {
+        u32 run = 0; int last = 0;
+        for (int i = 0; i < nr; i++) {
+            u32 w = rec_w(&rec[i]);
+            bool cp = i == 0 || target[i] || run + w > XL_SEG;
+            seg_cp[i] = cp;
+            if (cp) { if (i) seg_b[last] = (u16)run; last = i; run = 0; }
+            run += w;
+        }
+        seg_b[last] = (u16)run;
+    }
+    u32 maxc = seg_b[0];                                         // admission: the first segment
     bool store = false, fall = true;
     for (int i = 0; i < nr && !ovf; i++) {
         const rec_t *rc = &rec[i];
         u32 op = rc->op, cond = op >> 28, pc = rc->pc;
-        if (target[i]) { flush(); tseg(0); T_CZERO = false; }   // label: same counts/credit on every path
+        if (target[i] || (seg_cp[i] && i)) { flush(); tseg(0); }  // label / check point: counts and credit settled
+        bool chk = seg_cp[i] && (i || target[i]);               // block start: only as a loop head
+        if (target[i]) T_CZERO = false;
         label_at[i] = (s32)cn;
+        if (chk) {                                               // budget check (every path into a label runs it)
+            E(0xE08AB80A);              // add r11, r10, r10, lsl #16   (n + x in the top half)
+            if (seg_b[i]) E(0xE28BB800 | seg_b[i]);              // add r11, r11, #bound << 16
+            ldr_g(SB, OFF_DL);          // ldr lr, [r12, #jit_dyn_lim]  (lim << 16)
+            E(0xE04EB00B);              // sub r11, lr, r11
+            E(0xE1A0BFAB);              // mov r11, r11, lsr #31
+            E(0xE08FF10B);              // add pc, pc, r11, lsl #2
+            E(0xE1A00000);              // nop (skipped)
+            u32 bfit = cn; E(0);        // fits: go on
+            exit_to(0xE, pc);           // budget used: leave before this record
+            cb[bfit] = b_word(0xE, bfit, cn);
+        }
         fall = true;
         bool data = false;
-        {   // upper bound of the record's cycles (budget): worst region, no savings
-            u32 w = rc->n * (T_SM1 + 1 + T_NX) + rc->extra;
-            switch (rc->kind) {
-            case K_LDST: case K_HALF: w += T_DW; break;
-            case K_CONST: if (rc->extra) w += T_DW; break;
-            case K_PUSH: case K_POP: case K_LDM: case K_STM: case K_AMULTI:
-                w += 6 * (u32)__builtin_popcount(rc->kind == K_AMULTI ? (op & 0xFFFF) : (op & 0x1FF)) + 1 + T_RMAX; break;
-            case K_MUL: case K_MULL: w += 4; break;
-            case K_B: case K_BL: case K_BX: w += T_RMAX; break;
-            }
-            maxc += w;
-        }
         switch (rc->kind) {
         case K_DP:
             emit_dp(rc);
@@ -1416,18 +1451,9 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
                 trefill(cond, t);
                 fwd[nfwd].at = cn; fwd[nfwd].cond = cond; fwd[nfwd].idx = (u32)ti; nfwd++;
                 E(0);
-            } else if (ti >= 0) {       // backward: budget check, flags kept
-                if (cond != 0xE) { skip = cn; E(0); }
-                trefill(0xE, t);
-                E(0xE08AB80A);          // add r11, r10, r10, lsl #16
-                ldr_g(SB, OFF_DL);      // ldr lr, [r12, #jit_dyn_lim]
-                E(0xE04EB00B);          // sub r11, lr, r11
-                E(0xE1A0BFAB);          // mov r11, r11, lsr #31
-                E(0xE08FF10B);          // add pc, pc, r11, lsl #2
-                E(0xE1A00000);          // nop (skipped)
-                E(b_word(0xE, cn, (u32)label_at[ti]));
-                exit_to(0xE, t);        // budget used: leave at the loop head
-                if (cond != 0xE) cb[skip] = b_word(inv(cond), skip, cn);
+            } else if (ti >= 0) {       // backward: to the label (its check does the budget)
+                trefill(cond, t);
+                E(b_word(cond, cn, (u32)label_at[ti]));
             } else {
                 if (cond != 0xE) { skip = cn; E(0); }
                 exit_branch(0xE, t);
@@ -1715,7 +1741,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #endif
             break;
         }
-        g->jit_dyn_lim = (lim - b->maxc) << 16;
+        g->jit_dyn_lim = lim << 16;                         // checks: used + segment bound <= lim
         u32 npc;
 #ifdef XL_PROF
         u32 tb = cpuGetTiming();

@@ -31,6 +31,9 @@
 
 #include "../../gbacore/gba.h"
 #include "telemetry.h"
+#ifdef ODSI_DEV
+extern u32 gba_xldump;
+#endif
 
 #define OFF_NZCV ((u32)offsetof(gba_t, nzcv))
 #define OFF_DN ((u32)offsetof(gba_t, jit_dyn_n))
@@ -39,6 +42,15 @@
 #define OFF_ROMSIZE ((u32)offsetof(gba_t, rom_size))
 #define OFF_EWRAM ((u32)offsetof(gba_t, ewram))
 #define OFF_IWRAM ((u32)offsetof(gba_t, iwram))
+#define OFF_PFC ((u32)offsetof(gba_t, pf_c))
+#define OFF_PFLIVE ((u32)offsetof(gba_t, pf_live))
+#define OFF_PFCAP ((u32)offsetof(gba_t, pf_cap0))
+#define OFF_PFNX ((u32)offsetof(gba_t, pf_nx0))
+#define OFF_TREG ((u32)offsetof(gba_t, t_reg))
+#define OFF_TN16 ((u32)offsetof(gba_t, tn16))
+#define OFF_TN32 ((u32)offsetof(gba_t, tn32))
+#define OFF_TNS16 ((u32)offsetof(gba_t, tns16))
+_Static_assert(offsetof(gba_t, tns16) + 16 < 4096 && offsetof(gba_t, pf_c) < 4096, "timing offsets");
 _Static_assert(offsetof(gba_t, r) == 0, "r");
 _Static_assert(offsetof(gba_t, rom_pages) < 4096 - 2048, "pages");
 _Static_assert(offsetof(gba_t, jit_dyn_lim) < 4096 && offsetof(gba_t, nzcv) < 4096, "off");
@@ -67,6 +79,7 @@ typedef struct {
     u16 hits;                          // entries before translation, then runs (ITCM promotion)
     u8 bad, store, itcm;               // itcm: 1 = in ITCM, 2 = no room
     u8 fixed;                          // Thumb: fixed mapping, entered via tx_entry
+    u8 pflive;                         // Game Pak code with prefetch: stubs keep the credit
     u16 nwords;                        // arena words (code, literals, source copy): FIFO eviction
 #ifdef ODSI_DEV
     u32 runs, insns;
@@ -88,7 +101,7 @@ static u32 aused;
 #define BLOCK_MAX_WORDS 1300             // largest block incl. literals and source copy
 static u32 ring_lo, evict_pos;
 static ablock_t *atab;
-static u32 *stub_ld[4], *stub_st[4], *rstub;            // in ITCM when it fits
+static u32 *stub_ld[4], *stub_st[4], *rstub, *rstub_ld;            // in ITCM when it fits
 // Free ITCM tail (after the linked ITCM code; no bytes in the .nds): the
 // stubs run there (called on every native load/store). Hot blocks were
 // also tried there: no measurable gain (TEST_LOG 1j), so blocks stay in RAM.
@@ -140,6 +153,7 @@ static void emit_stub(bool load, u32 amask)
     E(0xE52D0004);                      // str r0, [sp, #-4]!
     if (amask) { E(0xE31B0000 | amask); fx[nf++] = 0x10000000 | cn; E(0); }   // tst r11, #m ; bne miss
     E(0xE1A00C2B);                      // mov r0, r11, lsr #24
+    E(0xE5CC0000 | OFF_TREG);           // strb r0, [r12, #t_reg]  (region, for the timing at the hit)
     E(0xE3500003);                      // cmp r0, #3
     u32 biw = cn; E(0);                 // beq iw
     E(0xE3500002);                      // cmp r0, #2
@@ -174,6 +188,40 @@ static void emit_stub(bool load, u32 amask)
     E(0xE1A0B70B);                      // mov r11, r11, lsl #14
     E(0xE080B72B);                      // add r11, r0, r11, lsr #14
     u32 hit = cn;
+    // Timing (gba_timing.h t_data): data cost of the region (+1 internal
+    // cycle for loads) into the counts; Game Pak code with prefetch: the
+    // credit grows by it, or a Game Pak data access clears it and the next
+    // fetch is N (+ N16 - S16).
+    E(0xE52D1004);                      // str r1, [sp, #-4]!
+    E(0xE5DC0000 | OFF_TREG);           // ldrb r0, [r12, #t_reg]
+    E(0xE08C0000);                      // add r0, r12, r0
+    E(0xE5D01000 | (amask == 3 ? OFF_TN32 : OFF_TN16));   // ldrb r1, [r0, #tn32/tn16]
+    if (load) E(0xE2811001);            // add r1, r1, #1
+    E(0xE08AA801);                      // add r10, r10, r1, lsl #16
+    E(0xE5DC0000 | OFF_PFLIVE);         // ldrb r0, [r12, #pf_live]
+    E(0xE3500000);                      // cmp r0, #0
+    u32 bdone = cn; E(0);               // beq done
+    E(0xE5DC0000 | OFF_TREG);           // ldrb r0, [r12, #t_reg]
+    E(0xE2400008);                      // sub r0, r0, #8
+    E(0xE3500006);                      // cmp r0, #6
+    u32 bcart = cn; E(0);               // bcc cart
+    E(0xE5DC0000 | OFF_PFC);            // ldrb r0, [r12, #pf_c]
+    E(0xE0800001);                      // add r0, r0, r1
+    E(0xE5DC1000 | OFF_PFCAP);          // ldrb r1, [r12, #pf_cap0]
+    E(0xE1500001);                      // cmp r0, r1
+    E(0x81A00001);                      // movhi r0, r1
+    E(0xE5CC0000 | OFF_PFC);            // strb r0, [r12, #pf_c]
+    u32 bdone2 = cn; E(0);              // b done
+    u32 cart = cn;
+    E(0xE3A00000);                      // mov r0, #0
+    E(0xE5CC0000 | OFF_PFC);            // strb r0, [r12, #pf_c]
+    E(0xE5DC0000 | OFF_PFNX);           // ldrb r0, [r12, #pf_nx0]
+    E(0xE08AA800);                      // add r10, r10, r0, lsl #16
+    u32 done = cn;
+    E(0xE49D1004);                      // ldr r1, [sp], #4
+    cb[bdone] = b_word(0x0, bdone, done);
+    cb[bdone2] = b_word(0xE, bdone2, done);
+    cb[bcart] = b_word(0x3, bcart, cart);
     E(0xE49D0004);                      // ldr r0, [sp], #4
     E(0xE128F000);                      // msr cpsr_f, r0
     E(0xE49D0004);                      // ldr r0, [sp], #4
@@ -197,7 +245,7 @@ static void emit_stub(bool load, u32 amask)
 // the word at [lr] = byte count. Hit (whole range in IWRAM or EWRAM, no
 // mirror wrap): r11 = host address, return to lr + 8. Miss: return to
 // lr + 4. Flags kept. Loads and stores use the same regions.
-static void emit_rstub(void)
+static void emit_rstub(bool load)
 {
     E(0xE52D0004);                      // str r0, [sp, #-4]!
     E(0xE10F0000);                      // mrs r0, cpsr
@@ -218,6 +266,28 @@ static void emit_rstub(void)
     E(0xE0800001);                      // add r0, r0, r1
     E(0xE3500902);                      // cmp r0, #0x8000
     u32 bm2 = cn; E(0);                 // bhi miss1
+    E(0xE1A00121);                      // mov r0, r1, lsr #2       (words: 1 cycle each)
+    u32 biwt = cn; E(0);                // b timing
+    u32 ewt = cn;
+    E(0xE1A00121);                      // mov r0, r1, lsr #2
+    E(0xE0800080);                      // add r0, r0, r0, lsl #1   (x3)
+    E(0xE1A00080);                      // mov r0, r0, lsl #1       (x6: EWRAM 32-bit)
+    u32 tim = cn;
+    if (load) E(0xE2800001);            // add r0, r0, #1
+    E(0xE08AA800);                      // add r10, r10, r0, lsl #16
+    E(0xE5DC1000 | OFF_PFLIVE);         // ldrb r1, [r12, #pf_live]
+    E(0xE3510000);                      // cmp r1, #0
+    u32 bnt = cn; E(0);                 // beq no credit
+    E(0xE5DC1000 | OFF_PFC);            // ldrb r1, [r12, #pf_c]
+    E(0xE0800001);                      // add r0, r0, r1
+    E(0xE5DC1000 | OFF_PFCAP);          // ldrb r1, [r12, #pf_cap0]
+    E(0xE1500001);                      // cmp r0, r1
+    E(0x81A00001);                      // movhi r0, r1
+    E(0xE5CC0000 | OFF_PFC);            // strb r0, [r12, #pf_c]
+    u32 nt = cn;
+    E(0xE1A00C2B);                      // mov r0, r11, lsr #24
+    E(0xE3500003);                      // cmp r0, #3
+    u32 btoew = cn; E(0);               // bne ew base
     ldr_g(0, OFF_IWRAM);
     E(0xE1A0B88B);                      // mov r11, r11, lsl #17
     E(0xE080B8AB);                      // add r11, r0, r11, lsr #17
@@ -229,10 +299,16 @@ static void emit_rstub(void)
     E(0xE0800001);                      // add r0, r0, r1
     E(0xE3500701);                      // cmp r0, #0x40000
     u32 bm3 = cn; E(0);                 // bhi miss1
+    u32 bewt = cn; E(0);                // b ew timing
+    u32 ewbase = cn;
     ldr_g(0, OFF_EWRAM);
     E(0xE1A0B70B);                      // mov r11, r11, lsl #14
     E(0xE080B72B);                      // add r11, r0, r11, lsr #14
     u32 hit = cn;
+    cb[biwt] = b_word(0xE, biwt, tim);
+    cb[bewt] = b_word(0xE, bewt, ewt);
+    cb[bnt] = b_word(0x0, bnt, nt);
+    cb[btoew] = b_word(0x1, btoew, ewbase);
     E(0xE49D1004);                      // ldr r1, [sp], #4
     E(0xE49D0004);                      // ldr r0, [sp], #4
     E(0xE128F000);                      // msr cpsr_f, r0
@@ -395,12 +471,11 @@ static int arm_rec(u32 op, u32 pc, rec_t *r, bool map)
     if (k == K_NO) return K_NO;
     r->pc = pc; r->op = op; r->kind = (u8)k; r->n = 1; r->pcv = pc + 8; r->extra = 0;
     switch (k) {
+    // extra = static internal cycles (gba_timing.h). Data access costs come
+    // from the stubs (region), MUL m cycles are computed at run time.
     case K_DP: if (!(op & (1 << 25)) && (op & 0x10)) { r->extra = 1; r->pcv = pc + 12; } break;
-    case K_MUL: r->extra = 3; break;
-    case K_MULL: r->extra = 4; break;
-    case K_AMULTI: r->extra = (u8)__builtin_popcount(op & 0xFFFF); break;   // exec_arm: n cycles
-    case K_LDST: r->extra = (op & (1 << 20)) ? 2 : 1; break;
-    case K_HALF: r->extra = 2; break;
+    case K_MUL: r->extra = (op >> 21) & 1; break;             // MLA: +1
+    case K_MULL: r->extra = 1 + ((op >> 21) & 1); break;      // +1, accumulate +1
     case K_B: case K_BL: r->aux = pc + 8 + (u32)(((s32)(op << 8)) >> 6); break;
     }
     if (k == K_BL) r->rd = 0;           // lr value = pc + 4 (see emission)
@@ -489,7 +564,7 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
             case 0xA: a = DPR(CMP, 1, rd, 0, rs, 0, 0); break;
             case 0xB: a = DPR(CMN, 1, rd, 0, rs, 0, 0); break;
             case 0xC: a = DPR(ORR, 1, rd, rd, rs, 0, 0); break;
-            case 0xD: a = 0xE0100090 | (rd << 16) | (rd << 8) | rs; k = K_MUL; r->extra = 3; break;   // MULS rd, rs, rd
+            case 0xD: a = 0xE0100090 | (rd << 16) | (rd << 8) | rs; k = K_MUL; r->extra = 0; break;   // MULS rd, rs, rd (m cycles: run time)
             case 0xE: a = DPR(BIC, 1, rd, rd, rs, 0, 0); break;
             case 0xF: a = DPR(MVN, 1, 0, rd, rs, 0, 0); break;
             }
@@ -509,8 +584,8 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
         break;
     case 0x09: {                                              // LDR rd, [pc, #imm]
         u32 addr = ((pc + 4) & ~3u) + (op & 0xFF) * 4, v;
-        if (rom && !XM(4) && rom_word(tg, addr, &v)) { k = K_CONST; r->rd = (u8)r8; r->aux = v; r->extra = 2; }
-        else { a = LDST_I(1, 0, 15, r8, (op & 0xFF) * 4); r->pcv = (pc + 4) & ~3u; k = K_LDST; r->extra = 2; }
+        if (rom && !XM(4) && rom_word(tg, addr, &v)) { k = K_CONST; r->rd = (u8)r8; r->aux = v; r->extra = 1; }   // extra 1: a Game Pak literal load (timing)
+        else { a = LDST_I(1, 0, 15, r8, (op & 0xFF) * 4); r->pcv = (pc + 4) & ~3u; k = K_LDST; r->extra = 0; }
         break;
     }
     case 0x0A: case 0x0B: {                                   // register offset
@@ -524,17 +599,16 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
         case 6: a = LDST_R(1, 1, rs, rd, ro); k = K_LDST; break;     // LDRB
         default: a = HALF_R(1, 3, rs, rd, ro); k = K_HALF; break;    // LDRSH
         }
-        r->extra = 2;
         break;
     }
-    case 0x0C: a = LDST_I(0, 0, rs, rd, ((op >> 6) & 31) * 4); k = K_LDST; r->extra = 2; break;
-    case 0x0D: a = LDST_I(1, 0, rs, rd, ((op >> 6) & 31) * 4); k = K_LDST; r->extra = 2; break;
-    case 0x0E: a = LDST_I(0, 1, rs, rd, (op >> 6) & 31); k = K_LDST; r->extra = 2; break;
-    case 0x0F: a = LDST_I(1, 1, rs, rd, (op >> 6) & 31); k = K_LDST; r->extra = 2; break;
-    case 0x10: a = HALF_I(0, 1, rs, rd, ((op >> 6) & 31) * 2); k = K_HALF; r->extra = 2; break;
-    case 0x11: a = HALF_I(1, 1, rs, rd, ((op >> 6) & 31) * 2); k = K_HALF; r->extra = 2; break;
-    case 0x12: a = LDST_I(0, 0, 13, r8, (op & 0xFF) * 4); k = K_LDST; r->extra = 2; break;
-    case 0x13: a = LDST_I(1, 0, 13, r8, (op & 0xFF) * 4); k = K_LDST; r->extra = 2; break;
+    case 0x0C: a = LDST_I(0, 0, rs, rd, ((op >> 6) & 31) * 4); k = K_LDST; r->extra = 0; break;
+    case 0x0D: a = LDST_I(1, 0, rs, rd, ((op >> 6) & 31) * 4); k = K_LDST; r->extra = 0; break;
+    case 0x0E: a = LDST_I(0, 1, rs, rd, (op >> 6) & 31); k = K_LDST; r->extra = 0; break;
+    case 0x0F: a = LDST_I(1, 1, rs, rd, (op >> 6) & 31); k = K_LDST; r->extra = 0; break;
+    case 0x10: a = HALF_I(0, 1, rs, rd, ((op >> 6) & 31) * 2); k = K_HALF; r->extra = 0; break;
+    case 0x11: a = HALF_I(1, 1, rs, rd, ((op >> 6) & 31) * 2); k = K_HALF; r->extra = 0; break;
+    case 0x12: a = LDST_I(0, 0, 13, r8, (op & 0xFF) * 4); k = K_LDST; r->extra = 0; break;
+    case 0x13: a = LDST_I(1, 0, 13, r8, (op & 0xFF) * 4); k = K_LDST; r->extra = 0; break;
     case 0x14: k = K_CONST; r->rd = (u8)r8; r->aux = ((pc + 4) & ~3u) + (op & 0xFF) * 4; break;   // ADD rd, pc
     case 0x15: a = DPI(ADD, 0, 13, r8, (15 << 8) | (op & 0xFF)); break;                          // ADD rd, sp (imm ror 30)
     case 0x16: case 0x17:
@@ -547,7 +621,7 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
             k = (op & 0x800) ? K_POP : K_PUSH;
             a = list | (13u << 16) | (R << 24);
             u32 n = (u32)__builtin_popcount(list) + R;
-            r->extra = (u8)(k == K_POP ? n + 1 : n);
+            (void)n;
         } else return K_NO;
         break;
     case 0x18: case 0x19: {                                   // STMIA / LDMIA
@@ -556,7 +630,6 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
         if (!list) return K_NO;
         k = (op & 0x800) ? K_LDM : K_STM;
         a = list | (r8 << 16);
-        r->extra = (u8)__builtin_popcount(list);
         break;
     }
     case 0x1A: case 0x1B: {                                   // B<cond> / SWI
@@ -594,6 +667,7 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
         if (c != k) return K_NO;
     }
     r->op = a; r->kind = (u8)k;
+    if (k == K_DP && !(a & (1 << 25)) && (a & 0x10)) r->extra = 1;   // shift by register: +1 internal cycle
     return k;
 }
 
@@ -636,6 +710,106 @@ static void add_miss(u32 pc)            // the next word: branch to the miss exi
 {
     miss[nmiss].at = cn; miss[nmiss].pc = pc; miss[nmiss].n = pn; miss[nmiss].x = px; nmiss++;
     E(0);
+}
+
+// ---- timing (gba_timing.h, same model as the interpreter) ----
+// Each record pays the opcode fetch that follows it (S of the code region;
+// static). Game Pak code with prefetch (T_PF): a run of k fetches saves
+// min(credit, k * (S - 1)) cycles; tseg() applies that at every point where
+// the credit changes or is needed (data access, internal cycles, branch,
+// exit, label). The credit lives in g->pf_c (DTCM).
+static bool T_PF, T_ROMNP, T_THUMB, T_CZERO;
+static u32 T_SM1, T_K, T_CAP, T_NX, T_DW, T_RMAX;   // T_DW / T_RMAX: worst data access / refill (budget)
+
+static void tseg(u32 add)
+{
+    if (!T_PF) return;
+    flush();
+    u32 K = T_K * T_SM1;
+    if (K > T_CAP) K = T_CAP;                    // credit <= cap: all of it can be used
+    T_K = 0;
+    if (T_CZERO) {
+        if (!add) return;
+        u32 v = add < T_CAP ? add : T_CAP;
+        E(0xE3A0E000 | v);                       // mov lr, #v
+        E(0xE5CCE000 | OFF_PFC);                 // strb lr, [r12, #pf_c]
+        T_CZERO = false;
+        return;
+    }
+    if (!K && !add) return;
+    E(0xE5DCB000 | OFF_PFC);                     // ldrb r11, [r12, #pf_c]
+    if (K) {
+        E(0xE24BE000 | K);                       // sub lr, r11, #K
+        E(0xE00EEFCE);                           // and lr, lr, lr, asr #31
+        E(0xE28EE000 | K);                       // add lr, lr, #K        (lr = min(c, K))
+        E(0xE04BB00E);                           // sub r11, r11, lr
+        E(0xE04AA80E);                           // sub r10, r10, lr, lsl #16
+    }
+    if (add) {
+        E(0xE28BB000 | add);                     // add r11, r11, #add
+        E(0xE24BE000 | T_CAP);                   // sub lr, r11, #cap
+        E(0xE00EEFCE);                           // and lr, lr, lr, asr #31
+        E(0xE28EB000 | T_CAP);                   // add r11, lr, #cap      (min(c, cap))
+    }
+    E(0xE5CCB000 | OFF_PFC);                     // strb r11, [r12, #pf_c]
+}
+
+// Pipeline refill of a taken branch to a known target (+ credit = 0).
+static void trefill(u32 cond, u32 t)
+{
+    u32 rr = (t >> 24) & 15;
+    u32 ref = T_THUMB ? tg->tns16[rr] : (u32)tg->tn32[rr] + tg->ts32[rr];
+    add_extra(cond, ref);
+    E(0xE3A0E000);                               // mov lr, #0
+    E((cond << 28) | 0x05CCE000 | OFF_PFC);      // strb<cond> lr, [r12, #pf_c]
+}
+static void exit_branch(u32 cond, u32 t) { trefill(cond, t); exit_to(cond, t); }
+
+// Refill to the Thumb target in r11 (BX, POP {pc}): table lookup.
+static void trefill_dyn(void)
+{
+    E(0xE1A0EC2B);                               // mov lr, r11, lsr #24
+    E(0xE20EE00F);                               // and lr, lr, #15
+    E(0xE08CE00E);                               // add lr, r12, lr
+    E(0xE5DEE000 | OFF_TNS16);                   // ldrb lr, [lr, #tns16]
+    E(0xE08AA80E);                               // add r10, r10, lr, lsl #16
+    E(0xE3A0E000);                               // mov lr, #0
+    E(0xE5CCE000 | OFF_PFC);                     // strb lr, [r12, #pf_c]
+}
+
+// Opcode fetch(es) after a record. data: it accessed memory (prefetch off:
+// the next fetch is N).
+static void tpost(u32 n, bool data)
+{
+    pn += n;
+    px += n * T_SM1;
+    if (T_PF) T_K += n;
+    if (T_ROMNP && data) px += T_NX;
+}
+
+// MUL internal cycles m (1..4) from the multiplier operand, + static extra,
+// at run time; Game Pak code with prefetch: credit += them. cond: as the op.
+static void tmul(u32 cond, u32 hs, bool sgn, u32 extra)
+{
+    u32 c = cond << 28;
+    if (sgn) E(c | 0x0020BFC0 | (hs << 16) | hs);   // eor r11, hs, hs, asr #31
+    else E(c | 0x01A0B000 | hs);                    // mov r11, hs
+    E(c | 0x016FBF1B);                              // clz r11, r11
+    E(c | 0x01A0B1AB);                              // mov r11, r11, lsr #3
+    E(c | 0x024BE003);                              // sub lr, r11, #3
+    E(c | 0x000EEFCE);                              // and lr, lr, lr, asr #31
+    E(c | 0x028EB003);                              // add r11, lr, #3      (min(clz/8, 3))
+    E(c | 0x026BB004 | 0) ;                         // rsb r11, r11, #4     (m)
+    if (extra) E(c | 0x028BB000 | extra);           // add r11, r11, #extra
+    E(c | 0x008AA80B);                              // add r10, r10, r11, lsl #16
+    if (T_PF) {
+        E(c | 0x05DCE000 | OFF_PFC);                // ldrb lr, [r12, #pf_c]
+        E(c | 0x008EE00B);                          // add lr, lr, r11
+        E(c | 0x024EB000 | T_CAP);                  // sub r11, lr, #cap
+        E(c | 0x000BBFCB);                          // and r11, r11, r11, asr #31
+        E(c | 0x028BE000 | T_CAP);                  // add lr, r11, #cap
+        E(c | 0x05CCE000 | OFF_PFC);                // strb lr, [r12, #pf_c]
+    }
 }
 
 static u32 src_reg(u32 r, u32 pcval, u32 *used, u32 *cache_r, u32 *cache_h)
@@ -690,13 +864,14 @@ static void emit_mul(const rec_t *rc)
     bool wrap = cond != 0xE && !simple;
     u32 ic = wrap ? 0xE : cond;
     if (wrap) { skip = cn; E(0); }
+    // m cycles first: tmul uses r11/lr, where unmapped operands are loaded below
+    tmul(ic, mapped(rs) ? hmap[rs] : (ldr_g(SA, rs * 4), SA), true, rc->extra);
     u32 used = 0, cr[2] = { 0xFF, 0xFF }, ch[2] = { 0, 0 };
     u32 hm = src_reg(rm, rc->pcv, &used, cr, ch);
     u32 hs = src_reg(rs, rc->pcv, &used, cr, ch);
     u32 hn = A ? src_reg(acc, rc->pcv, &used, cr, ch) : 0;
     u32 hd = mapped(d) ? hmap[d] : (hm == SA ? SB : SA);
     if (hd == hm) { u32 t = hm; hm = hs; hs = t; }        // ARM9: Rd != Rm
-    if (cond != 0xE) add_extra(ic, rc->extra);
     E((ic << 28) | (op & 0x0FF00000) | (hd << 16) | (hn << 12) | (hs << 8) | 0x90 | hm);
     if (!mapped(d)) str_g(ic, hd, d * 4);
     if (wrap) cb[skip] = b_word(inv(cond), skip, cn);
@@ -711,10 +886,10 @@ static void emit_mull(const rec_t *rc)
     bool wrap = cond != 0xE && !simple;
     u32 ic = wrap ? 0xE : cond;
     if (wrap) { skip = cn; E(0); }
+    tmul(ic, mapped(rs) ? hmap[rs] : (ldr_g(SA, rs * 4), SA), op & (1 << 22), rc->extra);   // before the operand loads
     u32 used = 0, cr[2] = { 0xFF, 0xFF }, ch[2] = { 0, 0 };
     u32 hm = src_reg(rm, rc->pcv, &used, cr, ch);
     u32 hs = src_reg(rs, rc->pcv, &used, cr, ch);
-    if (cond != 0xE) add_extra(ic, rc->extra);
     E((ic << 28) | (op & 0x0FF00000) | (hmap[hi] << 16) | (hmap[lo] << 12) | (hs << 8) | 0x90 | hm);
     if (wrap) cb[skip] = b_word(inv(cond), skip, cn);
 }
@@ -784,7 +959,7 @@ static void emit_mem(const rec_t *rc, bool half)
         if (regoff) addsub_reg(hb2, hb2, hm, shbits, U); else addsub_imm(hb2, hb2, imm, U);
         if (!mapped(rn)) str_g(0xE, SA, rn * 4);
     }
-    if (cond != 0xE) { add_extra(0xE, rc->extra); cb[skip] = b_word(inv(cond), skip, cn); }
+    if (cond != 0xE) cb[skip] = b_word(inv(cond), skip, cn);
 }
 
 static void emit_const(u32 rd, u32 v)
@@ -812,7 +987,7 @@ static bool emit_multi(const rec_t *rc)
     u32 hb = get_reg(rb, SA);
     if (kind == K_PUSH) E(0xE240B000 | (hb << 16) | bytes);       // sub r11, Rb, #bytes
     else if (hb != SA) E(0xE1A0B000 | hb);                       // mov r11, Rb
-    E(bl_abs(rstub));
+    E(bl_abs((kind == K_POP || kind == K_LDM) ? rstub_ld : rstub));
     E(bytes);                                                    // data word for the stub
     add_miss(rc->pc);
     u32 k = 0;
@@ -843,9 +1018,13 @@ static bool emit_multi(const rec_t *rc)
         }
     }
     if (kind == K_POP && R) {
-        pn += rc->n; px += rc->extra;
+        E(0xE3CEB001);                                           // bic r11, lr, #1   (new pc)
+        E(0xE52DB004);                                           // str r11, [sp, #-4]!  (tseg uses r11/lr)
+        tpost(rc->n, true);
+        tseg(0);
         flush();
-        E(0xE3CEB001);                                           // bic r11, lr, #1
+        E(0xE49DB004);                                           // ldr r11, [sp], #4
+        trefill_dyn();
         E(epi_branch(0xE));
         return true;
     }
@@ -863,7 +1042,7 @@ static void emit_arm_multi(const rec_t *rc)
     u32 hb = get_reg(rn, SA);
     if (U) addsub_imm(SA, hb, P ? 4 : 0, true);                  // r11 = lowest address
     else addsub_imm(SA, hb, P ? bytes : bytes - 4, false);
-    E(bl_abs(rstub));
+    E(bl_abs(L ? rstub_ld : rstub));
     E(bytes);                                                    // data word for the stub
     add_miss(rc->pc);
     u32 k = 0;
@@ -990,6 +1169,27 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     }
     if (!nr) { b->bad = 1; return true; }
     u32 end = rec[nr - 1].pc + unit * rec[nr - 1].n;
+    {   // timing context (gba_timing.h): code region costs
+        u32 creg = (start >> 24) & 15;
+        bool cart = creg >= 8 && creg <= 13;
+        if (cart && creg > 9) { b->bad = 1; return true; }        // Game Pak code outside WS0: interpreter
+        T_THUMB = thumb;
+        T_PF = cart && g->pf_en;
+        T_ROMNP = cart && !g->pf_en;
+        T_SM1 = (thumb ? g->ts16[creg] : g->ts32[creg]) - 1u;
+        T_CAP = g->pf_cap0; T_NX = g->pf_nx0;
+        T_K = 0; T_CZERO = false;
+        b->pflive = T_PF;
+        static const u8 dregs[8] = { 2, 3, 8, 9, 10, 11, 12, 13 };    // stub regions
+        T_DW = 0; T_RMAX = 0;
+        for (int k = 0; k < 8; k++) if (g->tn32[dregs[k]] > T_DW) T_DW = g->tn32[dregs[k]];
+        T_DW += 1 + T_NX;
+        for (int k = 0; k < 16; k++) {
+            u32 a = g->tns16[k], c = (u32)g->tn32[k] + g->ts32[k];
+            if (a > T_RMAX) T_RMAX = a;
+            if (c > T_RMAX) T_RMAX = c;
+        }
+    }
     if (thumb) {
         // Thumb: only blocks with a loop. Straight-line code pays the entry
         // cost and I-cache misses (main RAM) for little gain; the interpreter
@@ -1043,48 +1243,87 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     for (int i = 0; i < nr && !ovf; i++) {
         const rec_t *rc = &rec[i];
         u32 op = rc->op, cond = op >> 28, pc = rc->pc;
-        if (target[i]) flush();
+        if (target[i]) { flush(); tseg(0); T_CZERO = false; }   // label: same counts/credit on every path
         label_at[i] = (s32)cn;
         fall = true;
-        maxc += rc->n + rc->extra;
+        bool data = false;
+        {   // upper bound of the record's cycles (budget): worst region, no savings
+            u32 w = rc->n * (T_SM1 + 1 + T_NX) + rc->extra;
+            switch (rc->kind) {
+            case K_LDST: case K_HALF: w += T_DW; break;
+            case K_CONST: if (rc->extra) w += T_DW; break;
+            case K_PUSH: case K_POP: case K_LDM: case K_STM: case K_AMULTI:
+                w += 6 * (u32)__builtin_popcount(rc->kind == K_AMULTI ? (op & 0xFFFF) : (op & 0x1FF)) + 1 + T_RMAX; break;
+            case K_MUL: case K_MULL: w += 4; break;
+            case K_B: case K_BL: case K_BX: w += T_RMAX; break;
+            }
+            maxc += w;
+        }
         switch (rc->kind) {
-        case K_DP: emit_dp(rc); break;
-        case K_MUL: emit_mul(rc); break;
-        case K_MULL: emit_mull(rc); break;
+        case K_DP:
+            emit_dp(rc);
+            if (rc->extra && cond == 0xE) tseg(rc->extra);   // shift by register: internal cycle (Thumb only in T_PF)
+            break;
+        case K_MUL: tseg(0); emit_mul(rc); break;
+        case K_MULL: tseg(0); emit_mull(rc); break;
         case K_LDST: case K_HALF: {
             int k = mem_kind(op, rc->kind == K_HALF);
             if (k == 1 || k == 3 || k == 5) store = true;
+            tseg(0);
             emit_mem(rc, rc->kind == K_HALF);
+            data = true;
             break;
         }
-        case K_CONST: emit_const(rc->rd, rc->aux); break;
+        case K_CONST:
+            if (!rc->extra) {                           // ADD rd, pc: no memory access
+                emit_const(rc->rd, rc->aux);
+                tpost(rc->n, false);
+                continue;
+            }
+            // Game Pak literal: N32 + 1I, credit 0, next fetch N
+            tseg(0);
+            emit_const(rc->rd, rc->aux);
+            px += tg->tn32[8] + 1u;
+            if (T_PF) { E(0xE3A0E000); E(0xE5CCE000 | OFF_PFC); T_CZERO = true; }   // credit = 0
+            pn += rc->n;
+            px += rc->n * (tg->tn16[8] - 1u);
+            continue;
         case K_AMULTI:
             if (!(op & (1 << 20))) store = true;
             emit_arm_multi(rc);
+            data = true;
             break;
         case K_BX: {
             // Thumb BX rm: target stays Thumb (bit 0 set) -> exit to rm & ~1;
             // ARM target -> leave before the BX (the interpreter switches
             // state). Flags kept: computed jump on (rm & 1), no TST.
+            tseg(0);
             u32 h = get_reg(rc->rd, SA);
             E(0xE200E001 | (h << 16));          // and lr, h, #1
             E(0xE08FF10E);                      // add pc, pc, lr, lsl #2
             E(0xE1A00000);                      // nop (skipped)
             add_miss(pc);                       // lr = 0: ARM state
-            pn += rc->n;
+            if (h == SA) { E(0xE52DB004); }     // str r11, [sp, #-4]!  (tseg uses r11)
+            tpost(rc->n, false);
+            tseg(0);
             flush();
-            E(0xE3C0B001 | (h << 16));          // bic r11, h, #1
+            if (h == SA) { E(0xE49DB004); E(0xE3CBB001); }      // ldr r11, [sp], #4 ; bic r11, r11, #1
+            else E(0xE3C0B001 | (h << 16));     // bic r11, h, #1
+            trefill_dyn();
             E(epi_branch(0xE));
             fall = false;
             continue;
         }
         case K_PUSH: case K_POP: case K_LDM: case K_STM:
             if (rc->kind == K_PUSH || rc->kind == K_STM) store = true;
+            tseg(0);
             if (emit_multi(rc)) { fall = false; continue; }      // POP {pc}: counts done
+            data = true;
             break;
         case K_BL: case K_B: {
             u32 t = rc->aux;
-            pn += rc->n;
+            tpost(rc->n, false);                // own fetch(es); the refill only when taken
+            tseg(0);
             flush();
             u32 skip = 0;
             if (rc->kind == K_BL) {
@@ -1092,17 +1331,19 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
                 if (cond != 0xE) { skip = cn; E(0); }
                 if (mapped(14)) ldr_const(0xE, hmap[14], lrv);
                 else { ldr_const(0xE, SA, lrv); str_g(0xE, SA, 14 * 4); }
-                exit_to(0xE, t);
+                exit_branch(0xE, t);
                 if (cond != 0xE) cb[skip] = b_word(inv(cond), skip, cn);
                 else fall = false;
                 continue;
             }
             int ti = (t >= start && t < end && !((t - start) % unit)) ? rec_at[(t - start) / unit] : -1;
             if (ti >= 0 && t > pc) {    // forward: native branch (patched)
+                trefill(cond, t);
                 fwd[nfwd].at = cn; fwd[nfwd].cond = cond; fwd[nfwd].idx = (u32)ti; nfwd++;
                 E(0);
             } else if (ti >= 0) {       // backward: budget check, flags kept
                 if (cond != 0xE) { skip = cn; E(0); }
+                trefill(0xE, t);
                 E(0xE08AB80A);          // add r11, r10, r10, lsl #16
                 ldr_g(SB, OFF_DL);      // ldr lr, [r12, #jit_dyn_lim]
                 E(0xE04EB00B);          // sub r11, lr, r11
@@ -1114,17 +1355,19 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
                 if (cond != 0xE) cb[skip] = b_word(inv(cond), skip, cn);
             } else {
                 if (cond != 0xE) { skip = cn; E(0); }
-                exit_to(0xE, t);
+                exit_branch(0xE, t);
                 if (cond != 0xE) cb[skip] = b_word(inv(cond), skip, cn);
             }
             if (cond == 0xE) fall = false;
             continue;
         }
         }
-        pn += rc->n;
-        if (cond == 0xE || rc->kind >= K_CONST) px += rc->extra;   // conditional: added inside
+        if ((cond == 0xE || rc->kind >= K_CONST) && rc->kind != K_MUL && rc->kind != K_MULL)
+            px += rc->extra;                    // conditional: added inside; MUL: in tmul
+        if (data || rc->kind == K_MUL || rc->kind == K_MULL) T_CZERO = false;   // the stub / tmul added to the credit
+        tpost(rc->n, data);
     }
-    if (fall) { flush(); exit_to(0xE, end); }
+    if (fall) { tseg(0); flush(); exit_to(0xE, end); }
     for (int i = 0; i < nmiss && !ovf; i++) {                    // miss exits
         cb[miss[i].at] = b_word(0xE, miss[i].at, cn);
         if (miss[i].n) E(0xE28AA000 | miss[i].n);
@@ -1146,6 +1389,17 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         for (u32 i = 0; i < nsrc; i++) E(s[i]);
     }
     if (ovf || maxc >= CAP) return false;
+#ifdef ODSI_DEV
+    if (gba_xldump && key == gba_xldump) {
+        gba_xldump = 0;
+        TRAPLOG("XLDUMP", "key=%08lx words=%lu code_at=%08lx", (unsigned long)key, (unsigned long)cn, (unsigned long)(uintptr_t)cb);
+        for (u32 w = 0; w < cn; w += 8) {
+            char line[100]; int o = 0;
+            for (u32 k = w; k < w + 8 && k < cn; k++) o += snprintf(line + o, sizeof(line) - o, "%08lx ", (unsigned long)cb[k]);
+            TRAPLOG("XLD", "%04lx %s", (unsigned long)w, line);
+        }
+    }
+#endif
     b->code = cb;
     b->src = cb + code_words;
     b->nsrc = (u16)(rom ? 0 : (end - start));                    // bytes to compare
@@ -1182,7 +1436,8 @@ static void emit_stubs(void)
         stub_ld[am[i]] = cb + cn; emit_stub(true, am[i]);
         stub_st[am[i]] = cb + cn; emit_stub(false, am[i]);
     }
-    rstub = cb + cn; emit_rstub();
+    rstub = cb + cn; emit_rstub(false);
+    rstub_ld = cb + cn; emit_rstub(true);
 }
 
 __attribute__((long_call, noinline)) static void arena_reset(void)
@@ -1226,6 +1481,13 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
 typedef u32 (*ablock_fn)(gba_t *g);
 typedef u32 (*tentry_fn)(gba_t *g, u32 *code);
 static u32 exit_pc[16], exit_n[16];
+static u8 xl_epoch;
+#ifdef ODSI_DEV
+u32 gba_xlverify;                       // XLVERIFY: re-run every native block in the interpreter, compare
+u32 gba_xldump;                         // XLDUMP key: log the native code of that block (first translation)
+u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc);
+static u32 xv_bad;
+#endif                             // g->t_epoch the translations were made for
 
 static inline u32 hslot(u32 key) { return ((key >> 1) ^ (key >> 13)) & ((1u << A_HASH_BITS) - 1); }
 // 2-way sets (adjacent entries). Way 0 = most recently used. Measured on
@@ -1335,6 +1597,10 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 {
     u32 tn = 0, tx = 0, t = key & 1, pc = key & ~1u;
     u8 ph_in = g->phase;
+    if (__builtin_expect(g->t_epoch != xl_epoch, 0)) {          // WAITCNT changed: costs are in the code
+        xl_epoch = g->t_epoch;
+        arena_reset();
+    }
     g->phase = GBA_PH_XL;
 #ifdef XL_PROF
     u32 ta = cpuGetTiming();
@@ -1372,6 +1638,12 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         u32 tb = cpuGetTiming();
 #endif
         g->phase = GBA_PH_NATIVE;
+        g->pf_live = b->pflive;
+        if (g->on_trace) g->on_trace(g->ctx, 5, pc | t, (u32)(g->cycles + g->ins_pending + tn + tx), 0);   // start cycle
+#ifdef ODSI_DEV
+        u32 xv_r[16], xv_nzcv = g->nzcv, xv_cpsr = g->cpsr; u8 xv_pfc = g->pf_c, xv_ns = g->t_nseq;
+        if (gba_xlverify) memcpy(xv_r, g->r, sizeof(xv_r));
+#endif
         if (b->fixed) {
             tentry_fn te = (tentry_fn)(uintptr_t)tx_entry;
             asm volatile("" : "+r"(te));                         // indirect call (ARM)
@@ -1386,6 +1658,27 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         jita_stats.nat_t += cpuGetTiming() - tb;
 #endif
         u32 v = g->jit_dyn_n, n = v & 0xFFFF;
+#ifdef ODSI_DEV
+        if (gba_xlverify && n) {
+            u32 pr[16], p_nzcv = g->nzcv, p_cpsr = g->cpsr; u8 p_pfc = g->pf_c, p_ns = g->t_nseq;
+            memcpy(pr, g->r, sizeof(pr));
+            u64 c_cyc = g->cycles, c_ins = g->instructions; u32 c_tp = g->tick_pending, c_ip = g->ins_pending;
+            u32 c_brk = g->brk, c_mw = g->mem_writes, c_ep = g->epoch, c_ne = g->next_event;
+            memcpy(g->r, xv_r, sizeof(xv_r)); g->nzcv = xv_nzcv; g->cpsr = xv_cpsr; g->pf_c = xv_pfc; g->t_nseq = xv_ns;
+            u32 epc = 0;
+            u32 cyc = gba_verify_steps(g, pc, t, n, &epc);
+            bool bad = cyc != n + (v >> 16) || epc != npc || g->pf_c != p_pfc;
+            if (b->store && epc != npc) bad = false;              // re-run read the block's own writes: other path
+            if (!b->store) for (int k = 0; k < 15 && !bad; k++) bad = g->r[k] != pr[k];
+            if (bad && xv_bad++ < 40)
+                TRAPLOG("XL_VERIFY", "key=%08lx n=%lu native_cyc=%lu interp_cyc=%lu npc=%08lx ipc=%08lx pfc=%u/%u r0=%08lx/%08lx chain=%d",
+                        (unsigned long)(pc | t), (unsigned long)n, (unsigned long)(n + (v >> 16)), (unsigned long)cyc,
+                        (unsigned long)npc, (unsigned long)epc, p_pfc, g->pf_c, (unsigned long)pr[0], (unsigned long)g->r[0], chain);
+            memcpy(g->r, pr, sizeof(pr)); g->nzcv = p_nzcv; g->cpsr = p_cpsr; g->pf_c = p_pfc; g->t_nseq = p_ns;
+            g->cycles = c_cyc; g->instructions = c_ins; g->tick_pending = c_tp; g->ins_pending = c_ip;
+            g->brk = c_brk; g->mem_writes = c_mw; g->epoch = c_ep; g->next_event = c_ne;
+        }
+#endif
         if (!n) break;                                           // first instruction missed
         tn += n; tx += v >> 16;
         if (g->on_trace) g->on_trace(g->ctx, 3, pc | t, n, v >> 16);

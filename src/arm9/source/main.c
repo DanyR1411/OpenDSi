@@ -320,6 +320,14 @@ static void autorun_one(const char *line)
         play_wifi_off = true;
     else if (!strcmp(line, "WIFIOFF OFF"))
         play_wifi_off = false;
+    else if (!strncmp(line, "XLDUMP ", 7)) {
+        extern u32 gba_xldump;
+        gba_xldump = (u32)strtoul(line + 7, NULL, 16);
+    }
+    else if (!strcmp(line, "XLVERIFY")) {
+        extern u32 gba_xlverify;
+        gba_xlverify = 1;
+    }
     else if (!strcmp(line, "MAINSTACK")) {
         extern bool gba_main_stack;
         gba_main_stack = true;

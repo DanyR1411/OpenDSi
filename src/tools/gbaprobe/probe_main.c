@@ -234,7 +234,7 @@ static void on_insn(void *ctx, u32 pc, u32 op, u32 cpsr)
         prof_hist[((cpsr >> 5) & 1) << 24 | (pc >> 24 & 15) << 20 | (pc >> 6 & 0xFFFFF)]++;
     if (p->g->frames == trace_frame && trace_left) {
         trace_left--;
-        printf("TR pc=%08x op=%08x cpsr=%08x r13=%08x r14=%08x r0=%08x\n", pc, op, cpsr, p->g->r[13], p->g->r[14], p->g->r[0]);
+        printf("TR pc=%08x op=%08x cpsr=%08x r13=%08x r14=%08x r0=%08x cyc=%llu pfc=%u\n", pc, op, cpsr, p->g->r[13], p->g->r[14], p->g->r[0], (unsigned long long)(p->g->cycles + p->g->ins_pending), p->g->pf_c);
     }
 }
 

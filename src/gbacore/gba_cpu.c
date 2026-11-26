@@ -84,7 +84,7 @@ void gba_reset(gba_t *g)
     IO16(g, 0x000) = 0x0080;   // DISPCNT after BIOS boot: forced blank on (GBATEK)
     g->halted = false;
     gba_timing_update(g);
-    g->pf_n = g->pf_p = 0; g->t_nseq = 1;
+    g->pf_c = 0; g->t_nseq = 1;
     gba_bios_init(g);
 }
 
@@ -373,14 +373,17 @@ static u32 do_swi(gba_t *g, u32 num, u32 pc, u32 next, u32 op)
 // already fetched. A store into them changes memory but not what runs
 // (GBATEK; Monomyth's "Inst Prefetch" check). Save the old opcodes; the
 // fetch uses them (g->brk routes the next fetches through the slow path).
+__attribute__((noinline, cold)) static void pipe_save(gba_t *g, u32 lo, bool thumb)
+{
+    if (g->pipe_n) return;
+    for (int k = 0; k < 2; k++)
+        g->pipe_op[k] = thumb ? gba_read16(g, lo + 2 * k) : gba_read32(g, lo + 4 * k);
+    g->pipe_pc = lo; g->pipe_n = 2; g->brk = 1;
+}
 static inline void pipe_guard(gba_t *g, u32 pc, u32 a, u32 len, bool thumb)
 {
     u32 unit = thumb ? 2 : 4, lo = pc + unit;
-    if (__builtin_expect(a + len > lo && a < lo + 2 * unit, 0) && !g->pipe_n) {
-        for (int k = 0; k < 2; k++)
-            g->pipe_op[k] = thumb ? rd16(g, lo + 2 * k) : rd32(g, lo + 4 * k);
-        g->pipe_pc = lo; g->pipe_n = 2; g->brk = 1;
-    }
+    if (__builtin_expect(a - lo + len - 1 < 2 * unit + len - 1, 0)) pipe_save(g, lo, thumb);
 }
 static inline u32 pipe_fetch(gba_t *g, u32 pc, u32 op, bool thumb)
 {
@@ -890,7 +893,7 @@ static inline u32 iprof_cidx(u32 c)
 #define IPROF(p) do { } while (0)
 #define IPCAUSE(v) do { } while (0)
 #endif
-#define TCYC(n) do { GBA_CYC(g, (n)); bud -= (s32)(n); } while (0)
+#define TCYC(n) do { u32 tc_ = (n); GBA_CYC(g, tc_); bud -= (s32)tc_; } while (0)   // n once (timing calls)
 GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
 {
     u32 pc = st->pc, left = st->left, valid_block = st->valid_block;
@@ -1176,7 +1179,12 @@ fn_out:
 }
 
 #undef TCYC
-GBA_HOT static void run_arm(gba_t *g, rstate_t *st)
+// Main RAM (not ITCM): ARM code is mostly translated (IWRAM mixer, LDM/STM);
+// the timing model made both interpreter loops too big for ITCM together.
+#ifdef ARM9
+__attribute__((target("arm"), noinline))
+#endif
+static void run_arm(gba_t *g, rstate_t *st)
 {
     u32 pc = st->pc, left = st->left, valid_block = st->valid_block;
     fwin_t fw = st->fw;
@@ -1251,6 +1259,27 @@ fn_out:
     st->valid_block = valid_block;
     st->fw = fw;
 }
+
+#ifdef ODSI_DEV
+// DEV (XLVERIFY): interpret exactly n instructions from pc (no translator,
+// no spin skip) and return the cycles they took; *end_pc = next pc.
+u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc)
+{
+    gba_fold(g);
+    u64 c0 = g->cycles, i0 = g->instructions;
+    fwin_t fw = { 0 };
+    rstate_t st = { pc, 0, 0, fw, ~0ull, true, false };
+    for (int guard = 0; guard < 64 && g->instructions - i0 < n; guard++) {
+        g->brk = 0;
+        st.left = n - (u32)(g->instructions - i0);
+        if (thumb) run_thumb(g, &st); else run_arm(g, &st);
+        gba_fold(g);
+        thumb = (g->cpsr & F_T) != 0;
+    }
+    *end_pc = st.pc;
+    return (u32)(g->cycles - c0);
+}
+#endif
 
 GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
 {

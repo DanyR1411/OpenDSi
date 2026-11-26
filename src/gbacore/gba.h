@@ -48,6 +48,12 @@ typedef struct gba_s {
     // --- CPU ---
     u32 r[16];
     u32 cpsr;
+    // Memory timing (gba_timing.h): costs per region, prefetch buffer state.
+    u8 tn16[16], ts16[16], tn32[16], ts32[16];
+    u8 pf_en, pf_c, t_nseq;   // prefetch on; credit = halfwords ready * S16 + cycles into the next one; next fetch N
+    u8 pf_live;            // translator: running block is Game Pak code with prefetch (stubs update pf_c)
+    u8 pf_cap0, pf_nx0, t_reg, t_epoch;   // WS0: credit cap 8*S16, N16-S16; stub scratch; WAITCNT changes
+    u8 tns16[16];          // N16 + S16 per region (Thumb pipeline refill)
     u32 spsr;
     u32 bios_last;         // last BIOS fetch: what a BIOS read returns from outside the BIOS
     u32 nzcv;              // GBA NZCV in bits 31-28 (authoritative; cpsr flags are
@@ -148,9 +154,6 @@ typedef struct gba_s {
     // the slot), bits 0-3 = state: 1..XL_HOT taken-branch count, XL_NEVER: do
     // not call the translator, XL_RUN: a block exists, call it.
     u8 xl_hot[2048];       // 2 KB: 1 KB lost translated targets to collisions (Lazarus 55.0 -> 55.9 fps)
-    // Memory timing (gba_timing.h): costs per region, prefetch buffer state.
-    u8 tn16[16], ts16[16], tn32[16], ts32[16];
-    u8 pf_en, pf_n, pf_p, t_nseq;
     u8 pipe_n;             // 2: the two fetched opcodes after a store into them (pipe_op)
     u32 pipe_pc, pipe_op[2];   // prefetch on, halfwords ready, cycles into the next one; next fetch N
     u8 xl_thr;             // taken branches before a target is translated (1..13; 0 = XL_HOT)
@@ -233,7 +236,7 @@ static inline void gba_fold(gba_t *g)
 
 // Extra cycles inside an instruction (waits, MUL, BIOS calls): counted and
 // ticked later. Always added after the instruction's last memory access.
-#define GBA_CYC(g, n) do { (g)->cycles += (n); (g)->tick_pending += (n); } while (0)
+#define GBA_CYC(g, n) do { u32 n_ = (n); (g)->cycles += n_; (g)->tick_pending += n_; } while (0)   // n once: it can be a timing call
 
 #define IO16(g, off) (*(u16 *)&(g)->io[(off)])
 

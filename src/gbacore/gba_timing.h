@@ -21,6 +21,14 @@
 
 #include "gba.h"
 
+// Out of line on the DS (one copy in ITCM; inlined into every interpreter
+// handler they overflowed ITCM by 13.7 KB).
+#if defined(ARM9)
+#define GBA_TIMING_FN static GBA_HOT __attribute__((noinline))
+#else
+#define GBA_TIMING_FN static inline
+#endif
+
 static inline bool t_cart(u32 a) { return ((a >> 24) - 8) < 6; }   // Game Pak ROM WS0-WS2
 
 // Recompute the cost tables from WAITCNT (reset and WAITCNT writes).
@@ -38,25 +46,28 @@ static inline void gba_timing_update(gba_t *g)
         case 0xC: case 0xD: n = 1 + first[(w >> 8) & 3]; s = (w & 0x400) ? 2 : 9; w16 = 1; break;
         case 0xE: case 0xF: n = s = 1 + first[w & 3]; break;   // SRAM (8-bit bus)
         }
-        g->tn16[r] = n; g->ts16[r] = s;
+        g->tn16[r] = n; g->ts16[r] = s; g->tns16[r] = (u8)(n + s);
         g->tn32[r] = w16 ? n + s : n;
         g->ts32[r] = w16 ? 2 * s : s;
     }
     g->pf_en = (w >> 14) & 1;
+    g->pf_cap0 = (u8)(8 * g->ts16[8]);
+    g->pf_nx0 = (u8)(g->tn16[8] - g->ts16[8]);
+    g->t_epoch++;
 }
 
 // Prefetch buffer runs for n cycles (CPU off the Game Pak bus). code = pc.
+// State as a credit c = (halfwords ready) * S16 + (cycles into the next
+// one), at most 8 * S16 (buffer full: the prefetcher stops).
 static inline void t_pf_run(gba_t *g, u32 code, u32 n)
 {
-    if (!g->pf_en || !t_cart(code) || g->pf_n >= 8) return;
-    u32 s = g->ts16[(code >> 24) & 15], p = g->pf_p + n, k = g->pf_n;
-    while (p >= s && k < 8) { p -= s; k++; }
-    g->pf_n = (u8)k;
-    g->pf_p = (u8)(k >= 8 ? 0 : p);
+    if (!g->pf_en || !t_cart(code)) return;
+    u32 cap = 8u * g->ts16[(code >> 24) & 15], c = g->pf_c + n;
+    g->pf_c = (u8)(c > cap ? cap : c);
 }
 
 // Opcode fetch at pc (sequential flow). Returns its cost.
-static inline u32 t_fetch(gba_t *g, u32 pc, bool w32)
+GBA_TIMING_FN u32 t_fetch(gba_t *g, u32 pc, bool w32)
 {
     u32 r = (pc >> 24) & 15;
     if (!g->pf_en || !t_cart(pc)) {
@@ -64,32 +75,31 @@ static inline u32 t_fetch(gba_t *g, u32 pc, bool w32)
         g->t_nseq = 0;
         return c;
     }
-    u32 c = 0;
+    u32 s = g->ts16[r], c = 0;
     for (int h = 0; h < (w32 ? 2 : 1); h++) {
-        if (g->pf_n) { g->pf_n--; c += 1; t_pf_run(g, pc, 1); }     // from the buffer
-        else if (g->t_nseq) { c += g->tn16[r]; g->pf_p = 0; g->t_nseq = 0; }
-        else { c += g->ts16[r] - g->pf_p; g->pf_p = 0; }           // waits for the halfword in flight
+        if (g->pf_c >= s) { g->pf_c = (u8)(g->pf_c - s + 1); c += 1; }   // from the buffer (prefetcher reads on)
+        else if (g->t_nseq) { c += g->tn16[r]; g->pf_c = 0; g->t_nseq = 0; }
+        else { c += s - g->pf_c; g->pf_c = 0; }                         // waits for the halfword in flight
     }
     return c;
 }
 
 // Pipeline refill at a branch target: N + S. Empties the prefetch buffer.
-static inline u32 t_branch(gba_t *g, u32 target, bool thumb)
+GBA_TIMING_FN u32 t_branch(gba_t *g, u32 target, bool thumb)
 {
     u32 r = (target >> 24) & 15;
-    g->pf_n = 0; g->pf_p = 0; g->t_nseq = 0;
+    g->pf_c = 0; g->t_nseq = 0;
     return thumb ? g->tn16[r] + g->ts16[r] : g->tn32[r] + g->ts32[r];
 }
 
 // Data access: cnt accesses at a (first N, then S), width 32 or 16/8 bits,
 // plus icyc internal cycles. code = pc of the instruction. Returns the cost.
-static inline u32 t_data(gba_t *g, u32 a, u32 cnt, bool w32, u32 icyc, u32 code)
+GBA_TIMING_FN u32 t_data(gba_t *g, u32 a, u32 cnt, bool w32, u32 icyc, u32 code)
 {
     u32 r = (a >> 24) & 15;
     u32 c = (w32 ? g->tn32[r] : g->tn16[r]) + (cnt - 1) * (w32 ? g->ts32[r] : g->ts16[r]);
     if (t_cart(a)) {                              // Game Pak data: buffer lost, next fetch N
-        g->pf_n = 0; g->pf_p = 0; g->t_nseq = 1;
-        t_pf_run(g, code, 0);
+        g->pf_c = 0; g->t_nseq = 1;
     } else if (g->pf_en && t_cart(code)) {
         t_pf_run(g, code, c + icyc);              // prefetcher reads on
     } else {
@@ -99,7 +109,7 @@ static inline u32 t_data(gba_t *g, u32 a, u32 cnt, bool w32, u32 icyc, u32 code)
 }
 
 // Internal cycles only (MUL, register shift).
-static inline u32 t_icyc(gba_t *g, u32 code, u32 n)
+GBA_TIMING_FN u32 t_icyc(gba_t *g, u32 code, u32 n)
 {
     t_pf_run(g, code, n);
     return n;

@@ -17,10 +17,60 @@ if cmd:
     open(os.path.join(sd, "OpenDSi/autorun.txt"), "w").write(cmd + "\n")
 PY
 pkill -x melonDS 2>/dev/null; sleep 1
+# EMU_DSI=1: DSi mode with the user's own console dumps (BIOS, firmware, a
+# working copy of the NAND; DSI_DUMPS = folder, git-ignored). The SD card is
+# the same emu/sd folder. melonDS rewrites its config on quit: restored after.
+CFG="$HOME/Library/Preferences/melonDS/melonDS.toml"
+if [ "${EMU_DSI:-0}" = 1 ]; then
+    DUMPS="${DSI_DUMPS:-$(dirname "$0")/../../DSI_HARWARE_DUMPS/dsidump_2026-11-26}"
+    DUMPS="$(cd "$DUMPS" && pwd)"
+    WORK="$(cd "$(dirname "$0")/../.." && pwd)/emu/dsi"
+    mkdir -p "$WORK"
+    [ -f "$WORK/nand.bin" ] || cp "$DUMPS/nand.bin" "$WORK/nand.bin"
+    cp "$CFG" "$WORK/melonDS.toml.ds"
+    python3 - "$CFG" "$DUMPS" "$WORK" "$(cd "$EMU_SD" && pwd)" <<'PY'
+import sys, re
+cfg, dumps, work, sd = sys.argv[1:5]
+s = open(cfg).read()
+def setkey(section, key, val):
+    global s
+    m = re.search(r'(?m)^\[' + re.escape(section) + r'\]\n', s)
+    if not m:
+        s += '\n[%s]\n' % section
+        m = re.search(r'(?m)^\[' + re.escape(section) + r'\]\n', s)
+    end = re.search(r'(?m)^\[', s[m.end():])
+    body_end = m.end() + (end.start() if end else len(s) - m.end())
+    body = s[m.end():body_end]
+    line = '%s = %s\n' % (key, val)
+    if re.search(r'(?m)^' + re.escape(key) + r' = ', body):
+        body = re.sub(r'(?m)^' + re.escape(key) + r' = .*\n', line, body)
+    else:
+        body = line + body
+    s = s[:m.end()] + body + s[body_end:]
+q = lambda p: '"%s"' % p
+setkey('Emu', 'ConsoleType', '1')
+setkey('Emu', 'ExternalBIOSEnable', 'true')
+setkey('DSi', 'BIOS9Path', q(dumps + '/bios9i.bin'))
+setkey('DSi', 'BIOS7Path', q(dumps + '/bios7i.bin'))
+setkey('DSi', 'FirmwarePath', q(dumps + '/dsfirmware.bin'))
+setkey('DSi', 'NANDPath', q(work + '/nand.bin'))
+setkey('DSi', 'FullBIOSBoot', 'false')
+setkey('DSi.SD', 'Enable', 'true')
+setkey('DSi.SD', 'FolderSync', 'true')
+setkey('DSi.SD', 'FolderPath', q(sd))
+setkey('DSi.SD', 'ImagePath', q(work + '/dsisd.bin'))
+setkey('DSi.SD', 'ImageSize', '0')
+setkey('DSi.SD', 'ReadOnly', 'false')
+open(cfg, 'w').write(s)
+PY
+fi
 "$MELONDS" "$ROM" >/tmp/melonds_opendsi.log 2>&1 &
 sleep "$SECS"
 screencapture -x "$SHOT" 2>/dev/null
 osascript -e 'quit app "melonDS"' 2>/dev/null
 for i in $(seq 1 20); do pgrep -x melonDS >/dev/null || break; sleep 0.5; done
 pkill -x melonDS 2>/dev/null
+if [ "${EMU_DSI:-0}" = 1 ] && [ -f "$(dirname "$0")/../../emu/dsi/melonDS.toml.ds" ]; then
+    cp "$(dirname "$0")/../../emu/dsi/melonDS.toml.ds" "$CFG"     # back to DS mode
+fi
 true

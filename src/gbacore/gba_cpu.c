@@ -1220,6 +1220,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             // Halt runs in 16-cycle steps. No IRQ flag can change before the
             // next event, so skip the steps up to the event in one call.
             u32 t0 = g->prof_ticks ? g->prof_ticks() : 0;
+            g->phase = GBA_PH_HALT;
             g->in_loop_sync = 1;
             gba_sync(g);
             u32 k = (g->next_event + 15) / 16;
@@ -1241,6 +1242,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
         // these sets g->brk. So the checks above run once per break, not
         // once per instruction (identical result, see check.sh).
         g->brk = 0;
+        g->phase = GBA_PH_INTERP;                       // sampled by the DEV phase profiler
         // After a halt step (its tick may reach the frame limit) the old
         // loop checked the limits again after one instruction: keep that.
         u64 room = max_instructions - g->instructions;

@@ -742,7 +742,7 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
 
 // --------------------------------------------------------- emission -----
 static u32 pn, px;                      // pending counts (since the last flush)
-static struct { u32 at, pc, n, x; } miss[AMAX];
+static struct { u32 at, pc, n, x; } miss[3 * AMAX];   // memory misses + budget-check exits
 static int nmiss;
 static struct { u32 at, cond, idx; } fwd[AMAX];
 static int nfwd;
@@ -782,6 +782,7 @@ static void exit_to(u32 cond, u32 pc)   // counts must be flushed
 
 static void add_miss(u32 pc)            // the next word: branch to the miss exit
 {
+    if (nmiss >= 3 * AMAX) { ovf = true; return; }
     miss[nmiss].at = cn; miss[nmiss].pc = pc; miss[nmiss].n = pn; miss[nmiss].x = px; nmiss++;
     E(0);
 }

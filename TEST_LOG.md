@@ -448,3 +448,6 @@ Result: no return. Exact stop point after the jump: **not measured**. OpenDSi ha
 3. GBA: the interpreter core runs both test ROMs on DSi hardware at 26.1-28.4 fps (0.4.0), bit-exact with the host (CRC on device). Full speed needs native execution (ARCHITECTURE.md 6.2). For play speed the DSi needs native execution (ARM9 runs GBA code, MPU traps I/O). ROM paging exists (64 KB pages, 8 MB cache).
 4. ARM7 exception path is not tested on hardware. When ARM7 stops, there is no remote recovery (seen 2026-11-25: SD + Wi-Fi join at boot). Workaround: no long SD reads during the join.
 5. The test plan names New Super Mario Bros. and Pokémon Unbound. The card has neither. Substitutes: Mario Kart DS, Pokémon Seaglass.
+
+
+**Open lead (04:10, not yet measured on the DSi):** host event histogram for Lazarus (7,000 frames): 30 % of event distances at a sync are under 1,024 cycles (HBlank IRQ/DMA: 2 events per line). A native run is declined when the block's cycle maximum does not fit before the event, and then the interpreter runs to the event. DEV counters `decl_first` / `decl_mcyc` (GBA_JITA_LOSS) are in the build to measure that cost. Possible fix: budget checkpoints inside long straight-line blocks (exit at an instruction boundary), so that a block can start when its first segment fits. The DSi stopped answering after a reboot at 04:02 (needs a power cycle).

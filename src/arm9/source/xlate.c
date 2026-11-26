@@ -73,7 +73,7 @@ typedef struct {
 #endif
 } ablock_t;
 
-typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; u32 coll, evicted; } jita_stats_t;
+typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; u32 coll, evicted; u64 decl_cyc; u32 decl0; } jita_stats_t;
 jita_stats_t jita_stats;
 
 static u32 *arena;
@@ -1358,7 +1358,14 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         u32 lim = avail - used - 1;
         if (left - tn - 1 < lim) lim = left - tn - 1;
         if (lim > CAP) lim = CAP;
-        if (b->maxc > lim) { jita_stats.declined++; break; }
+        if (b->maxc > lim) {
+            jita_stats.declined++;
+#ifdef ODSI_DEV
+            jita_stats.decl_cyc += lim;                          // cycles the interpreter runs instead (to the event)
+            if (chain == 0) jita_stats.decl0++;
+#endif
+            break;
+        }
         g->jit_dyn_lim = (lim - b->maxc) << 16;
         u32 npc;
 #ifdef XL_PROF

@@ -184,6 +184,7 @@ u32 gba_mh_lo, gba_mh_hi;      // MEMHASH2 lo hi: per frame, per region
 u32 gba_iwdump;                // IWDUMP frame
 u32 gba_tr_lo, gba_tr_hi;      // TRACEW lo hi: IRQ/spin/native trace
 u32 gba_iprof_lo, gba_iprof_hi;   // IPROF lo hi
+u32 gba_xl_thr;                // XLHOT n (0 = default)
 // Scripted buttons for device tests (autorun KEYS): "BTN@start[/period*count][:len],..."
 // e.g. "A@1900/40*250:4" = A for 4 frames at 1900, 1940, ... (250 times).
 const char *gba_key_script;
@@ -440,6 +441,9 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
 #endif
     if (gba_jita_on && !jita_init(g))
         TRAPLOG("GBA_JITA", "init_failed=1");
+#ifdef ODSI_DEV
+    if (gba_xl_thr >= 1 && gba_xl_thr <= 13) g->xl_thr = (u8)gba_xl_thr;
+#endif
     memset(g->sram, 0xFF, GBA_SRAM_SIZE);
     g->save_type = (u8)save_type;
     r.last_dispcnt = 0xFFFFFFFF;

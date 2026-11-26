@@ -146,6 +146,7 @@ typedef struct gba_s {
     // the slot), bits 0-3 = state: 1..XL_HOT taken-branch count, XL_NEVER: do
     // not call the translator, XL_RUN: a block exists, call it.
     u8 xl_hot[1024];
+    u8 xl_thr;             // taken branches before a target is translated (1..13; 0 = XL_HOT)
     // Debug trace (DEV/probe): IRQ entries, spin skips, native runs. NULL = off.
     void (*on_trace)(void *ctx, int kind, u32 a, u32 b, u32 c);
 } gba_t;
@@ -163,9 +164,10 @@ static inline bool xl_want(gba_t *g, u32 key)
     if ((v >> 4) != tg) { *c = (u8)(tg << 4 | 1); return false; }   // new owner
     v &= 15;
     if (v == XL_RUN) return true;
-    if (v >= XL_HOT) return false;
+    u32 thr = g->xl_thr ? g->xl_thr : XL_HOT;
+    if (v >= thr) return false;
     *c = (u8)(tg << 4 | (v + 1));
-    return v + 1 == XL_HOT;
+    return v + 1 == thr;
 }
 
 // gba_mem.c

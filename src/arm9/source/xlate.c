@@ -1390,9 +1390,10 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     }
     if (ovf || maxc >= CAP) return false;
 #ifdef ODSI_DEV
-    if (gba_xldump && key == gba_xldump) {
-        gba_xldump = 0;
-        TRAPLOG("XLDUMP", "key=%08lx words=%lu code_at=%08lx", (unsigned long)key, (unsigned long)cn, (unsigned long)(uintptr_t)cb);
+    static int xld_n;
+    if (gba_xldump && key == gba_xldump && xld_n++ < 12) {
+        TRAPLOG("XLDUMP", "key=%08lx words=%lu code_at=%08lx src0=%08lx", (unsigned long)key, (unsigned long)cn, (unsigned long)(uintptr_t)cb,
+                (unsigned long)(thumb ? ((const u16 *)src)[0] : ((const u32 *)src)[0]));
         for (u32 w = 0; w < cn; w += 8) {
             char line[100]; int o = 0;
             for (u32 k = w; k < w + 8 && k < cn; k++) o += snprintf(line + o, sizeof(line) - o, "%08lx ", (unsigned long)cb[k]);
@@ -1670,6 +1671,11 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             bool bad = cyc != n + (v >> 16) || epc != npc || g->pf_c != p_pfc;
             if (b->store && epc != npc) bad = false;              // re-run read the block's own writes: other path
             if (!b->store) for (int k = 0; k < 15 && !bad; k++) bad = g->r[k] != pr[k];
+            if ((pc | t) == gba_xldump && xv_bad < 400) {
+                xv_bad++;
+                TRAPLOG("XL_VK", "key=%08lx n=%lu native=%lu interp=%lu npc=%08lx ipc=%08lx store=%d", (unsigned long)(pc | t), (unsigned long)n,
+                        (unsigned long)(n + (v >> 16)), (unsigned long)cyc, (unsigned long)npc, (unsigned long)epc, b->store);
+            }
             if (bad && xv_bad++ < 40)
                 TRAPLOG("XL_VERIFY", "key=%08lx n=%lu native_cyc=%lu interp_cyc=%lu npc=%08lx ipc=%08lx pfc=%u/%u r0=%08lx/%08lx chain=%d",
                         (unsigned long)(pc | t), (unsigned long)n, (unsigned long)(n + (v >> 16)), (unsigned long)cyc,

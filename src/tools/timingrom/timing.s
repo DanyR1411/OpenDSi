@@ -42,6 +42,13 @@ main:
     adds    r3, #4
     cmp     r0, r1
     blo     1b
+    ldr     r0, =0x03002300         @ plot source: nibble pattern
+    ldr     r1, =0x8F0A3C51
+    movs    r2, #16
+2:  str     r1, [r0]
+    adds    r0, #4
+    subs    r2, #1
+    bne     2b
     movs    r7, #0                  @ test index (pass 1: + 32)
     ldr     r6, =tests
 next_test:
@@ -83,6 +90,19 @@ pass_end:
     movs    r7, #32
     b       next_test
 done:
+    ldr     r0, =0x02030000         @ checksum of the plot output -> 0x030000F8
+    movs    r1, #0
+    movs    r2, #64
+3:  ldr     r3, [r0]
+    adds    r1, r1, r3
+    lsls    r3, r1, #5
+    lsrs    r1, r1, #27
+    orrs    r1, r3
+    adds    r0, #4
+    subs    r2, #1
+    bne     3b
+    ldr     r0, =0x030000F8
+    str     r1, [r0]
     ldr     r0, =0x030000FC
     ldr     r1, =0x600DF00D
     str     r1, [r0]                @ end marker
@@ -106,6 +126,7 @@ tests:
     .word t_lit_data + 1, t_hireg + 1, t_io + 1, t_long + 1
     .word 0x03001000 + (r_arm2 - ram_code)
     .word t_fwd + 1
+    .word 0x03001000 + (r_plotw - ram_code)
     .word 0
 
 @ ---- Thumb tests in ROM (each: 40-iteration loop) ----
@@ -408,6 +429,71 @@ r_arm2:
 arm_leaf:
     add     r3, r3, #1
     bx      lr
+    .ltorg
+@ 4-bit pixel plot (stack argument, MLA, register-shifted ops, EWRAM bytes)
+r_plotw:
+    stmfd   sp!, {r4, lr}
+    mov     r0, #0
+    mov     r1, #0
+    ldr     r2, =0x03002300
+    mov     r3, #16
+    mov     r4, #4
+    str     r4, [sp, #-4]!
+    bl      r_plot
+    add     sp, sp, #4
+    ldmfd   sp!, {r4, lr}
+    bx      lr
+r_plot:
+    stmfd   sp!, {r4-r11, lr}
+    mov     r7, r1
+    sub     sp, sp, #4
+    ldr     r11, [sp, #40]
+    ldr     r12, =plot_desc
+    add     r11, r11, r7
+    cmp     r7, r11
+    ldr     r6, [r12]
+    ldr     r1, [r12, #4]
+    add     r5, r3, r0
+    bcs     9f
+    mov     r9, r0
+    mov     r10, r2
+    mov     r8, #240
+    str     r1, [sp]
+1:  cmp     r9, r5
+    ldr     r1, [r10], #4
+    bcs     8f
+    ldr     r0, [sp]
+    mov     r4, r7, lsl #2
+    and     r4, r4, #28
+    mov     r3, r7, lsr #3
+    mla     r0, r3, r0, r4
+    mov     r2, r9
+    mov     r4, r0
+2:  ands    lr, r1, #15
+    beq     3f
+    mov     r3, r2, lsr #1
+    mov     r0, r2, lsr #3
+    and     r3, r3, #3
+    add     r3, r3, r0, lsl #5
+    add     r3, r3, r4
+    ldrb    r0, [r6, r3]
+    mov     r12, r2, lsl #2
+    and     r12, r12, #4
+    and     r0, r0, r8, asr r12
+    orr     r0, r0, lr, lsl r12
+    strb    r0, [r6, r3]
+3:  add     r2, r2, #1
+    cmp     r5, r2
+    mov     r1, r1, lsr #4
+    bne     2b
+8:  add     r7, r7, #1
+    cmp     r11, r7
+    bne     1b
+9:  add     sp, sp, #4
+    ldmfd   sp!, {r4-r11, lr}
+    bx      lr
+plot_desc:
+    .word   0x02030000, 0x00000100
     .ltorg
     .align 2
 ram_code_end:

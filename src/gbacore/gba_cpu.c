@@ -420,17 +420,19 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
     // MUL / MLA
     if ((op & 0x0FC000F0) == 0x00000090) {
         int rd = (op >> 16) & 15, rn = (op >> 12) & 15, rs = (op >> 8) & 15, rm = op & 15;
+        u32 m = t_mul_m(g->r[rs], true);                      // from the operand (Rs may be Rd)
         u32 r = g->r[rm] * g->r[rs];
         if (op & (1 << 21)) r += g->r[rn];
         g->r[rd] = r;
         if (op & (1 << 20)) set_nz(g, r);
-        GBA_CYC(g, t_icyc(g, pc, t_mul_m(g->r[rs], true) + ((op >> 21) & 1)));
+        GBA_CYC(g, t_icyc(g, pc, m + ((op >> 21) & 1)));
         return next;
     }
     // UMULL / UMLAL / SMULL / SMLAL
     if ((op & 0x0F8000F0) == 0x00800090) {
         int hi = (op >> 16) & 15, lo = (op >> 12) & 15, rs = (op >> 8) & 15, rm = op & 15;
         u64 r;
+        u32 m = t_mul_m(g->r[rs], op & (1 << 22));            // from the operand (Rs may be RdLo/RdHi)
         if (op & (1 << 22)) r = (u64)((int64_t)(s32)g->r[rm] * (s32)g->r[rs]);
         else r = (u64)g->r[rm] * g->r[rs];
         if (op & (1 << 21)) r += ((u64)g->r[hi] << 32) | g->r[lo];
@@ -438,7 +440,7 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
         g->r[hi] = (u32)(r >> 32);
         if (op & (1 << 20))
             g->nzcv = (g->nzcv & ~(F_N | F_Z)) | ((r >> 63) ? F_N : 0) | (r ? 0 : F_Z);
-        GBA_CYC(g, t_icyc(g, pc, t_mul_m(g->r[rs], op & (1 << 22)) + 1 + ((op >> 21) & 1)));
+        GBA_CYC(g, t_icyc(g, pc, m + 1 + ((op >> 21) & 1)));
         return next;
     }
     // SWP / SWPB

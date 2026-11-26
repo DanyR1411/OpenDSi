@@ -50,6 +50,9 @@ def setkey(section, key, val):
 q = lambda p: '"%s"' % p
 setkey('Emu', 'ConsoleType', '1')
 setkey('Emu', 'ExternalBIOSEnable', 'true')
+setkey('DS', 'BIOS9Path', q(dumps + '/bios9.bin'))
+setkey('DS', 'BIOS7Path', q(dumps + '/bios7.bin'))
+setkey('DS', 'FirmwarePath', q(dumps + '/dsfirmware.bin'))
 setkey('DSi', 'BIOS9Path', q(dumps + '/bios9i.bin'))
 setkey('DSi', 'BIOS7Path', q(dumps + '/bios7i.bin'))
 setkey('DSi', 'FirmwarePath', q(dumps + '/dsfirmware.bin'))

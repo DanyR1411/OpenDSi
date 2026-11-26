@@ -10,7 +10,7 @@ CLEAN=1 AUTORUN="${EXTRA:+$EXTRA
 GBAPROBE 61 /roms/gba/timing.gba" src/tools/emu_run.sh src/OpenDSi.nds 120 /dev/null
 python3 - "$S/host.bin" emu/sd/OpenDSi/iwram.bin <<'PY'
 import struct,sys
-names="empty ldr_iw ldr_ew ldr_rom str pushpop mul shiftreg literal call ldmstm cond thumb_iw thumb_ew arm_iw arm_ew halfbyte rom_ldm lit_data hireg io long arm2 fwd".split()
+names="empty ldr_iw ldr_ew ldr_rom str pushpop mul shiftreg literal call ldmstm cond thumb_iw thumb_ew arm_iw arm_ew halfbyte rom_ldm lit_data hireg io long arm2 fwd plot".split()
 H=open(sys.argv[1],'rb').read(); D=open(sys.argv[2],'rb').read()
 bad=0
 for p in (0, 1):
@@ -18,6 +18,6 @@ for p in (0, 1):
     for n,a,b in zip(names,h,d):
         if a!=b: bad+=1
         print(f"{'hblank ' if p else ''}{n:10s} host={a:6d} dsi={b:6d} {'OK' if a==b else 'DIFF %+d'%(b-a)}")
-print("marker", hex(struct.unpack_from('<I',D,0xFC)[0]))
+print("marker", hex(struct.unpack_from('<I',D,0xFC)[0]), "plot sum host", hex(struct.unpack_from('<I',H,0xF8)[0]), "dsi", hex(struct.unpack_from('<I',D,0xF8)[0]))
 print("ALL EXACT" if not bad else f"{bad} DIFF")
 PY

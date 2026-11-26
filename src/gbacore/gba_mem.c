@@ -330,6 +330,8 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
 
 GBA_HOT void gba_sync(gba_t *g)
 {
+    u8 ph = g->phase;
+    g->phase = GBA_PH_SYNC;                 // DEV phase profiler: events (lines, timers, DMA, sound, IRQ)
     g->brk = 1;
     gba_fold(g);
     if (g->tick_pending) {
@@ -338,6 +340,7 @@ GBA_HOT void gba_sync(gba_t *g)
         gba_tick(g, p);
     }
     g->next_event = gba_event_dist(g);
+    g->phase = ph;
 }
 
 GBA_HOT bool gba_irq_pending(gba_t *g)
@@ -523,8 +526,15 @@ static inline bool bios_locked(const gba_t *g, u32 a)
     return (a >> 24) == 0 && a < 0x4000 && g->r[15] >= 0x4000 + 8;
 }
 
+#if defined(ODSI_IPROF) && defined(ARM9)
+u32 gba_bus_cnt[2][16];                                       // IPROF: slow-path accesses [write][region]
+#define BUSCNT(w, a) (gba_bus_cnt[w][((a) >> 24) & 15]++)
+#else
+#define BUSCNT(w, a) do { } while (0)
+#endif
 GBA_HOT u8 gba_read8(gba_t *g, u32 a)
 {
+    BUSCNT(0, a);
     if (bios_locked(g, a)) return (u8)(g->bios_last >> ((a & 3) * 8));
     if (rom_addr(a)) {
         u32 o = a & 0x01FFFFFF;
@@ -548,6 +558,7 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
 
 GBA_HOT u16 gba_read16(gba_t *g, u32 a)
 {
+    BUSCNT(0, a);
     if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)
         return save_read8(g, a) * 0x0101;
     a &= ~1u;
@@ -575,6 +586,7 @@ GBA_HOT u16 gba_read16(gba_t *g, u32 a)
 
 GBA_HOT u32 gba_read32(gba_t *g, u32 a)
 {
+    BUSCNT(0, a);
     if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)
         return save_read8(g, a) * 0x01010101u;
     a &= ~3u;
@@ -583,6 +595,7 @@ GBA_HOT u32 gba_read32(gba_t *g, u32 a)
 
 GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
 {
+    BUSCNT(1, a);
     g->mem_writes++;
     switch (a >> 24) {
     case 0x02: g->ewram[a & 0x3FFFF] = v; return;
@@ -619,6 +632,7 @@ GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
 
 GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
 {
+    BUSCNT(1, a);
     g->mem_writes++;
     if ((a >> 24) == 0x0E || (a >> 24) == 0x0F) {
         save_write8(g, a, (u8)(v >> ((a & 1) * 8)));
@@ -648,6 +662,7 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
 
 GBA_HOT void gba_write32(gba_t *g, u32 a, u32 v)
 {
+    BUSCNT(1, a);
     g->mem_writes++;
     if ((a >> 24) == 0x0E || (a >> 24) == 0x0F) {
         save_write8(g, a, (u8)(v >> ((a & 3) * 8)));

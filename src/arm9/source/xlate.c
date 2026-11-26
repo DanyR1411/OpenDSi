@@ -33,6 +33,9 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
+u32 gba_xlnolink;
+#else
+#define gba_xlnolink 0
 #endif
 
 #define OFF_NZCV ((u32)offsetof(gba_t, nzcv))
@@ -52,6 +55,8 @@ extern u32 gba_xldump;
 #define OFF_TNS16 ((u32)offsetof(gba_t, tns16))
 #define OFF_XVJ ((u32)offsetof(gba_t, xvj_ptr))
 #define OFF_XLLO ((u32)offsetof(gba_t, xl_lo))
+#define OFF_XLSLOT ((u32)offsetof(gba_t, xl_slot))
+#define OFF_MW ((u32)offsetof(gba_t, mem_writes))
 #define OFF_XLHI ((u32)offsetof(gba_t, xl_hi))
 #define OFF_XVJEND ((u32)offsetof(gba_t, xvj_end))
 _Static_assert(offsetof(gba_t, tns16) + 16 < 4096 && offsetof(gba_t, pf_c) < 4096, "timing offsets");
@@ -84,6 +89,7 @@ typedef struct {
     u8 bad, store, itcm;               // itcm: 1 = in ITCM, 2 = no room
     u8 fixed;                          // Thumb: fixed mapping, entered via tx_entry
     u8 pflive;                         // Game Pak code with prefetch: stubs keep the credit
+    u32 *lent;                         // linked entry (budget check for the first segment), NULL: not linkable
     u16 nwords;                        // arena words (code, literals, source copy): FIFO eviction
 #ifdef ODSI_DEV
     u32 runs, insns;
@@ -746,6 +752,11 @@ static u32 *epi_abs;                    // shared exit (fixed-mapping Thumb bloc
 // LR -> r9. One shared entry/exit loads/stores them, so a block holds only
 // its body (TEST_LOG 1n: per-block prologue/epilogue made blocks ~170 words).
 static u32 *tx_entry, *tx_exit;
+// Link slots in use (to unlink on eviction).
+#define XL_SLOTS 8192
+static u32 *slot_list[XL_SLOTS];
+static u32 nslots;
+
 
 static void flush(void)
 {
@@ -825,7 +836,24 @@ static void trefill(u32 cond, u32 t)
     E(0xE3A0E000);                               // mov lr, #0
     E((cond << 28) | 0x05CCE000 | OFF_PFC);      // strb<cond> lr, [r12, #pf_c]
 }
-static void exit_branch(u32 cond, u32 t) { trefill(cond, t); exit_to(cond, t); }
+// Exit to a known target through a link slot (Thumb Game Pak blocks): the
+// slot holds the shared exit until the runtime links it to the target's
+// linked entry. The exit stores the address of its 'ldr pc' in g->xl_slot.
+static bool T_LINK;
+static bool xl_link_on = true;          // emit link slots and linked entries (Thumb Game Pak blocks)
+static void exit_link(u32 t)
+{
+    if (!T_LINK) { exit_to(0xE, t); return; }
+    ldr_const(0xE, SA, t);                       // r11 = target (for the shared exit)
+    E(0xE1A0E00F);                               // mov lr, pc        (= address of the ldr pc below)
+    E(0xE58CE000 | OFF_XLSLOT);                  // str lr, [r12, #xl_slot]
+    ldr_const(0xE, 15, (u32)(uintptr_t)tx_exit); // ldr pc, [pc, #slot]
+}
+static void exit_branch(u32 cond, u32 t)
+{
+    trefill(cond, t);
+    if (cond == 0xE && T_LINK) exit_link(t); else exit_to(cond, t);
+}
 
 // Refill to the Thumb target in r11 (BX, POP {pc}): table lookup.
 static void trefill_dyn(void)
@@ -1296,8 +1324,56 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     if (to_itcm) { cb = itcm_base + itcm_used; climit = itcm_used + 8 < itcm_words ? itcm_words - itcm_used - 8 : 0; }
     else { cb = arena + aused; climit = evict_pos - aused - 8; }   // 8 words slack: live code behind evict_pos
     cn = 0; nlit = 0; ovf = false; nmiss = 0; nfwd = 0; pn = px = 0;
+    // Budget segments: a check point at the block start, at every label and
+    // whenever the worst case since the last one would pass XL_SEG cycles.
+    // A check exits (before the record, exact) if used + segment bound > lim.
+    static u8 seg_cp[AMAX];
+    static u16 seg_b[AMAX];
+    {
+        u32 run = 0; int last = 0;
+        for (int i = 0; i < nr; i++) {
+            u32 w = rec_w(&rec[i]);
+            bool cp = i == 0 || target[i] || run + w > XL_SEG;
+            seg_cp[i] = cp;
+            if (cp) { if (i) seg_b[last] = (u16)run; last = i; run = 0; }
+            run += w;
+        }
+        seg_b[last] = (u16)run;
+    }
+    bool has_store = false;
+    for (int i = 0; i < nr; i++) {
+        const rec_t *q = &rec[i];
+        if (((q->kind == K_LDST || q->kind == K_HALF) && !(q->op & (1 << 20))) || q->kind == K_PUSH || q->kind == K_STM ||
+            (q->kind == K_AMULTI && !(q->op & (1 << 20)))) has_store = true;
+    }
+    u32 seg_b0 = seg_b[0], body_at = 0;
+    T_LINK = false;
+    b->lent = NULL;
     if (thumb) {
         epi_abs = tx_exit;                                   // body only (shared entry/exit)
+        if (rom && xl_link_on) {
+            // Linked entry: budget for the first segment, else leave before the block.
+            b->lent = cb + cn;
+            E(0xE08AB80A);                                   // add r11, r10, r10, lsl #16
+            if (seg_b0 < 256) E(0xE28BB800 | seg_b0);        // add r11, r11, #bound << 16
+            ldr_g(SB, OFF_DL);                               // ldr lr, [r12, #jit_dyn_lim]
+            E(0xE04EB00B);                                   // sub r11, lr, r11
+            E(0xE1A0BFAB);                                   // mov r11, r11, lsr #31
+            E(0xE08FF10B);                                   // add pc, pc, r11, lsl #2
+            E(0xE1A00000);                                   // nop
+            u32 bfit = cn; E(0);                             // fits
+            exit_to(0xE, start);                             // no: leave before the block
+            cb[bfit] = b_word(0xE, bfit, cn);
+            E(0xE3A0E000);                                   // mov lr, #0
+            str_g(0xE, SB, OFF_XLSLOT);                      // xl_slot = 0: the slot that led here is used up
+            if (has_store) {                                 // spin-skip guard (xlate_enter does it for unlinked runs)
+                ldr_g(SB, OFF_MW);
+                E(0xE28EE001);                               // add lr, lr, #1
+                str_g(0xE, SB, OFF_MW);
+            }
+            body_at = cn;
+            T_LINK = true;
+        }
     } else {
         epi_abs = NULL;
         E(0xE92D4FF0);                  // push {r4-r11, lr}
@@ -1317,22 +1393,6 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         cb[bbody] = b_word(0xE, bbody, cn);
     }
 
-    // Budget segments: a check point at the block start, at every label and
-    // whenever the worst case since the last one would pass XL_SEG cycles.
-    // A check exits (before the record, exact) if used + segment bound > lim.
-    static u8 seg_cp[AMAX];
-    static u16 seg_b[AMAX];
-    {
-        u32 run = 0; int last = 0;
-        for (int i = 0; i < nr; i++) {
-            u32 w = rec_w(&rec[i]);
-            bool cp = i == 0 || target[i] || run + w > XL_SEG;
-            seg_cp[i] = cp;
-            if (cp) { if (i) seg_b[last] = (u16)run; last = i; run = 0; }
-            run += w;
-        }
-        seg_b[last] = (u16)run;
-    }
     u32 maxc = seg_b[0];                                         // admission: the first segment
     bool store = false, fall = true;
     for (int i = 0; i < nr && !ovf; i++) {
@@ -1455,7 +1515,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         if (data || rc->kind == K_MUL || rc->kind == K_MULL) T_CZERO = false;   // the stub / tmul added to the credit
         tpost(rc->n, data);
     }
-    if (fall) { tseg(0); flush(); exit_to(0xE, end); }
+    if (fall) { tseg(0); flush(); exit_link(end); }
     for (int i = 0; i < nmiss && !ovf; i++) {                    // miss exits
         cb[miss[i].at] = b_word(0xE, miss[i].at, cn);
         if (miss[i].n) E(0xE28AA000 | miss[i].n);
@@ -1489,7 +1549,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         }
     }
 #endif
-    b->code = cb;
+    b->code = cb + body_at;
     b->src = cb + code_words;
     b->nsrc = (u16)(rom ? 0 : (end - start));                    // bytes to compare
     b->maxc = (u16)maxc;
@@ -1536,6 +1596,7 @@ static void emit_stubs(void)
 
 __attribute__((long_call, noinline)) static void arena_reset(void)
 {
+    nslots = 0;                                              // all code goes: no links
     aused = 0;
     memset(atab, 0, sizeof(ablock_t) << A_HASH_BITS);
     if (xg) memset(xg->xl_hot, 0, sizeof(xg->xl_hot));
@@ -1582,6 +1643,33 @@ u32 gba_xlverify;                       // XLVERIFY: re-run every native block i
 u32 gba_xldump;                         // XLDUMP key: log the native code of that block (first translation)
 u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc);
 static u32 xv_bad;
+// DEV: why a hook did not run native code, per key (small open table).
+#define XW_N 512
+static struct { u32 key, decl, none, bad; } xw[XW_N];
+static void xw_note(u32 key, int kind)
+{
+    u32 h = (key * 2654435761u) >> 23;
+    for (u32 k = 0; k < 8; k++) {
+        u32 i = (h + k) & (XW_N - 1);
+        if (xw[i].key == key || !xw[i].key) {
+            xw[i].key = key;
+            if (kind == 0) xw[i].decl++; else if (kind == 1) xw[i].none++; else xw[i].bad++;
+            return;
+        }
+    }
+}
+void jita_why_log(void)
+{
+    for (int t = 0; t < 10; t++) {
+        u32 best = 0, bi = 0;
+        for (u32 i = 0; i < XW_N; i++) { u32 v = xw[i].decl + xw[i].none + xw[i].bad; if (v > best) { best = v; bi = i; } }
+        if (!best) break;
+        TRAPLOG("XL_WHY", "key=%08lx declined=%lu no_block=%lu bad=%lu", (unsigned long)xw[bi].key,
+                (unsigned long)xw[bi].decl, (unsigned long)xw[bi].none, (unsigned long)xw[bi].bad);
+        xw[bi].decl = xw[bi].none = xw[bi].bad = 0;
+    }
+    memset(xw, 0, sizeof(xw));
+}
 #define XVJ_N 4096
 static u32 xvj_buf[3 * XVJ_N], xvj_fin[XVJ_N];
 static u32 xv_rd(u32 a, u32 w) { return w == 4 ? *(u32 *)a : w == 2 ? *(u16 *)a : *(u8 *)a; }
@@ -1600,6 +1688,19 @@ static inline ablock_t *afind(u32 key)
     return b[0].key == key ? &b[0] : b[1].key == key ? &b[1] : NULL;
 }
 
+static void slots_evict(const u32 *lo, const u32 *hi)
+{
+    u32 k = 0;
+    for (u32 i = 0; i < nslots; i++) {
+        u32 *sl = slot_list[i];
+        if (sl >= lo && sl < hi) continue;                          // the slot itself goes
+        const u32 *t = (const u32 *)(uintptr_t)*sl;
+        if (t >= lo && t < hi) { *sl = (u32)(uintptr_t)tx_exit; continue; }   // its target goes: unlink
+        slot_list[k++] = sl;
+    }
+    nslots = k;
+}
+
 // Room for one more block at aused: evict the oldest chunk(s) ahead.
 static void ensure_room(void)
 {
@@ -1614,6 +1715,7 @@ static void ensure_room(void)
             const u32 *c = atab[i].code;
             if (c && c < chi && c + atab[i].nwords > clo && c >= arena + ring_lo) { atab[i].code = NULL; atab[i].hits = 0; jita_stats.evicted++; }
         }
+        slots_evict(clo, chi);
         evict_pos = hi;
         jita_stats.flushes++;
     }
@@ -1667,17 +1769,6 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 #ifdef ODSI_DEV
     u32 cold = cpuGetTiming() - t0;
     jita_stats.xl_us += cold / (BUS_CLOCK / 1000000);
-    if (ok && b->code && (jita_stats.blocks & 255) == 0) {   // warm-cache cost of the same block
-        ablock_t tmp = *b;
-        u32 keep_used = aused, keep_words = jita_stats.words, keep_blocks = jita_stats.blocks;
-        u32 tw = cpuGetTiming();
-        for (int i = 0; i < 8; i++) { aused = (u32)(b->code - arena); xtranslate(g, key, &tmp, false); }
-        u32 warm = (cpuGetTiming() - tw) / 8;
-        aused = keep_used; jita_stats.words = keep_words; jita_stats.blocks = keep_blocks;
-        // the block itself is rewritten identically in place: still valid
-        TRAPLOG("XL_WARM", "key=%08lx cold_us=%lu warm_us=%lu", (unsigned long)key,
-                (unsigned long)(cold / (BUS_CLOCK / 1000000)), (unsigned long)(warm / (BUS_CLOCK / 1000000)));
-    }
 #endif
     if (!ok) {
         arena_reset();
@@ -1705,10 +1796,16 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #ifdef XL_PROF
     u32 ta = cpuGetTiming();
 #endif
+    u32 *link_slot = NULL;
     for (int chain = 0; chain < 64; chain++) {
         u32 r = pc >> 24;
         if (r < 2 || r == 4 || r > 0xD || (r >= 5 && r <= 7)) break;
+        u32 ev0 = jita_stats.flushes;
         ablock_t *b = get_block(g, pc | t, chain == 0);
+        if (jita_stats.flushes != ev0) link_slot = NULL;           // code was evicted: the slot may be gone
+#ifdef ODSI_DEV
+        if (!b) { ablock_t *e = afind(pc | t); xw_note(pc | t, (e && e->bad) ? 2 : 1); }
+#endif
         if (chain == 0) {                                        // filter state for the hook
             u8 *c = &g->xl_hot[xl_slot(key)];
             u32 tg = xl_tag(key) << 4;
@@ -1727,6 +1824,9 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         if (b->maxc > lim) {
             jita_stats.declined++;
 #ifdef ODSI_DEV
+            xw_note(pc | t, 0);
+#endif
+#ifdef ODSI_DEV
             jita_stats.decl_cyc += lim;                          // cycles the interpreter runs instead (to the event)
             if (chain == 0) jita_stats.decl0++;
 #endif
@@ -1737,6 +1837,16 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #ifdef XL_PROF
         u32 tb = cpuGetTiming();
 #endif
+        if (link_slot && b->lent && !g->on_trace && nslots < XL_SLOTS && !gba_xlnolink
+#ifdef ODSI_DEV
+            && !gba_xlverify
+#endif
+           ) {                                                       // link the previous exit to this block
+            *link_slot = (u32)(uintptr_t)b->lent;
+            slot_list[nslots++] = link_slot;
+        }
+        link_slot = NULL;
+        g->xl_slot = 0;
         g->phase = GBA_PH_NATIVE;
         g->pf_live = b->pflive;
         g->xl_lo = pc; g->xl_hi = b->nsrc ? pc + b->nsrc : pc;     // RAM block: its source range (ROM: empty)
@@ -1762,6 +1872,10 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #ifdef XL_PROF
         jita_stats.nat_t += cpuGetTiming() - tb;
 #endif
+        if (g->xl_slot) {                                             // left through a link slot: its literal
+            u32 ins = *(const u32 *)(uintptr_t)g->xl_slot;            // ldr pc, [pc, #off]
+            link_slot = (u32 *)(uintptr_t)(g->xl_slot + 8 + (ins & 0xFFF));
+        }
         u32 v = g->jit_dyn_n, n = v & 0xFFFF;
 #ifdef ODSI_DEV
         if (gba_xlverify && n && g->frames >= gba_xlverify) {

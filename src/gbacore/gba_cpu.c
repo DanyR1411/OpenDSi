@@ -347,6 +347,8 @@ static void enter_irq(gba_t *g, u32 next_pc)
 // HLE BIOS call. Returns the next PC.
 static u32 do_swi(gba_t *g, u32 num, u32 pc, u32 next, u32 op)
 {
+
+    g->phase = GBA_PH_OTHER;                                   // DEV phase profiler: BIOS calls (HLE)
     g->epoch++;
     g->brk = 1;
     if (g->on_swi)
@@ -863,7 +865,7 @@ typedef struct {
 // only while g->iprof is set by the frontend.
 static inline u32 iprof_idx(u32 p)
 {
-    switch (p >> 24) {
+    switch ((p >> 24) & 0xEF) {                                // bit 28: branch-target cause, same buckets
     case 8: case 9: return (p & 0x1FFFFFF) >> 8;              // ROM: 0 .. 0x1FFFF
     case 3: return 0x20000 + ((p & 0x7FFF) >> 8);             // IWRAM
     case 2: return 0x20080 + ((p & 0x3FFFF) >> 8);            // EWRAM
@@ -877,7 +879,9 @@ static inline u32 iprof_cidx(u32 c)
     if (gba_iprof_win && o < 0x10000) return 0x20481 + (o >> 1);
     return iprof_idx(c);
 }
-#define IPROF(p) do { if (__builtin_expect(g->iprof != NULL, 0)) g->iprof[iprof_cidx(g->iprof_cause)]++; } while (0)
+u64 gba_iprof_cls[4];                                         // interpreted: 0 after a break, 1 after a native exit, 2 other
+#define IPROF(p) do { gba_iprof_cls[g->iprof_cause == 0 ? 0 : (g->iprof_cause >> 28) == 1 ? 2 : 1]++;                \
+                      if (__builtin_expect(g->iprof != NULL, 0)) g->iprof[iprof_cidx(g->iprof_cause)]++; } while (0)
 #define IPCAUSE(v) (g->iprof_cause = (v))
 #else
 #define IPROF(p) do { } while (0)
@@ -1153,6 +1157,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
             // (exit at its head, Lazarus: an event every scanline) must get back
             // into native code. Polling loops: their branch stays interpreted
             // (not translated), so the spin skip still sees it.
+            IPCAUSE(npc | 0x10000000);                      // IPROF: after a taken branch (bucket: its target)
             if (__builtin_expect(jit, 0) && !g->brk && xl_want(g, npc | 1)) {
                 u32 jn, jx;
                 u32 jpc = g->jit_arm(g, npc | 1, g->next_event - g->tick_pending - g->ins_pending, left, &jn, &jx);

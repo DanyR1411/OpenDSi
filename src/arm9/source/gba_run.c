@@ -336,8 +336,20 @@ static void on_frame_body(void *ctx, u32 frame)
         if (f) { fwrite(g->ewram, 1, GBA_EWRAM_SIZE, f); fclose(f); }
     }
 #ifdef ODSI_IPROF
+    if (frame == gba_iprof_hi && gba_iprof_lo) {
+        extern u64 gba_iprof_cls[4];
+        TRAPLOG("IPROF_CLS", "after_break=%llu after_native=%llu other=%llu",
+                (unsigned long long)gba_iprof_cls[0], (unsigned long long)gba_iprof_cls[1], (unsigned long long)gba_iprof_cls[2]);
+        extern u32 gba_bus_cnt[2][16];
+        for (int w = 0; w < 2; w++)
+            TRAPLOG("IPROF_BUS", "%s r2=%lu r3=%lu r4=%lu r5=%lu r6=%lu r7=%lu r8=%lu r9=%lu re=%lu", w ? "write" : "read",
+                    (unsigned long)gba_bus_cnt[w][2], (unsigned long)gba_bus_cnt[w][3], (unsigned long)gba_bus_cnt[w][4],
+                    (unsigned long)gba_bus_cnt[w][5], (unsigned long)gba_bus_cnt[w][6], (unsigned long)gba_bus_cnt[w][7],
+                    (unsigned long)gba_bus_cnt[w][8], (unsigned long)gba_bus_cnt[w][9], (unsigned long)gba_bus_cnt[w][14]);
+    }
+    if (frame == gba_iprof_lo) { extern u64 gba_iprof_cls[4]; extern u32 gba_bus_cnt[2][16]; memset(gba_iprof_cls, 0, sizeof(gba_iprof_cls)); memset(gba_bus_cnt, 0, sizeof(gba_bus_cnt)); }
     if (gba_iprof_lo) {                                 // IPROF lo hi: interpreted pcs in [lo, hi)
-        if (frame == gba_iprof_lo && !g->iprof) g->iprof = calloc(0x20481 + 0x8000, 4);   // ROM / IWRAM / EWRAM / other (iprof_idx)
+        if (frame == gba_iprof_lo && g->iprof) memset(g->iprof, 0, (0x20481 + 0x8000) * 4);
         if (frame == gba_iprof_hi && g->iprof) {
             for (int k = 0; k < 24; k++) {              // top 24 buckets
                 u32 best = 0, bi = 0;
@@ -449,6 +461,9 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     // left for the rest (FireRed 16 MB: 8 MB cache gave SD stalls in play).
     static u8 *cache_pool;
     static int cache_slots;
+#ifdef ODSI_IPROF
+    if (gba_iprof_lo && r.g && !r.g->iprof) r.g->iprof = calloc(0x20481 + 0x8000, 4);   // before the ROM cache takes the heap
+#endif
     if (gba_jita_on && !jita_alloc())                   // translator memory first (Lazarus: 3 MB arena
         TRAPLOG("GBA_JITA", "alloc_failed=1");          // failed after the cache: 16.8 instead of ~45 fps)
     if (!cache_pool) {
@@ -590,6 +605,7 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
                 (unsigned long)jita_stats.retrans, (unsigned long)jita_stats.flushes,
                 (unsigned long)jita_stats.words, (unsigned long)(jita_stats.xl_us / 1000),
                 (unsigned long)jita_stats.checks);
+    { extern void jita_why_log(void); if (gba_jita_on) jita_why_log(); }
     if (gba_jita_on)
         TRAPLOG("GBA_JITA_LOSS", "collisions=%lu evicted=%lu decl_first=%lu decl_mcyc=%lu", (unsigned long)jita_stats.coll, (unsigned long)jita_stats.evicted, (unsigned long)jita_stats.decl0, (unsigned long)(jita_stats.decl_cyc / 1000000));
     if (gba_jita_on)

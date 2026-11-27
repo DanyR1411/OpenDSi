@@ -1,14 +1,15 @@
 #!/bin/bash
 # Exactness check in melonDS DSi mode (translator on): Unbound 900,
-# Monomyth 900, FireRed 300; compares state_crc with the Mac references.
-# Usage: src/tools/emu_games.sh   (runs src/OpenDSi.nds; EXTRA = autorun lines)
+# Monomyth 900, FireRed 300, Lazarus 600; compares state_crc with the Mac
+# references. Usage: src/tools/emu_games.sh   (runs src/OpenDSi.nds; EXTRA =
+# autorun lines, e.g. "ROMSLOTS 24" for ROM page misses; SECS; GAMES=g:frames:crc ...)
 cd "$(dirname "$0")/../.."
 bad=0
-for spec in unbound:900:af11413c monomyth:900:9679582c firered:300:f42de15e; do
+for spec in ${GAMES:-unbound:900:af11413c monomyth:900:9679582c firered:300:f42de15e lazarus:600:7510cd19}; do
     IFS=: read g n want <<< "$spec"
     pkill -9 -x melonDS 2>/dev/null
     EMU_DSI=1 CLEAN=1 AUTORUN="${EXTRA:+$EXTRA
-}GBAPROBE $n /roms/gba/$g.gba" src/tools/emu_run.sh src/OpenDSi.nds ${SECS:-150} /dev/null >/dev/null 2>&1
+}GBAPROBE $n /roms/gba/$g.gba" src/tools/emu_run.sh ${NDS:-src/OpenDSi.nds} ${SECS:-150} /dev/null >/dev/null 2>&1
     crc=$(grep -ho 'state_crc=[0-9a-f]*' emu/sd/OpenDSi/logs/* 2>/dev/null | tail -1 | cut -d= -f2)
     [ "$crc" = "$want" ] && r=EXACT || { r="DIFF (want $want)"; bad=1; }
     echo "$g $n crc=${crc:-none} $r"

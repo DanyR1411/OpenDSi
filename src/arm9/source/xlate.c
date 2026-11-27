@@ -303,7 +303,7 @@ static void emit_ldf(u32 reg, u32 amask, const u32 *full, bool pf)
     E(0xE08FF100);                      // add pc, pc, r0, lsl #2
     E(0xE1A00000);                      // nop
     E(0xEA000000 | (((s32)((full + 1) - (cb + cn + 2))) & 0x00FFFFFF));   // b full stub (r0 pushed)
-    u32 D;
+    u32 D, jat = 0;
     if (reg == 0) {
         ldr_g(0, OFF_IWRAM);
         E(0xE1A0B88B);                  // mov r11, r11, lsl #17
@@ -323,7 +323,8 @@ static void emit_ldf(u32 reg, u32 amask, const u32 *full, bool pf)
         E(0xE080B82B);                  // add r11, r0, r11, lsr #16
         E(0xE16F0F10);                  // clz r0, r0
         E(0xE1A002A0);                  // mov r0, r0, lsr #5   (1: page not loaded)
-        E(0xE08FF200);                  // add pc, pc, r0, lsl #4
+        jat = cn;
+        E(0xE08FF200 | (pf ? 0x80 : 0));    // add pc, pc, r0, lsl #4 (#5 with prefetch: longer hit path)
         E(0xE1A00000);                  // nop
         D = (amask == 3 ? tg->tn32[8] : tg->tn16[8]) + 1;
     }
@@ -336,7 +337,9 @@ static void emit_ldf(u32 reg, u32 amask, const u32 *full, bool pf)
     E(0xE49D0004);                      // ldr r0, [sp], #4
     E(0xE28EF004);                      // add pc, lr, #4
     if (reg == 2) {
-        E(0xE1A00000);                  // nop
+        u32 miss_at = jat + 2 + (pf ? 8 : 4);        // pc + 8 + (1 << shift)
+        if (cn > miss_at) ovf = true;                // hit path too long for the jump
+        while (cn < miss_at) E(0xE1A00000);          // nop
         E(0xE49D0004);                  // miss: ldr r0, [sp], #4
         E(0xE1A0F00E);                  // mov pc, lr
     }

@@ -211,6 +211,9 @@ u32 gba_mh_lo, gba_mh_hi;      // MEMHASH2 lo hi: per frame, per region
 u32 gba_iwdump, gba_ewdump;                // IWDUMP frame
 u32 gba_tr_lo, gba_tr_hi;      // TRACEW lo hi: IRQ/spin/native trace
 u32 gba_iprof_lo, gba_iprof_hi;   // IPROF lo hi [window]
+#ifdef ODSI_DEV
+u32 gba_romslots;                 // DEV ROMSLOTS n: ROM cache limited to n pages (0 = all)
+#endif
 u32 gba_iprof_win;
 u32 gba_xl_thr;                // XLHOT n (0 = default)
 bool gba_main_stack;           // MAINSTACK: whole run on the main-RAM stack (A/B)
@@ -478,6 +481,9 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
         }
     }
     r.slots = cache_slots;
+#ifdef ODSI_DEV
+    if (gba_romslots >= 4 && gba_romslots < r.slots) r.slots = gba_romslots;   // ROMSLOTS n: test ROM page misses
+#endif
     r.cache = cache_pool;
     r.slot_page = malloc(sizeof(int) * r.slots);
     if (!r.g || !r.cache || !r.slot_page) {

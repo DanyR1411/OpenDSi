@@ -97,11 +97,9 @@ approximate "fast mode". The user wants it to feel like magic; modern hacks
    DSi); ROM cache 200 -> 192 pages.
 4a. HBlank events only on lines 0-159 when only HBlank DMA needs them.
 4b. A/B on DSi: ARM interpreter in ITCM instead of the Thumb one.
-5. "Careful" native mode (per-instruction budget check) for blocks declined
-   near events. ESTIMATE WITHDRAWN: declines cover only ~31 M GBA cycles per
-   bench (~1 % of emulated time); the interpreter loops' cost may be per ENTRY
-   (I-cache refill, ~450 entries per frame), not per instruction. Measure the
-   interpreted instruction count over the whole bench (IPROF, melonDS) first.
+5. MEASURED (TEST_LOG): 3.3 % of instructions are interpreted; half follow an
+   event or I/O access. Careful mode dropped. Candidate instead: re-enter
+   native right after an I/O instruction / sync.
 6. Prefetch credit at translation time where possible.
 7. If the profile still shows it: track writes to RAM code, link ARM blocks.
 8. Measurement: build id at boot and checked by the bench; release-like bench

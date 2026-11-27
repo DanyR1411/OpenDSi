@@ -549,3 +549,7 @@ melonDS does not emulate the console restart itself, so the restart step is unte
 ### 2026-11-27 afternoon (DSi offline)
 - Heap capped at the mailbox: libnds let the heap grow to DTCM (0x02FF4000), past the mailbox / ARM7 watchdog line at 0x02F80000 (runs reached 0x02FC3000). Moving the mailbox was rejected (untestable on hardware; a boot.nds that does not start cannot be fixed remotely). ROM cache 200 -> 192 pages.
 - HBlank-DMA-only scenes: no HBlank events in lines 160-227 (HBlank DMA runs on 0-159; HBlank IRQ keeps every line). Lazarus bench: 3.98 M syncs vs 4.08 M (-97 k, ~68 per frame in ~12 % of the frames). Exact: Mac (SYNCALL, EVCHECK, all references) and melonDS. DEV `HBALL` = old behaviour; DSi speed not measured yet.
+
+### Interpreter use over the whole Lazarus bench (melonDS, IPROF, exact bf3c8c5c)
+26.5 M of 806 M instructions interpreted (3.3 %, ~2,200 per frame). After an event or I/O access (cause "break"): 13.2 M; after a native exit: 10.3 M (hottest exits 0x030059xx mixer 2.6 M, 0x03007dxx 2.2 M); other: 3.0 M. I/O accesses: 1.19 M reads, 2.53 M writes (every one leaves native code). pc sampler: run_arm + run_thumb ~14 % of DSi time, so an interpreted instruction costs several native ones.
+Conclusion: the "careful mode" for declined blocks is not the best next step. Candidate: re-enter native code right after an I/O instruction / sync (today only after a taken branch).

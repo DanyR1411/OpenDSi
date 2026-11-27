@@ -35,7 +35,7 @@ static int bank_of(u32 mode)
     }
 }
 
-GBA_HOT void gba_set_mode(gba_t *g, u32 mode)
+GBA_WARM void gba_set_mode(gba_t *g, u32 mode)
 {
     g->brk = 1;
     u32 old = g->cpsr & 0x1F;
@@ -769,7 +769,7 @@ GBA_HOT static void fwin_fill(gba_t *g, fwin_t *w, u32 pc)
 // to the same target with the same registers and flags, no write and no
 // event in between, repeats identically until the next event: add whole
 // iterations (cycles + instructions) up to just before it. Identical state.
-GBA_HOT static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
+GBA_WARM static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
 {
     gba_fold(g);
     bool same = npc == g->spin_pc && g->epoch == g->spin_epoch &&

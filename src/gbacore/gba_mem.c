@@ -13,6 +13,8 @@
 #define GBA_SMALL
 #endif
 
+u32 gba_evcache_wide;                   // A/B: every I/O write clears the next-event cache (old)
+
 // The large memories are allocated once and reused for every run: repeated
 // large malloc/free fragmented the DSi heap (measured: out_of_memory on the
 // third run in one session).
@@ -260,7 +262,7 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
 // Distance to the next change the CPU could observe by reading I/O (HBlank,
 // line end, any timer overflow). Used by the spin skip: a polling loop must
 // not jump over such a change.
-GBA_HOT u32 gba_obs_dist(gba_t *g)
+GBA_WARM u32 gba_obs_dist(gba_t *g)
 {
     u16 stat = IO16(g, 0x004);
     u32 d;
@@ -438,7 +440,11 @@ static u16 io_read16(gba_t *g, u32 off)
 
 static void io_write16(gba_t *g, u32 off, u16 v)
 {
-    g->ev_ok = 0;                                           // next event: recompute (configuration)
+    // Next event: recompute when an input changes (DISPSTAT, sound, FIFO
+    // A/B, DMA, timers). Other registers do not move it (EVCHECK test).
+    if (off == 0x04 || (off >= 0x80 && off < 0x90) || (off >= 0xA0 && off < 0xA8) ||
+        (off >= 0xB0 && off < 0xE0) || (off >= 0x100 && off < 0x110) || gba_evcache_wide)
+        g->ev_ok = 0;
     off &= 0x3FE;
     if (off >= 0x400)
         return;

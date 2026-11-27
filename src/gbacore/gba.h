@@ -11,8 +11,10 @@
 // build it as ARM code. On the host it does nothing.
 #if defined(ARM9) && defined(__NDS__)
 #define GBA_HOT __attribute__((section(".itcm.text.gba"), target("arm"), noinline))
+#define GBA_WARM __attribute__((target("arm"), noinline))   // was hot, now rare: main RAM (ITCM space)
 #else
 #define GBA_HOT
+#define GBA_WARM
 #endif
 
 typedef uint8_t u8;

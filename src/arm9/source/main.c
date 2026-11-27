@@ -332,6 +332,10 @@ static void autorun_one(const char *line)
         extern u32 gba_hb_lineend;
         gba_hb_lineend = 1;
     }
+    else if (!strcmp(line, "EVWIDE")) {                  // A/B: every I/O write clears the next-event cache
+        extern u32 gba_evcache_wide;
+        gba_evcache_wide = 1;
+    }
     else if (!strcmp(line, "EVNOCACHE")) {               // A/B: next event always computed in full
         extern u32 gba_evcache_off;
         gba_evcache_off = 1;
@@ -347,6 +351,10 @@ static void autorun_one(const char *line)
     else if (!strncmp(line, "ROMSLOTS ", 9)) {           // test: ROM cache limited to n 64 KB pages (page misses)
         extern u32 gba_romslots;
         gba_romslots = (u32)atoi(line + 9);
+    }
+    else if (!strcmp(line, "XLNOFE2")) {                 // A/B: no RAM front-ends (prefetch loads/stores, IWRAM stores)
+        extern u32 gba_xlnofe2;
+        gba_xlnofe2 = 1;
     }
     else if (!strcmp(line, "XLTSEG1")) {                 // A/B: one credit helper (no short helpers)
         extern u32 gba_xltseg1;

@@ -33,7 +33,7 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall;
 #else
 #define gba_xlnolink 0
 #define gba_xlnodyn 0
@@ -43,6 +43,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xltseg1 0
 #define gba_xlnofe2 0
 #define gba_xlstubmain 0
+#define gba_xlsegall 0
 #define gba_xlramchain 0
 #endif
 
@@ -1566,16 +1567,32 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     if (to_itcm) { cb = itcm_base + itcm_used; climit = itcm_used + 8 < itcm_words ? itcm_words - itcm_used - 8 : 0; }
     else { cb = arena + aused; climit = evict_pos - aused - 8; }   // 8 words slack: live code behind evict_pos
     cn = 0; nlit = 0; ovf = false; nmiss = 0; nfwd = 0; pn = px = 0;
-    // Budget segments: a check point at the block start, at every label and
-    // whenever the worst case since the last one would pass XL_SEG cycles.
-    // A check exits (before the record, exact) if used + segment bound > lim.
+    // Budget segments: a check point at the block start, at labels that need
+    // one and whenever the worst case since the last one would pass XL_SEG
+    // cycles. A check exits (before the record, exact) if used + segment
+    // bound > lim. A label needs one if something branches back to it (loop
+    // head) or into it from before the current segment. A label reached only
+    // by forward branches from the current segment (and fall-through) is
+    // covered: the segment bound sums the records in order, which is at least
+    // any forward path through them.
     static u8 seg_cp[AMAX];
     static u16 seg_b[AMAX];
+    static u8 back_t[AMAX];
+    static s16 src_min[AMAX];
+    for (int i = 0; i < nr; i++) { back_t[i] = 0; src_min[i] = AMAX; }
+    for (int j = 0; j < nr; j++) {
+        if (rec[j].kind != K_B || rec[j].aux < start || rec[j].aux >= end) continue;
+        int t = rec_at[(rec[j].aux - start) / unit];
+        if (t < 0) continue;
+        if (j >= t) back_t[t] = 1;
+        else if (j < src_min[t]) src_min[t] = (s16)j;
+    }
     {
         u32 run = 0; int last = 0;
         for (int i = 0; i < nr; i++) {
             u32 w = rec_w(&rec[i]);
-            bool cp = i == 0 || target[i] || run + w > XL_SEG;
+            bool label = target[i] && (back_t[i] || src_min[i] < last || gba_xlsegall);
+            bool cp = i == 0 || label || run + w > XL_SEG;
             seg_cp[i] = cp;
             if (cp) { if (i) seg_b[last] = (u16)run; last = i; run = 0; }
             run += w;

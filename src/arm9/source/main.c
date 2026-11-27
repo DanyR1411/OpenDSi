@@ -328,6 +328,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlramchain;
         gba_xlramchain = 1;
     }
+    else if (!strcmp(line, "XLNOLDF")) {                 // A/B: no fast load front-ends (guessed region)
+        extern u32 gba_xlnoldf;
+        gba_xlnoldf = 1;
+    }
     else if (!strcmp(line, "XLMTAB")) {                  // A/B: MUL m cycles by table load (old code)
         extern u32 gba_xlmtab;
         gba_xlmtab = 1;

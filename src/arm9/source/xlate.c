@@ -33,12 +33,13 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf;
 #else
 #define gba_xlnolink 0
 #define gba_xlnodyn 0
 #define gba_xlnoloopw 0
 #define gba_xlmtab 0
+#define gba_xlnoldf 0
 #define gba_xlramchain 0
 #endif
 
@@ -119,6 +120,7 @@ static u32 ring_lo, evict_pos;
 static ablock_t *atab;
 static const gba_t *tg;                 // core during translation (ROM literals, timing tables)
 static u32 *stub_ld[2][4], *stub_st[2][4], *rstub[2], *rstub_ld[2], *tseg_stub;   // [prefetch variant]
+static u32 *stub_ldf[3][4];             // fast load front-ends (no prefetch): [guess IW, EW, ROM][amask], NULL: none
 #ifdef ODSI_DEV
 extern u32 gba_xlverify;
 static bool xv_journal;                 // stubs emitted with the XLVERIFY store journal
@@ -277,6 +279,59 @@ static void emit_stub(bool load, u32 amask, bool pf)
     for (int i = 0; i < nf; i++) {
         u32 at = fx[i] & 0xFFFFFF;
         cb[at] = b_word(fx[i] >> 28, at, miss);
+    }
+}
+
+// Fast load front-end (code without prefetch): flag-free check of one guessed
+// region (exact range, no mirrors) and the alignment; the hit costs what the
+// full stub charges there. Any other address: the full stub (after its push).
+// reg: 0 IWRAM, 1 EWRAM, 2 Game Pak WS0 (rom_size a multiple of 64 KB: pages
+// past the end stay NULL, so a non-NULL page is in range).
+static void emit_ldf(u32 reg, u32 amask, const u32 *full)
+{
+    static const u32 eor_r[3] = { 0xE22B0403, 0xE22B0402, 0xE22B0302 };   // eor r0, r11, #0x03/0x02/0x08000000
+    static const u32 lsr_r[3] = { 0xE1A007A0, 0xE1A00920, 0xE1A00CA0 };   // mov r0, r0, lsr #15/18/25
+    E(0xE52D0004);                      // str r0, [sp, #-4]!
+    E(eor_r[reg]);
+    E(lsr_r[reg]);                      // 0: inside the region
+    if (amask == 1) E(0xE1800F8B);      // orr r0, r0, r11, lsl #31
+    if (amask == 3) E(0xE1800F0B);      // orr r0, r0, r11, lsl #30
+    E(0xE16F0F10);                      // clz r0, r0
+    E(0xE1A002A0);                      // mov r0, r0, lsr #5   (1: hit)
+    E(0xE08FF100);                      // add pc, pc, r0, lsl #2
+    E(0xE1A00000);                      // nop
+    E(0xEA000000 | (((s32)((full + 1) - (cb + cn + 2))) & 0x00FFFFFF));   // b full stub (r0 pushed)
+    u32 D;
+    if (reg == 0) {
+        ldr_g(0, OFF_IWRAM);
+        E(0xE1A0B88B);                  // mov r11, r11, lsl #17
+        E(0xE080B8AB);                  // add r11, r0, r11, lsr #17
+        D = 2;
+    } else if (reg == 1) {
+        ldr_g(0, OFF_EWRAM);
+        E(0xE1A0B70B);                  // mov r11, r11, lsl #14
+        E(0xE080B72B);                  // add r11, r0, r11, lsr #14
+        D = (amask == 3 ? 6 : 3) + 1;
+    } else {
+        E(0xE1A0038B);                  // mov r0, r11, lsl #7
+        E(0xE1A00BA0);                  // mov r0, r0, lsr #23   (page)
+        E(0xE08C0100);                  // add r0, r12, r0, lsl #2
+        E(0xE5900000 | OFF_PAGES);      // ldr r0, [r0, #rom_pages]
+        E(0xE1A0B80B);                  // mov r11, r11, lsl #16
+        E(0xE080B82B);                  // add r11, r0, r11, lsr #16
+        E(0xE16F0F10);                  // clz r0, r0
+        E(0xE1A002A0);                  // mov r0, r0, lsr #5   (1: page not loaded)
+        E(0xE08FF200);                  // add pc, pc, r0, lsl #4
+        E(0xE1A00000);                  // nop
+        D = (amask == 3 ? tg->tn32[8] : tg->tn16[8]) + 1;
+    }
+    E(0xE28AA800 | D);                  // add r10, r10, #D << 16
+    E(0xE49D0004);                      // ldr r0, [sp], #4
+    E(0xE28EF004);                      // add pc, lr, #4
+    if (reg == 2) {
+        E(0xE1A00000);                  // nop
+        E(0xE49D0004);                  // miss: ldr r0, [sp], #4
+        E(0xE1A0F00E);                  // mov pc, lr
     }
 }
 
@@ -1091,7 +1146,13 @@ static void emit_mem(const rec_t *rc, bool half)
     if (P) { if (regoff) addsub_reg(SA, hb, hm, shbits, U); else addsub_imm(SA, hb, imm, U); }
     else if (hb != SA) E(0xE1A0B000 | hb);                       // mov r11, Rb
     bool store = kind == 1 || kind == 3 || kind == 5;
-    E(bl_abs(store ? stub_st[T_PF][amask[kind]] : stub_ld[T_PF][amask[kind]]));
+    const u32 *stub = store ? stub_st[T_PF][amask[kind]] : stub_ld[T_PF][amask[kind]];
+    if (!store && !T_PF && rn != 15) {                           // guess the region from the base at block entry
+        u32 v = tg->r[rn], gr = v >> 24;
+        int reg = gr == 3 ? 0 : gr == 2 ? 1 : (gr == 8 || gr == 9) ? 2 : -1;
+        if (reg >= 0 && stub_ldf[reg][amask[kind]]) stub = stub_ldf[reg][amask[kind]];
+    }
+    E(bl_abs(stub));
     add_miss(pc);
     if (!store) {
         if (mapped(rd)) E(host_op[kind] | (hmap[rd] << 12));
@@ -1706,6 +1767,12 @@ static void emit_stubs(void)
         }
         rstub[pf] = cb + cn; emit_rstub(false, pf);
         rstub_ld[pf] = cb + cn; emit_rstub(true, pf);
+    }
+    memset(stub_ldf, 0, sizeof(stub_ldf));
+    if (gba_xlnoldf) return;
+    for (u32 reg = 0; reg < 3; reg++) {
+        if (reg == 2 && (tg->rom_size & 0xFFFF)) continue;
+        for (int i = 0; i < 3; i++) { stub_ldf[reg][am[i]] = cb + cn; emit_ldf(reg, am[i], stub_ld[0][am[i]]); }
     }
 }
 

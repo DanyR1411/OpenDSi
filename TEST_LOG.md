@@ -583,3 +583,6 @@ With DMA wait-state timing + IRQ vector branch (experiment): mGBA Timing 1188/20
 ### Accuracy fixes verified (2026-11-27 evening)
 Register decode (no mirrors), DMA duration per GBATEK + time ticked at once, IRQ vector branch. Mac: every reference SYNCALL-invariant, EVCHECK 0, timer-wait skip = NOTSKIP = no skip. melonDS DSi: timing ROM, all games, Monomyth and Lazarus with small ROM caches, Lazarus with SYNCALL, full Lazarus bench 36a19c0d: exact, no overshoot.
 Test suites: mGBA Timing 1068 -> 1188/2020, Timer count-up 359 -> 367/936; nba-hw DMA durations mostly right (2 cycles short: start delay). New references: HANDOFF.
+
+### Coverage on free ROMs (2026-11-27 evening, src/tools/emu_coverage.sh)
+Mac state hash = melonDS DSi mode with the translator, accuracy build: FuzzARM, THUMB_Any, ARM_Any (XLHOT 1), Apotris, Skyland, Blind Jump, Attack on Voxelburg, BeatBeast, The purple night, piuGBA demo: all EXACT, no overshoot or exceptions.

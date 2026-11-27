@@ -250,7 +250,7 @@ enum { GBA_SAVE_FLASH128 = 0, GBA_SAVE_FLASH64, GBA_SAVE_SRAM, GBA_SAVE_NONE, GB
 int gba_save_type_from_tag(const char *tag);   // "FLASH1M_V..." etc. -> GBA_SAVE_*
 
 #define GBA_SCRATCH_SIZE 4096     // LZ77 and the renderer never run at the same time
-#define GBA_BIOS_SIZE  256          // HLE BIOS: IRQ stub only; the rest of 0x0000-0x3FFF reads 0
+#define GBA_BIOS_SIZE  512          // HLE BIOS: IRQ vector + handler; the rest of 0x0000-0x3FFF reads 0
 
 // The large memories are separate buffers, so the core struct (registers,
 // I/O, palette, OAM, page table) is small enough for DTCM on the DS.

@@ -579,3 +579,7 @@ Priorities: (1) faster mixer loop (optimised loop translation or a hand-written 
 mGBA test suite (run per category with scripted keys, 3,000 frames; with the register-mirror fix below): Shifter 140/140, Carry 93/93, Memory 1391/1552, DMA 1056/1244, Timing 1068/2020, Multiply long 52/72, BIOS math 322/615, Timer count-up 359/936, Timer IRQ 28/90, Misc edge 3/12, I/O read 11/130.
 **Bug found:** the whole 0x04 region was decoded as registers (mirrored every 1 KB); the suite's memory tests corrupted IE/IME and hung. Registers must decode only at 0x04000000-0x040003FF.
 With DMA wait-state timing + IRQ vector branch (experiment): mGBA Timing 1188/2020, Timer count-up 367/936, DMA and Memory unchanged.
+
+### Accuracy fixes verified (2026-11-27 evening)
+Register decode (no mirrors), DMA duration per GBATEK + time ticked at once, IRQ vector branch. Mac: every reference SYNCALL-invariant, EVCHECK 0, timer-wait skip = NOTSKIP = no skip. melonDS DSi: timing ROM, all games, Monomyth and Lazarus with small ROM caches, Lazarus with SYNCALL, full Lazarus bench 36a19c0d: exact, no overshoot.
+Test suites: mGBA Timing 1068 -> 1188/2020, Timer count-up 359 -> 367/936; nba-hw DMA durations mostly right (2 cycles short: start delay). New references: HANDOFF.

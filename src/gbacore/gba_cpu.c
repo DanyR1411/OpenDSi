@@ -1385,7 +1385,7 @@ u32 gba_jit_noresume;                   // A/B: 1 = native code only after a tak
 __attribute__((noinline)) static u32 jit_resume(gba_t *g, u32 *pc, bool thumb, u32 left)
 {
     u32 a = *pc, key = thumb ? a | 1 : a;
-    if (gba_jit_noresume || g->pipe_n || g->tick_pending >= g->next_event) return 0;
+    if (gba_jit_noresume || g->pipe_n || g->t_nseq || g->tick_pending >= g->next_event) return 0;
     if (!thumb && ((a >> 24) - 2) > 1) return 0;
     if (!xl_want(g, key) || (thumb && (rd16(g, a) & 0xF800) == 0xF800)) return 0;
     u32 jn, jx;

@@ -62,6 +62,30 @@ static const u32 dma_count_mask[4] = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
 
 static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl);
 u32 gba_dma_slow;                       // A/B: 1 = no contiguous DMA path (per-halfword loop)
+// DMA duration (GBATEK DMA Transfers): 2N + 2(n-1)S + xI with each side's
+// wait states, xI = 2 (4 if both are Game Pak); a Game Pak read that crosses
+// a 128 KB boundary is N again. The CPU stands still: the time is ticked, its
+// next opcode fetch is N, and Game Pak traffic empties the prefetch buffer.
+// Main RAM: once per DMA.
+__attribute__((noinline)) static void dma_time(gba_t *g, u32 s, u32 d, u32 count, bool word, int sctl)
+{
+    u32 sr = (s >> 24) & 15, dr = (d >> 24) & 15;
+    u32 sn = word ? g->tn32[sr] : g->tn16[sr], ss = word ? g->ts32[sr] : g->ts16[sr];
+    u32 dn = word ? g->tn32[dr] : g->tn16[dr], ds = word ? g->ts32[dr] : g->ts16[dr];
+    u32 c = sn + dn + (count - 1) * (ss + ds) + ((sr >= 8 && dr >= 8) ? 4 : 2);
+    if (sr >= 8 && sctl != 2) {
+        u32 step = word ? 4 : 2, a = s;
+        for (u32 i = 1; i < count; i++) {
+            a += sctl == 1 ? (u32)-(s32)step : step;
+            if (!(a & 0x1FFFF)) c += sn - ss;
+        }
+    }
+    g->cycles += c;
+    g->tick_pending += c;
+    g->t_nseq = 1;
+    if (sr >= 8 || dr >= 8) g->pf_c = 0;
+}
+
 GBA_HOT static void dma_run(gba_t *g, int n)
 {
     g->in_dma++;
@@ -74,7 +98,7 @@ GBA_HOT static void dma_run(gba_t *g, int n)
     bool fifo = ((cnt >> 12) & 3) == 3 && (n == 1 || n == 2);
     if (fifo) { count = 4; word = true; dctl = 2; }         // sound FIFO: 4 words, fixed destination
     int step = word ? 4 : 2;
-    u32 s = g->dma_src[n], d = g->dma_dst[n];
+    u32 s = g->dma_src[n], d = g->dma_dst[n], s0 = s, d0 = d;
     bool bulk = !fifo && dma_fast(g, &s, &d, count, word, sctl, dctl);   // same result, no bus calls
     for (u32 i = 0; !bulk && i < count; i++) {
         if (word) gba_write32(g, d & ~3u, gba_read32(g, s & ~3u));
@@ -84,9 +108,7 @@ GBA_HOT static void dma_run(gba_t *g, int n)
     }
     g->dma_src[n] = s;
     g->dma_dst[n] = d;
-    g->cycles += count * 2;
-    if (!g->in_loop_sync)                   // DMA inside an instruction: ticked later
-        g->tick_pending += count * 2;
+    dma_time(g, s0, d0, count, word, sctl);
     if (cnt & (1 << 14))
         irq_raise(g, 8 + n);
     int timing = (cnt >> 12) & 3;
@@ -416,7 +438,7 @@ GBA_HOT void gba_sync(gba_t *g)
     g->phase = GBA_PH_SYNC;                 // DEV phase profiler: events (lines, timers, DMA, sound, IRQ)
     g->brk = 1;
     gba_fold(g);
-    if (g->tick_pending) {
+    while (g->tick_pending) {              // DMA started by a tick adds its own time: same sync
         u32 p = g->tick_pending;
         g->tick_pending = 0;               // first: gba_tick can do DMA to I/O
         gba_tick(g, p);
@@ -741,6 +763,7 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
         u32 o = a & 0x01FFFFFF;
         return o < g->rom_size ? *rom_at(g, o) : (u8)((o >> 1) >> ((o & 1) * 8));
     }
+    if ((a >> 24) == 0x04 && (a & 0x00FFFFFF) >= 0x400) return 0;   // no register there
     if ((a >> 24) == 0x04) {
         gba_sync(g);
         g->brk = 1;                     // timing moved: interpreters reload their event countdown
@@ -769,6 +792,7 @@ GBA_HOT u16 gba_read16(gba_t *g, u32 a)
         if (o + 1 < g->rom_size) { const u8 *p = rom_at(g, o); return p[0] | p[1] << 8; }
         return (u16)(o >> 1);
     }
+    if ((a >> 24) == 0x04 && (a & 0x00FFFFFF) >= 0x400) return 0;   // no register there
     if ((a >> 24) == 0x04) {
         gba_sync(g);
         g->brk = 1;                     // timing moved: interpreters reload their event countdown
@@ -802,6 +826,7 @@ GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
     case 0x02: g->ewram[a & 0x3FFFF] = v; return;
     case 0x03: g->iwram[a & 0x7FFF] = v; return;
     case 0x04: {
+        if ((a & 0x00FFFFFF) >= 0x400) return;             // no register there
         gba_sync(g);
         g->brk = 1;                     // timing moved: interpreters reload their event countdown
         u32 off = a & 0x3FF;
@@ -844,6 +869,7 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
     case 0x02: *(u16a *)&g->ewram[a & 0x3FFFE] = v; return;
     case 0x03: *(u16a *)&g->iwram[a & 0x7FFE] = v; return;
     case 0x04:
+        if ((a & 0x00FFFFFF) >= 0x400) return;             // no register there
         // DMA into display registers (scroll, affine, windows, blending:
         // 0x08-0x55; HBlank DMA does this every line): they change nothing
         // but the picture, and the DMA already runs in event order: no sync.
@@ -870,6 +896,7 @@ GBA_HOT void gba_write32(gba_t *g, u32 a, u32 v)
         return;
     }
     a &= ~3u;
+    if ((a >> 24) == 0x04 && (a & 0x00FFFFFF) >= 0x400) return;   // no register there
     if ((a >> 24) == 0x04) {
         if (g->in_dma && (a & 0x3FC) >= 0x08 && (a & 0x3FC) < 0x54) {   // see gba_write16
             IO16(g, a & 0x3FC) = (u16)v; IO16(g, (a & 0x3FC) + 2) = (u16)(v >> 16); g->epoch += 2; return;

@@ -7,7 +7,7 @@
 #pragma GCC optimize("O3", "no-tree-loop-distribute-patterns")  // hot: BIOS calls (CpuSet, LZ77, Div)
 #endif
 
-// IRQ entry at 0x18. Hand-assembled ARM (GBATEK describes the behavior):
+// IRQ handler at 0x128, reached from the vector at 0x18. Hand-assembled ARM (GBATEK):
 //   stmfd sp!,{r0-r3,r12,lr}; mov r0,#0x04000000; add lr,pc,#0
 //   ldr pc,[r0,#-4]            ; user handler pointer at 0x03FFFFFC
 //   ldmfd sp!,{r0-r3,r12,lr}; subs pc,lr,#4
@@ -18,7 +18,9 @@ static const u32 irq_stub[] = {
 void gba_bios_init(gba_t *g)
 {
     memset(g->bios, 0, GBA_BIOS_SIZE);
-    memcpy(&g->bios[0x18], irq_stub, sizeof(irq_stub));
+    static const u32 vector = 0xEA000042;       // 0x18: b 0x128 (the handler, as on hardware)
+    memcpy(&g->bios[0x18], &vector, 4);
+    memcpy(&g->bios[0x128], irq_stub, sizeof(irq_stub));
 }
 
 #define BIOS_IF(g) (*(u16 *)&(g)->iwram[0x7FF8])

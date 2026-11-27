@@ -130,15 +130,22 @@ exact, FireRed bench exact.
 - Game compatibility check: `src/tools/emu_games.sh` also flags XL_OVERSHOOT
   and exceptions. Free test ROMs: `python3 -I src/tools/fetch_test_roms.py`.
 
-## Next: real-hardware accuracy (user: exact timing matters)
-The Mac reference differs from a GBA (TEST_LOG "Free test ROM set"):
-DMA flat 2 cycles/unit, IRQ ~9 cycles early, no DMA start delay, HALT and
-timer edge cases. Experiment (device_logs/dma_irq_experiment_1127.diff):
-DMA = 2N+2(n-1)S+2I(4I) with region waits, N again at ROM 128 KB, next CPU
-fetch N, DMA time processed in the same sync (while loop in gba_sync: else
-results depend on sync points), jit_resume must require t_nseq == 0; IRQ
-vector b 0x128 (GBA_BIOS_SIZE 512). It fixes most nba-hw DMA durations and
-is SYNCALL-invariant on 5 games; Monomyth still passes.
+## Accuracy fixes (committed 2026-11-27 evening; ALL references changed)
+- Registers decode only at 0x04000000-0x040003FF (was mirrored: writes to
+  unused addresses changed IE/IME).
+- DMA time = 2N+2(n-1)S+2I (4I) with region waits (N again at ROM 128 KB),
+  always ticked, next fetch N, processed in the same sync; native resume
+  only with t_nseq == 0.
+- IRQ vector at 0x18 branches to the handler at 0x128 (BIOS memory 512 B).
+- NEW references: Lazarus bench 36a19c0d, FireRed bench 7b786801; melonDS
+  set (emu_games.sh): waits 300 8ee64f21, Unbound 900 79582494, Monomyth 900
+  d3a2e20d, FireRed 300 f1f81393, Lazarus 600 9d79d50d; Seaglass 1800
+  fa454c4e; Unbound 1800 0d5b5184; timing ROM 2a8f1413 (unchanged).
+- DSi benches of builds from this commit on: REF=36a19c0d for ab_series.sh /
+  lzbench.sh, frbench.sh ref 7b786801. Builds before it keep bf3c8c5c /
+  d0a0b533.
+- Still open (TEST_LOG suites): IRQ latency (~4-11 cycles), DMA start delay,
+  HALTCNT, timers, I/O read masks, BIOS ArcTan.
 
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM

@@ -356,6 +356,10 @@ static void autorun_one(const char *line)
         extern u32 gba_romslots;
         gba_romslots = (u32)atoi(line + 9);
     }
+    else if (!strcmp(line, "NOTSKIP")) {                 // A/B: timer delay loops run every pass
+        extern u32 gba_spin_notimer;
+        gba_spin_notimer = 1;
+    }
     else if (!strcmp(line, "XLNORESUME")) {              // A/B: no native resume after a break
         extern u32 gba_jit_noresume;
         gba_jit_noresume = 1;

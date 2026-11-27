@@ -765,6 +765,61 @@ GBA_HOT static void fwin_fill(gba_t *g, fwin_t *w, u32 pc)
 }
 
 // ------------------------------------------------------------------ run ---
+// Timer delay loop (Thumb): ldrh rd,[rb,#i]; cmp rd,#k; bls/blo back to the
+// ldrh, rb + i = a running timer counter (not cascade). The general spin skip
+// cannot handle it (the value read changes). Skip every pass whose read comes
+// before the counter passes k, computed from the timer state. Exact: the
+// measured pass changed nothing but its one timer read (epoch + 1), so it is
+// the true cost of each skipped pass, and one real pass always remains before
+// the next event: it overwrites rd and the flags before anything can see them.
+// Returns true when the loop has this shape (the general skip does not apply).
+u32 gba_spin_notimer;                   // A/B: 1 = timer delay loops run every pass
+
+static bool spin_timer(gba_t *g, u32 npc, u64 max_instructions)
+{
+    if (!(g->cpsr & F_T) || gba_spin_notimer) return false;
+    u32 op = rd16(g, npc);
+    if ((op & 0xF800) != 0x8800) return false;              // LDRH rd, [rb, #imm]
+    u32 rd = op & 7, rb = (op >> 3) & 7;
+    u32 cmp = rd16(g, npc + 2), br = rd16(g, npc + 4);
+    if (rd == rb || (cmp & 0xFF00) != (0x2800 | rd << 8) || (br != 0xD9FC && br != 0xD3FC)) return false;
+    u32 a = g->r[rb] + ((op >> 6) & 31) * 2;
+    if ((a & ~0xCu) != 0x04000100) return false;            // TM0..TM3 counter
+    u32 n = (a >> 2) & 3;
+    u16 ctl = IO16(g, 0x102 + 4 * n);
+    if (!(ctl & 0x80) || (n > 0 && (ctl & 4))) return false;
+    bool one = g->spin_pc == npc && g->instructions - g->spin_ins == 3 &&
+               g->epoch - g->spin_epoch == 1 && g->mem_writes == g->spin_writes;
+    u32 C = (u32)(g->cycles - g->spin_cycles);
+    g->spin_pc = npc;                                        // next pass: measured from here
+    g->spin_epoch = g->epoch;
+    g->spin_writes = g->mem_writes;
+    g->spin_cycles = g->cycles;
+    g->spin_ins = g->instructions;
+    u32 limit = (cmp & 0xFF) + (br == 0xD9FC);               // loop ends when counter >= limit
+    u32 cnt = (u16)g->tm_counter[n];                         // as of the last sync (what a read returns)
+    if (!one || !C || cnt >= limit) return true;
+    static const u8 shift[4] = { 0, 6, 8, 10 };
+    u32 t_exit = g->tm_delay[n] + ((limit - cnt) << shift[ctl & 3]) - (u32)g->tm_last[n];   // cycles after the last sync
+    u32 p = g->tick_pending;
+    if (p + 1 >= t_exit || p + 2 * C >= g->next_event) return true;
+    u32 k = (t_exit - 1 - p) / C;                            // pass k reads before p + k*C < t_exit
+    u32 ke = (g->next_event - 1 - p) / C - 1;                // one real pass left before the event
+    if (ke < k) k = ke;
+    u64 room = max_instructions - g->instructions;
+    if ((u64)(k + 1) * 3 >= room) k = room > 6 ? (u32)((room - 1) / 3) - 1 : 0;
+    if (!k) return true;
+    if (g->on_trace) g->on_trace(g->ctx, 2, npc, k, C);
+    g->cycles += (u64)k * C;
+    g->instructions += (u64)k * 3;
+    g->tick_pending += k * C;
+    g->spin_skipped += (u64)k * 3;
+    g->spin_cycles = g->cycles;
+    g->spin_ins = g->instructions;
+    g->brk = 1;                                              // 'left' is stale now
+    return true;
+}
+
 // Spin-loop skip (called on a short backward branch). A loop that came back
 // to the same target with the same registers and flags, no write and no
 // event in between, repeats identically until the next event: add whole
@@ -772,6 +827,7 @@ GBA_HOT static void fwin_fill(gba_t *g, fwin_t *w, u32 pc)
 GBA_WARM static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
 {
     gba_fold(g);
+    if (spin_timer(g, npc, max_instructions)) return;
     bool same = npc == g->spin_pc && g->epoch == g->spin_epoch &&
                 g->mem_writes == g->spin_writes && cpsr_full(g) == g->spin_cpsr;
     for (int i = 0; i < 15 && same; i++)

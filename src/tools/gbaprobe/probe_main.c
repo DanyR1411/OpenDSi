@@ -322,6 +322,8 @@ int main(int argc, char **argv)
         if (getenv("HBALL")) gba_hb_allines = 1;          // HBlank-DMA scenes: events in blanking too (old)
         extern u32 gba_evcache_off, gba_evcache_check;
         if (getenv("EVNOCACHE")) gba_evcache_off = 1;    // next event always computed in full
+        extern u32 gba_spin_notimer;
+        if (getenv("NOTSKIP")) gba_spin_notimer = 1;     // timer delay loops: every pass
         if (getenv("EVCHECK")) gba_evcache_check = 1;    // cached next event compared with the full computation
     }
     if (getenv("TRACEW")) { tr_lo = (u32)atoi(getenv("TRACEW")); tr_hi = (u32)atoi(strchr(getenv("TRACEW"), ',') + 1); g.on_trace = on_trace; }

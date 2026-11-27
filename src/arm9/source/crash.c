@@ -96,8 +96,26 @@ static void dump_stack(uint32_t sp, char *out, size_t outlen)
         n += snprintf(out + n, outlen - n, "%08lx ", (unsigned long)((uint32_t *)sp)[i]);
 }
 
+// Words around a host address (translated code, stubs) for CRASH.LOG.
+static void dump_words(uint32_t a, int n, char *out, size_t outlen)
+{
+    size_t k = 0;
+    out[0] = 0;
+    bool ok = ((a >= 0x01000000 && a < 0x01008000) || (a >= 0x02000000 && a < 0x03000000)) && !(a & 3);
+    if (!ok) { snprintf(out, outlen, "unreadable"); return; }
+    for (int i = 0; i < n && k + 10 < outlen; i++)
+        k += snprintf(out + k, outlen - k, "%08lx ", (unsigned long)((uint32_t *)a)[i]);
+}
+
+static volatile int exc_depth;
+
 static void arm9_exception_handler(void)
 {
+    if (exc_depth++) {                  // fault inside this handler: no logging, restart only
+        REG_IME = 0;
+        while (1)
+            ;                           // the ARM7 watchdog restarts the console (beat stops)
+    }
     uint32_t cpsr = getCPSR();
     uint32_t spsr = BIOS9_SPSR;
     uint32_t r[16];
@@ -155,6 +173,22 @@ static void arm9_exception_handler(void)
                  (unsigned long)r[12], (unsigned long)r[13], (unsigned long)r[14],
                  (unsigned long)r[15], (unsigned long)cpsr, (unsigned long)spsr);
         CRASHLOG("STACK", "cpu=ARM9 sp=%08lx words=%s", (unsigned long)r[13], stack);
+        {   // translated code: the code at the fault, and the stub a 'bl' just before it called
+            char w[200];
+            dump_words((fault_pc - 16) & ~3u, 8, w, sizeof(w));
+            CRASHLOG("CODE", "cpu=ARM9 at=%08lx words=%s", (unsigned long)((fault_pc - 16) & ~3u), w);
+            uint32_t la = (r[14] - 4) & ~3u;
+            if (la >= 0x02000000 && la < 0x03000000) {
+                uint32_t bl = *(uint32_t *)la;
+                if ((bl & 0x0F000000) == 0x0B000000) {
+                    uint32_t tgt = la + 8 + (uint32_t)(((int32_t)(bl << 8)) >> 6);
+                    dump_words(tgt, 16, w, sizeof(w));
+                    CRASHLOG("STUB", "cpu=ARM9 bl_at=%08lx target=%08lx words=%s", (unsigned long)la, (unsigned long)tgt, w);
+                    dump_words(tgt + 64, 16, w, sizeof(w));
+                    CRASHLOG("STUB2", "cpu=ARM9 at=%08lx words=%s", (unsigned long)(tgt + 64), w);
+                }
+            }
+        }
         CRASHLOG("MEMMAP", "cpu=ARM9 dsi_mode=%d pc_region=%d sp_region=%d lr_region=%d",
                  isDSiMode(), mpuRegionGet(fault_pc), mpuRegionGet(r[13]),
                  mpuRegionGet(r[14]));

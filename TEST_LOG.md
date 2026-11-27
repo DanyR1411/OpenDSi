@@ -508,6 +508,25 @@ Dynamic-exit cache and RAM chains: no measurable effect (within 0.1 fps).
 | + DMA contiguous path (one memcpy/fill per plain span, same mem_writes and VRAM dirty bits) | **48.7** (median 57.3, 60-fps windows 43 %) |
 | same, DMASLOW (per-halfword DMA loop) | 46.9 |
 
+### Event model fix (2026-11-27 late morning; new references, see HANDOFF)
+Sound FIFO refills were applied at the next sync point: results depended on where the core synced (probe SYNCALL=1 changed the hash of FireRed, Seaglass, Unbound, Monomyth, Lazarus). Now the timer overflow that starts a refill is an event; HBlank-DMA scenes no longer stop at every line end. With the fix, SYNCALL gives the same hash on all ROMs (Mac) and on the DSi (Lazarus bench bf3c8c5c with SYNCALL at 23 fps).
+| build (DSi Lazarus bench, all exact bf3c8c5c) | avg fps | p10 | median |
+|---|---|---|---|
+| old model (27f9d8a, ref 697b1c60) | 48.7 | 31.0 | 57.3 |
+| new model, event_dist grew: stubs fell out of ITCM (silent) | 43.3 | 37.5 | 47.6 |
+| new model, stubs in ITCM (ev2) | 43.1 (x2) | 37.2 | 48.6 |
+| same, HBLINEEND (old line-end events) | 41.1 | 27.3 | 48.6 |
+| same, SYNCALL | 23.4 | 20.9 | 24.9 |
+| + straight-line sound check in event_dist (ev3) | 43.8 | 38.1 | 49.2 |
+| + next-event cache (absolute time; EVCHECK: 0 late/0 early outside DMA on 6 ROMs) (ev4) | 45.6 | 39.4 | 49.9 |
+| same, EVNOCACHE | 44.2 | 38.8 | 49.5 |
+
+Heavy scenes are faster (p10 31 -> 39), the average is lower: gba_event_dist is called ~735 times per frame and costs ~5x the old HBlank-DMA early return (pc sampler: 7.8 % before the cache).
+
+**Open: DSi crash/hang with ev3/ev4** (2 of 5 runs; ev2: 0 of 4; older builds: none). ev3 run 1: DATA_ABORT at frame ~500, host pc in translated code, r0=1, r11=0x0000f194 (= page 0 + offset), GBA code 0x08009e08 `ldr r5,[r0,#4]` (r0 = ROM pointer 0x09xxxxxx), then a second abort in the handler and no restart (white screen). ev3 run 2: clean. ev4 run 3: hang during the run, no logs (DSi offline until a power cycle). melonDS does not reproduce (ROMSLOTS 150-200, 600-700 frames).
+
+**ARM7 watchdog (new):** ARM9 publishes its main-loop beat in an own mailbox cache line (4 Hz watchdog IRQ); ARM7 restarts the console (I2C reset) when it stops for 60 s while armed (disarmed at .nds boot handoff). Covers ARM9 hangs the ARM9 cannot leave (IRQs off, nested exceptions: today's white screens). melonDS: `CRASH wd7probe` -> WD7_FIRED after_ms=60124; melonDS does not emulate the restart itself (the old crash reboot does not restart melonDS either). Tests: `CRASH hardhang`, `CRASH wd7probe`.
+
 Bug found and fixed on the way: the ROM front-end for prefetch code jumped into its own hit path when the ROM page was not loaded (data abort in Lazarus at frame ~480 in an IPROF run; the 900-frame game checks never evicted a page). New test option: DEV `ROMSLOTS n` (small ROM cache); `src/tools/emu_games.sh` with `EXTRA="ROMSLOTS 24"` crashes on the buggy build and is exact on the fixed one (Unbound, Monomyth, FireRed, Lazarus 600 = 7510cd19).
 Second bug (IPROF build only): the front-end padding loop never ended when the stubs overflowed ITCM (E() stops at overflow).
 

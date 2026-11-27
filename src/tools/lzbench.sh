@@ -17,6 +17,7 @@ g=lambda k,l: int(re.search(k+r'=(\d+)',l).group(1))
 fr=[l for l in L[start:] if 'GBA_FRAME' in l]
 w=sorted(60000/(g('real_ms',b)-g('real_ms',a)) for a,b in zip(fr,fr[1:]) if g('real_ms',b)>g('real_ms',a))
 crc=re.search(r'state_crc=([0-9a-f]+)',end).group(1)
-print(f"frames={g('frames',end)} avg_fps={g('fps_x10',end)/10} min={w[0]:.1f} p10={w[len(w)//10]:.1f} median={w[len(w)//2]:.1f} full60={sum(x>=59 for x in w)*100//len(w)}% crc={crc} {'EXACT' if crc==sys.argv[2] else 'DIFF'}")
+warn=' WARN_STUBS_IN_MAIN_RAM' if any('STUBS_IN_MAIN_RAM' in l for l in L[start:]) else ''
+print(f"frames={g('frames',end)} avg_fps={g('fps_x10',end)/10} min={w[0]:.1f} p10={w[len(w)//10]:.1f} median={w[len(w)//2]:.1f} full60={sum(x>=59 for x in w)*100//len(w)}% crc={crc} {'EXACT' if crc==sys.argv[2] else 'DIFF'}{warn}")
 PY
 echo "$OUT"

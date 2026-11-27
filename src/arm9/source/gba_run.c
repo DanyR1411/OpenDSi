@@ -641,7 +641,8 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
         u32 it = 0;
         for (int i = 0; i < 64; i++) it += gbav_pc_itcm[i];
         extern u32 jita_stub_lo, jita_stub_hi;
-        TRAPLOG("GBA_STUBS", "itcm_stubs=%08lx-%08lx", (unsigned long)jita_stub_lo, (unsigned long)jita_stub_hi);
+        if (jita_stub_lo) TRAPLOG("GBA_STUBS", "itcm_stubs=%08lx-%08lx", (unsigned long)jita_stub_lo, (unsigned long)jita_stub_hi);
+        else TRAPLOG("GBA_STUBS", "itcm_stubs=none STUBS_IN_MAIN_RAM (ITCM full: slow)");
         TRAPLOG("GBA_PCS", "itcm=%lu arena=%lu mainram=%lu other=%lu", (unsigned long)it, (unsigned long)gbav_pc_arena,
                 (unsigned long)gbav_pc_main, (unsigned long)gbav_pc_other);
         char line[400]; int o = 0;

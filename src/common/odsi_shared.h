@@ -24,6 +24,21 @@
 #define ODSI_MBOX_ADDR      (isDSiMode() ? ODSI_MBOX_ADDR_DSI : ODSI_MBOX_ADDR_DS)
 // The boot command line (argv) sits 1 KB above the mailbox.
 #define ODSI_ARGV_OFFSET    0x400u
+// ARM7 watchdog of the ARM9 (own 32-byte cache line: an ARM9 cache flush of
+// it never overwrites words that ARM7 writes). ARM9 copies its main-loop beat
+// here from its 4 Hz watchdog IRQ; if the beat stops for ODSI_WD7_S seconds
+// while armed, ARM7 restarts the console (I2C reset; Unlaunch starts
+// boot.nds again). Covers ARM9 hangs that the ARM9 itself cannot leave (IRQs
+// off, nested exceptions: the ARM9 reboot path needs a FIFO message).
+#define ODSI_WD7_OFFSET     0x200u
+#define ODSI_WD7_MAGIC      0x37445741u  // "AWD7": armed
+#define ODSI_WD7_S          60
+typedef struct {
+    volatile uint32_t armed;       // ODSI_WD7_MAGIC = armed
+    volatile uint32_t arm9_beat;   // copy of the ARM9 main-loop beat
+    volatile uint32_t pad[6];
+} odsi_wd7_t;
+#define ODSI_WD7 ((odsi_wd7_t *)(ODSI_MBOX_ADDR + ODSI_WD7_OFFSET))
 #define ODSI_MBOX_MAGIC     0x4953444Fu  // "ODSI"
 
 enum {
@@ -56,6 +71,7 @@ typedef struct {
     uint32_t snd_words;        // ring length in words
     uint32_t snd_timer;        // DS channel timer value (0x10000 - period)
     uint8_t snd_vol[2], snd_pan[2];
+    volatile uint32_t wd7_fired;   // ARM7 watchdog: set just before its restart (test: CRASH wd7probe)
 } odsi_mbox_t;
 
 #define ODSI_MBOX ((odsi_mbox_t *)ODSI_MBOX_ADDR)

@@ -328,6 +328,18 @@ static void autorun_one(const char *line)
         extern u32 gba_xlramchain;
         gba_xlramchain = 1;
     }
+    else if (!strcmp(line, "HBLINEEND")) {               // A/B: HBlank-DMA scenes stop at every line end (old scheduling)
+        extern u32 gba_hb_lineend;
+        gba_hb_lineend = 1;
+    }
+    else if (!strcmp(line, "EVNOCACHE")) {               // A/B: next event always computed in full
+        extern u32 gba_evcache_off;
+        gba_evcache_off = 1;
+    }
+    else if (!strcmp(line, "SYNCALL")) {                 // test: every HBlank and line end is an event (results must not change)
+        extern u32 gba_sync_all;
+        gba_sync_all = 1;
+    }
     else if (!strcmp(line, "DMASLOW")) {                 // A/B: DMA without the contiguous copy path
         extern u32 gba_dma_slow;
         gba_dma_slow = 1;
@@ -446,6 +458,10 @@ static void autorun_one(const char *line)
         crash_test_hang();
     else if (!strcmp(line, "CRASH hangfs"))
         crash_test_hang_fs();
+    else if (!strcmp(line, "CRASH hardhang"))          // IRQs off: only the ARM7 watchdog can restart
+        crash_test_hard_hang();
+    else if (!strcmp(line, "CRASH wd7probe"))          // ARM7 watchdog trigger test (no real hang)
+        crash_test_wd7_probe();
     char flat[sizeof(message)];
     snprintf(flat, sizeof(flat), "%s", message);
     for (char *c = flat; *c; c++)

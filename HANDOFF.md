@@ -50,6 +50,31 @@ approximate "fast mode". The user wants it to feel like magic; modern hacks
   interpreter loops that enter native code (run_arm in main RAM, run_thumb)
   ~14 %, xlate_enter/get_block ~9 %, about 450 C-level entries per frame.
 
+## Event model fix (2026-11-27, changes all references)
+- Sound FIFO refills (timer overflow -> sound DMA) were applied at the next
+  sync point, so results depended on where the core synced (test: SYNCALL=1
+  changed every game's hash). Now the overflow that starts a refill is an
+  event; with it, results are the same with SYNCALL (every HBlank and line end
+  an event) on FireRed, Seaglass, Unbound, Monomyth, Lazarus, timing ROM.
+- HBlank-DMA scenes no longer stop at every line end (only VBlank / VCount
+  IRQ line ends and HBlank starts).
+- New Mac references: Lazarus bench (keys2host of A@1900/40*253:4, 12000)
+  bf3c8c5c; FireRed bench d0a0b533; melonDS set: Unbound 900 1dad985d,
+  Monomyth 900 cf32678f, FireRed 300 f377ab23, Lazarus 600 b31b6ca1.
+  Monomyth frame 600 still shows "No throttle", frame 1800 the map.
+- Probe switches: SYNCALL=1 (must not change results), SNDLAZY=1 (old sound
+  timing), HBLE=1 (old line-end events). DSi autorun: SYNCALL, HBLINEEND.
+- Mac probe KEYS need `src/tools/keys2host.py` (DSi script format differs).
+- ITCM budget: gba_event_dist grew and pushed the stubs out of ITCM (-5 fps,
+  silent). Now compiled -Os (GBA_SMALL) and the log/lzbench say
+  STUBS_IN_MAIN_RAM when it happens.
+
+## ARM7 watchdog / open crash (2026-11-27)
+- ARM7 restarts the console when the ARM9 beat stops for 60 s (odsi_shared.h
+  ODSI_WD7). Test in melonDS: `CRASH wd7probe` (logs WD7_FIRED).
+- Open: intermittent DSi data abort / hang with the new event model builds
+  (TEST_LOG "Event model fix"). Not reproduced in melonDS.
+
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM
   blocks with the SMC range check), fewer stub calls.
@@ -74,7 +99,7 @@ approximate "fast mode". The user wants it to feel like magic; modern hacks
   MH2LO/MH2HI, IWDUMP/EWDUMP + *FILE, TRACE_FRAME/TRACE_N (pc op cycle), TRACEW).
   `src/tools/keys2host.py` converts DSi KEYS scripts.
 - DSi (real, 192.168.100.34): `src/tools/lzbench.sh label <crc>` (Lazarus,
-  ref 697b1c60), `src/tools/frbench.sh label` (FireRed, Mac ref 897eaf76),
+  ref bf3c8c5c since the event model fix; was 697b1c60), `src/tools/frbench.sh label` (FireRed, Mac ref d0a0b533; was 897eaf76),
   `EXTRA="..."` adds autorun lines. `src/tools/opendsi.py` (push/pull/ls/reboot/logs).
   Autorun commands (DEV): KEYS, GBAPROBE n path, MEMHASH, MEMHASH2 lo hi,
   IWDUMP/EWDUMP frame, TRACEW lo hi, XLVERIFY [frame] (exact per-block

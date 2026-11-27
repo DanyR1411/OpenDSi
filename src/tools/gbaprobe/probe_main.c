@@ -312,8 +312,19 @@ int main(int argc, char **argv)
     printf("PROBE_BEGIN rom=%s size=%ld title=%.12s code=%.4s frames=%u\n", argv[1], size,
            (char *)(g.rom ? g.rom : backing) + 0xA0, (char *)(g.rom ? g.rom : backing) + 0xAC, frames);
     key_script = getenv("KEYS");
+    {   // scheduler A/B (exactness checks of the event model)
+        extern u32 gba_hb_lineend, gba_snd_lazy;
+        if (getenv("HBLE")) gba_hb_lineend = 1;          // HBlank-DMA scenes: every line end is an event (old)
+        if (getenv("SNDLAZY")) gba_snd_lazy = 1;         // sound refill overflows are not events (old)
+        extern u32 gba_sync_all;
+        if (getenv("SYNCALL")) gba_sync_all = 1;         // every HBlank and line end is an event (must not change results)
+        extern u32 gba_evcache_off, gba_evcache_check;
+        if (getenv("EVNOCACHE")) gba_evcache_off = 1;    // next event always computed in full
+        if (getenv("EVCHECK")) gba_evcache_check = 1;    // cached next event compared with the full computation
+    }
     if (getenv("TRACEW")) { tr_lo = (u32)atoi(getenv("TRACEW")); tr_hi = (u32)atoi(strchr(getenv("TRACEW"), ',') + 1); g.on_trace = on_trace; }
     gba_run(&g, frames, 4000000000ull);
+    { extern u32 gba_evcache_check, gba_evcache_bad, gba_evcache_early; if (gba_evcache_check) printf("EVCHECK bad=%u early=%u\n", gba_evcache_bad, gba_evcache_early); }
     printf("PROBE_END stop=%s pc=%08x opcode=%08x thumb=%d mode=%02x text=\"%s\" frames=%u "
            "instructions=%llu io_writes=%u dispcnt_changes=%u forced_blank_frames=%u "
            "first_display_frame=%u\n",

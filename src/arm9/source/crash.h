@@ -14,6 +14,8 @@ void crash_stop(void);
 void crash_poll(void);          // call once per main-loop frame
 void crash_test_arm9(int kind); // 0 = undefined instruction, 1 = data abort
 void crash_test_hang(void);
+void crash_test_hard_hang(void);
+void crash_test_wd7_probe(void);
 void crash_test_hang_fs(void);  // hang while the SD is marked busy
 
 #endif

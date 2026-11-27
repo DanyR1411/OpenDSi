@@ -2241,7 +2241,7 @@ __attribute__((long_call, noinline)) static void stubs_rebuild(gba_t *g)
     emit_stubs();
     itcm_stub_end = ovf ? 0 : cn;
     drain_wb();
-    jita_stub_lo = (u32)(uintptr_t)itcm_base; jita_stub_hi = (u32)(uintptr_t)(itcm_base + cn);
+    jita_stub_lo = ovf ? 0 : (u32)(uintptr_t)itcm_base; jita_stub_hi = ovf ? 0 : (u32)(uintptr_t)(itcm_base + cn);
 }
 
 bool jita_init(gba_t *g)

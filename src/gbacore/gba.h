@@ -163,6 +163,10 @@ typedef struct gba_s {
     u8 xl_thr;             // taken branches before a target is translated (1..13; 0 = XL_HOT)
     // Debug trace (DEV/probe): IRQ entries, spin skips, native runs. NULL = off.
     void (*on_trace)(void *ctx, int kind, u32 a, u32 b, u32 c);
+    // Next event as an absolute time (cycles - tick_pending): valid until an
+    // I/O write, a DMA end, or the event itself (gba_event_dist).
+    u64 ev_abs;
+    u8 ev_ok;
 } gba_t;
 
 #define XL_HOT 12

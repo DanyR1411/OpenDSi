@@ -207,10 +207,23 @@ static ARM_CODE __attribute__((noinline)) uint32_t read_spsr_irq(void)
     return v;
 }
 
+// ARM7 watchdog line (odsi_shared.h): ARM9 is its only writer.
+static void wd7_publish(uint32_t armed)
+{
+    odsi_wd7_t *w = ODSI_WD7;
+    w->armed = armed;
+    w->arm9_beat = crash_main_beat;
+    DC_FlushRange(w, sizeof(*w));
+}
+
+static volatile bool wd7_frozen;        // test: the published beat stops (ARM9 keeps running)
+
 static void watchdog_tick(void)
 {
     if (!wd_enabled)
         return;
+    if (!wd7_frozen)
+        wd7_publish(ODSI_WD7_MAGIC);    // the beat value stops changing when the main loop stops
 
     static uint32_t wd_pause_ticks;
     if (crash_wd_pause && crash_main_beat == wd_last_beat && ++wd_pause_ticks < 30 * WD_HZ) {
@@ -324,6 +337,7 @@ void crash_stop(void)
 {
     wd_enabled = false;
     timerStop(WD_TIMER);
+    wd7_publish(0);                     // disarm the ARM7 watchdog (boot handoff)
 }
 
 void crash_poll(void)
@@ -372,4 +386,40 @@ void crash_test_hang(void)
     crash_stage = "hang_test";
     while (1)
         ;
+}
+
+// ARM9 stops with IRQs off: no ARM9 watchdog, no FIFO. The ARM7 watchdog
+// must restart the console after ODSI_WD7_S seconds.
+void crash_test_hard_hang(void)
+{
+    crash_stage = "hang_test_hard";
+    REG_IME = 0;
+    setCPSR(getCPSR() | 0x80u);
+    while (1)
+        ;
+}
+
+// The ARM7 watchdog fires when the published ARM9 beat stops: freeze it,
+// keep the ARM9 alive, report when ARM7 sets wd7_fired (it restarts right
+// after; melonDS does not restart, so the report is the test result).
+void crash_test_wd7_probe(void)
+{
+    crash_stage = "wd7_probe";
+    odsi_mbox_t *m = ODSI_MBOX;
+    m->wd7_fired = 0;
+    DC_FlushRange(m, sizeof(*m));
+    wd7_frozen = true;
+    uint32_t t0 = tm_ms();
+    while (tm_ms() - t0 < (ODSI_WD7_S + 30) * 1000u) {
+        crash_poll();
+        swiWaitForVBlank();
+        DC_InvalidateRange(m, sizeof(*m));
+        if (m->wd7_fired) {
+            TRAPLOG("WD7_FIRED", "after_ms=%lu frames=%lu", (unsigned long)(tm_ms() - t0), (unsigned long)m->wd7_fired);
+            tm_flush();
+            break;
+        }
+    }
+    if (!m->wd7_fired) TRAPLOG("WD7_FIRED", "never after_ms=%lu", (unsigned long)(tm_ms() - t0));
+    wd7_frozen = false;
 }

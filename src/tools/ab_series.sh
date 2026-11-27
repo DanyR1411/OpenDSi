@@ -6,5 +6,5 @@ sleep 20
 for spec in "$@"; do
     label="${spec%%:*}"; extra="${spec#*:}"; [ "$extra" = "$spec" ] && extra=""
     echo "== $label ($extra)"
-    EXTRA="$extra" src/tools/lzbench.sh "$label" 697b1c60 2>&1 | grep -E "frames=|FAIL" | head -2
+    EXTRA="$extra" src/tools/lzbench.sh "$label" ${REF:-bf3c8c5c} 2>&1 | grep -E "frames=|FAIL" | head -2
 done

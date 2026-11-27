@@ -5,7 +5,7 @@
 # autorun lines, e.g. "ROMSLOTS 24" for ROM page misses; SECS; GAMES=g:frames:crc ...)
 cd "$(dirname "$0")/../.."
 bad=0
-for spec in ${GAMES:-unbound:900:af11413c monomyth:900:9679582c firered:300:f42de15e lazarus:600:7510cd19}; do
+for spec in ${GAMES:-unbound:900:1dad985d monomyth:900:cf32678f firered:300:f377ab23 lazarus:600:b31b6ca1}; do
     IFS=: read g n want <<< "$spec"
     pkill -9 -x melonDS 2>/dev/null
     EMU_DSI=1 CLEAN=1 AUTORUN="${EXTRA:+$EXTRA

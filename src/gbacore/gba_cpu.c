@@ -70,6 +70,7 @@ void gba_reset(gba_t *g)
 {
     if (!cond_lut[0xE]) cond_lut_init();
     memset(g->r, 0, sizeof(g->r));
+    g->ev_ok = 0;
     memset(g->bank_r13, 0, sizeof(g->bank_r13));
     g->cpsr = M_SYS;
     g->nzcv = 0;

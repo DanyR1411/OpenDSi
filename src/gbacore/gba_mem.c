@@ -7,6 +7,11 @@
 #if defined(ARM9) && defined(__NDS__)
 #pragma GCC optimize("O3", "no-tree-loop-distribute-patterns")  // no memcpy/memset calls
 #endif
+#if defined(__GNUC__) && !defined(__clang__)
+#define GBA_SMALL __attribute__((optimize("Os")))   // ITCM code: size first (the stubs share the tail)
+#else
+#define GBA_SMALL
+#endif
 
 // The large memories are allocated once and reused for every run: repeated
 // large malloc/free fragmented the DSi heap (measured: out_of_memory on the
@@ -92,6 +97,7 @@ GBA_HOT static void dma_run(gba_t *g, int n)
     } else {
         IO16(g, 0xBA + 12 * n) &= 0x7FFF;                   // disable
     }
+    g->ev_ok = 0;                                           // next event: DMA state changed
     g->in_dma--;
 }
 
@@ -222,7 +228,7 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
         g->line_cycle -= CYC_LINE;
         g->epoch++;
         *stat &= ~2;
-        g->vcount = (g->vcount + 1) % LINES;
+        g->vcount = g->vcount + 1 == LINES ? 0 : g->vcount + 1;    // (no '%': no divide instruction)
         IO16(g, 0x006) = (u16)g->vcount;
         if (g->on_poll && (g->vcount & 31) == 0)
             g->on_poll(g->ctx);
@@ -283,7 +289,14 @@ GBA_HOT u32 gba_line_dist(gba_t *g, bool hblank)
     return CYC_LINE - g->line_cycle;
 }
 
-GBA_HOT u32 gba_event_dist(gba_t *g)
+// Sound FIFO refill: the overflow of timer 0/1 after which a FIFO has 16
+// bytes or less starts its sound DMA (memory reads, bus cycles): an event at
+// that exact overflow (gba_event_dist). A FIFO on a cascaded timer: every
+// overflow of the timers is an event (rare, conservative).
+u32 gba_snd_lazy;                       // A/B (reference check only): 1 = sound refill overflows are not events (old)
+u32 gba_sync_all;                       // test: every HBlank start and line end is an event (results must not change)
+u32 gba_hb_lineend;                     // A/B: 1 = HBlank DMA/IRQ scenes also stop at every line end (old)
+GBA_HOT GBA_SMALL static u32 event_dist_full(gba_t *g)
 {
     u16 stat = IO16(g, 0x004);
     if (!(stat & 2) && g->line_cycle >= CYC_HDRAW)
@@ -295,21 +308,46 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
         u16 cnt = IO16(g, 0xBA + 12 * n);
         hb = (cnt & 0x8000) && ((cnt >> 12) & 3) == 2;
     }
-    u32 d;
-    if (hb) {
-        d = (stat & 2) ? CYC_LINE - g->line_cycle : CYC_HDRAW - g->line_cycle;
-    } else {
-        // Next line that must be an event: 160 (VBlank: IRQ, DMA, frame
-        // count) and the VCount match line when its IRQ is on.
-        u32 lines = (160 + LINES - 1 - g->vcount) % LINES + 1;      // 1..228
-        if (stat & 0x20) {
-            u32 m = (stat >> 8) & 0xFF;
-            if (m < LINES) {
-                u32 lm = (m + LINES - 1 - g->vcount) % LINES + 1;
-                if (lm < lines) lines = lm;
+    // Next line end that must be an event: line 160 (VBlank: IRQ, DMA,
+    // frame count) and the VCount match line when its IRQ is on. Other line
+    // ends change only VCOUNT/DISPSTAT (seen through synced I/O reads).
+    // (no '%': the ARM9 has no divide instruction; both values are < 2 * LINES)
+    u32 lines = 160 + LINES - 1 - g->vcount;                       // then mod LINES, + 1: 1..228
+    if (lines >= LINES) lines -= LINES;
+    lines++;
+    if (stat & 0x20) {
+        u32 m = (stat >> 8) & 0xFF;
+        if (m < LINES) {
+            u32 lm = m + LINES - 1 - g->vcount;
+            if (lm >= LINES) lm -= LINES;
+            lm++;
+            if (lm < lines) lines = lm;
+        }
+    }
+    u32 d = (CYC_LINE - g->line_cycle) + CYC_LINE * (lines - 1);
+    if (hb || gba_sync_all) {                          // next HBlank start (this line or the next)
+        u32 dh = (stat & 2) ? (CYC_LINE - g->line_cycle) + ((gba_hb_lineend || gba_sync_all) ? 0 : CYC_HDRAW) : CYC_HDRAW - g->line_cycle;
+        if (dh < d) d = dh;
+    }
+    // Sound FIFO refill overflows (see above).
+    u32 snd_k[2] = { 0, 0 };                            // per timer: overflows to the first refill (0: none)
+    bool snd_all = false;
+    if (!gba_snd_lazy && (IO16(g, 0x84) & 0x80)) {
+        // FIFO A/B fed by DMA1/DMA2 in sound mode (enabled, start = 3, dst = FIFO)
+        u32 fed = 0;                                    // bit 0: FIFO A, bit 1: FIFO B
+        u16 c1 = IO16(g, 0xC6), c2 = IO16(g, 0xD2);
+        if ((c1 & 0xB000) == 0xB000) { u32 a = g->dma_dst[1] & ~3u; fed |= (a == 0x040000A0u) | (a == 0x040000A4u) << 1; }
+        if ((c2 & 0xB000) == 0xB000) { u32 a = g->dma_dst[2] & ~3u; fed |= (a == 0x040000A0u) | (a == 0x040000A4u) << 1; }
+        if (fed) {
+            u16 h = IO16(g, 0x82);
+            for (u32 ch = 0; ch < 2; ch++) {
+                if (!((fed >> ch) & 1)) continue;
+                u32 t = (h >> (10 + 4 * ch)) & 1;
+                if (t && (IO16(g, 0x106) & 4)) { snd_all = true; continue; }
+                u32 kk = g->snd_n[ch] > 17 ? g->snd_n[ch] - 16u : 1u;
+                if (!snd_k[t] || kk < snd_k[t]) snd_k[t] = kk;
             }
         }
-        d = (CYC_LINE - g->line_cycle) + CYC_LINE * (lines - 1);
     }
     // Timer overflow is an event only with its IRQ on, or when the next
     // timer counts its overflows (cascade).
@@ -317,7 +355,12 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
         u16 ctl = IO16(g, 0x102 + 4 * n);
         if (!(ctl & 0x80) || (n > 0 && (ctl & 4)))
             continue;
-        bool need = ctl & 0x40;
+        if (n < 2 && snd_k[n] && !(ctl & 0x40)) {       // sound refill overflow (k-th from now)
+            u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n]
+                  + (u64)(snd_k[n] - 1) * ((u64)(0x10000u - g->tm_reload[n]) << tm_shift[ctl & 3]);
+            if (t < d) d = (u32)t;
+        }
+        bool need = (ctl & 0x40) || snd_all;
         for (int m = n + 1; m < 4 && !need; m++) {
             u16 c2 = IO16(g, 0x102 + 4 * m);
             if (!((c2 & 0x80) && (c2 & 4))) break;      // chain ends
@@ -329,6 +372,31 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
         if (t < d) d = (u32)t;
     }
     return d ? d : 1;
+}
+
+// The next event's absolute time does not move while time passes: its
+// inputs are I/O configuration (DISPSTAT, DMA, timers, sound; changed only by
+// I/O writes and DMA ends, which clear ev_ok) and counters that advance with
+// time. Recomputed when invalid or when the event has come.
+u32 gba_evcache_off, gba_evcache_check, gba_evcache_bad, gba_evcache_early;     // A/B; test: compare with the full computation
+GBA_HOT u32 gba_event_dist(gba_t *g)
+{
+    u64 t = g->cycles - g->tick_pending;
+    if (g->ev_ok && t < g->ev_abs && !g->in_dma && !gba_evcache_off) {     // in a DMA (nested syncs): full
+        u32 d = (u32)(g->ev_abs - t);
+        if (__builtin_expect(gba_evcache_check, 0)) {
+            u32 f = event_dist_full(g);
+            if (d > f) {                                    // later than the full answer: an event would be missed
+                gba_evcache_bad++;
+            }
+            else if (d < f) gba_evcache_early++;            // earlier: one extra sync only (results do not depend on syncs)
+        }
+        return d;
+    }
+    u32 d = event_dist_full(g);
+    g->ev_abs = t + d;
+    g->ev_ok = !g->in_dma;
+    return d;
 }
 
 GBA_HOT void gba_sync(gba_t *g)
@@ -370,6 +438,7 @@ static u16 io_read16(gba_t *g, u32 off)
 
 static void io_write16(gba_t *g, u32 off, u16 v)
 {
+    g->ev_ok = 0;                                           // next event: recompute (configuration)
     off &= 0x3FE;
     if (off >= 0x400)
         return;

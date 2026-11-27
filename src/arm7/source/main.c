@@ -22,6 +22,7 @@ _Static_assert(offsetof(odsi_mbox_t, arm7i_len) == 112, "arm7i_len");
 static volatile bool exit_loop = false;
 static volatile bool boot_request = false;
 static volatile bool crash_request = false;
+static volatile bool wd7_reboot = false;
 
 static void power_button_cb(void)
 {
@@ -36,6 +37,17 @@ static void vblank_handler(void)
     Wifi_Update();
     odsi_mbox_t *m = ODSI_MBOX;
     m->arm7_heartbeat++;
+    // Watchdog of the ARM9 (odsi_shared.h): restart when its beat stops.
+    static uint32_t wd_last, wd_frames;
+    odsi_wd7_t *w = ODSI_WD7;
+    if (w->armed != ODSI_WD7_MAGIC || w->arm9_beat != wd_last) {
+        wd_last = w->arm9_beat;
+        wd_frames = 0;
+    } else if (++wd_frames == ODSI_WD7_S * 60) {
+        m->wd7_fired = wd_frames;       // ARM9 (if alive) can still log it: restart 2 s later
+    } else if (wd_frames >= ODSI_WD7_S * 60 + 120) {
+        wd7_reboot = true;              // main loop: I2C work outside the IRQ
+    }
 }
 
 static bool sound_on;
@@ -139,6 +151,8 @@ int main(void)
     while (!exit_loop) {
         if (boot_request)
             do_boot_handoff();
+        if (wd7_reboot)
+            systemReboot();             // ARM7: I2C reset (DSi) / power control
         if (crash_request) {
             crash_request = false;
             // Execute an undefined ARM instruction to test the handler.

@@ -48,7 +48,13 @@ uint32_t odsi_crc32(uint32_t crc, const void *p, size_t n)
 
 uint32_t tm_ms(void)
 {
-    return (uint32_t)(tm_ticks() / (BUS_CLOCK / 1000));
+    // floor(t / d) with two 32-bit divisions (no 64-bit library call; same
+    // value while t < 2^48, 97 days of uptime): t = hi * 2^16 + lo.
+    uint64_t t = tm_ticks();
+    const uint32_t d = BUS_CLOCK / 1000;
+    uint32_t hi = (uint32_t)(t >> 16), lo = (uint32_t)t & 0xFFFF;
+    uint32_t q1 = hi / d, r1 = hi - q1 * d;
+    return (q1 << 16) + ((r1 << 16) | lo) / d;
 }
 
 uint32_t tm_us(void)

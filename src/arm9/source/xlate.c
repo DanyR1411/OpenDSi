@@ -33,7 +33,7 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall, gba_xloldchk, gba_xlnoio, gba_xlnom4a;
 #else
 #define gba_xlnolink 0
 #define gba_xlnodyn 0
@@ -44,6 +44,9 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnofe2 0
 #define gba_xlstubmain 0
 #define gba_xlsegall 0
+#define gba_xloldchk 0
+#define gba_xlnoio 0
+#define gba_xlnom4a 0
 #define gba_xlramchain 0
 #endif
 
@@ -59,6 +62,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define OFF_PFCAP ((u32)offsetof(gba_t, pf_cap0))
 #define OFF_PFNX ((u32)offsetof(gba_t, pf_nx0))
 #define OFF_TREG ((u32)offsetof(gba_t, t_reg))
+#define OFF_XLIO ((u32)offsetof(gba_t, xl_io))
 #define OFF_TN16 ((u32)offsetof(gba_t, tn16))
 #define OFF_TN32 ((u32)offsetof(gba_t, tn32))
 #define OFF_TNS16 ((u32)offsetof(gba_t, tns16))
@@ -72,7 +76,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 _Static_assert(offsetof(gba_t, tns16) + 16 < 4096 && offsetof(gba_t, pf_c) < 4096, "timing offsets");
 _Static_assert(offsetof(gba_t, r) == 0, "r");
 _Static_assert(offsetof(gba_t, rom_pages) < 4096 - 2048, "pages");
-_Static_assert(offsetof(gba_t, jit_dyn_lim) < 4096 && offsetof(gba_t, nzcv) < 4096, "off");
+_Static_assert(offsetof(gba_t, jit_dyn_lim) < 4096 && offsetof(gba_t, nzcv) < 4096 && offsetof(gba_t, xl_io) < 4096, "off");
 _Static_assert(offsetof(gba_t, rom_size) < 4096 && offsetof(gba_t, iwram) < 4096 && offsetof(gba_t, ewram) < 4096, "off");
 
 #define SA 11                          // scratch A (address)
@@ -107,7 +111,7 @@ typedef struct {
 #endif
 } ablock_t;
 
-typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; u32 coll, evicted; u64 decl_cyc; u32 decl0; } jita_stats_t;
+typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; u32 coll, evicted; u64 decl_cyc; u32 decl0; u32 io_hit, io_miss; u64 m4a; } jita_stats_t;
 jita_stats_t jita_stats;
 
 static u32 *arena;
@@ -173,6 +177,102 @@ static void str_g(u32 cond, u32 rd, u32 off) { E((cond << 28) | 0x058C0000 | (rd
 static u32 b_word(u32 cond, u32 from, u32 to) { return (cond << 28) | 0x0A000000 | (((s32)to - (s32)(from + 2)) & 0x00FFFFFF); }
 static u32 bl_abs(const u32 *to) { return 0xEB000000 | (((s32)(to - (cb + cn + 2))) & 0x00FFFFFF); }
 
+// -------------------------------------------------- other accesses -------
+// A load or store that is not RAM or Game Pak ROM (a stub jumps to
+// odsi_xl_io, which calls this). Done with the core's own functions, so the
+// state is the interpreter's, but only when it cannot change what the running
+// block assumed: palette, VRAM, OAM, SRAM/flash bytes, IE/IF/IME reads and
+// writes (not when an IRQ would become pending), reload writes of a stopped
+// TM2/TM3. IE/IF/IME change only at events, which end the block first.
+// saved: r1-r12, lr, CPSR, r0 as pushed. site: the miss word; the block's
+// ldr/str follows it (an unmapped store loads lr from g->r[] first).
+// Returns the host address that ldr/str then uses (0: leave the block) in the
+// low half, the data cost in the high half.
+static u32 xl_sink;                      // loads read it, stores write it away
+#define XL_IO_MARGIN 200                 // cycles: over a segment's worst case (XL_SEG) plus SRAM extras
+
+static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const u32 *saved, const u32 *site)
+{
+    if (gba_xlnoio) return 0;
+#ifdef ODSI_DEV
+    if (g->xvj_ptr) return 0;           // XLVERIFY: keep these in the interpreter (not undoable)
+#endif
+    u32 insn = site[1], val = 0;
+    bool unmapped = (insn & 0xFFFFF000) == 0xE59CE000;     // ldr lr, [r12, #reg]: stored value
+    if (unmapped) { val = g->r[(insn >> 2) & 15]; insn = site[2]; }
+    u32 size, rt = (insn >> 12) & 15;
+    bool store;
+    switch (insn & 0xFFFF0FFF) {         // the translator's load/store forms, base r11
+    case 0xE59B0000: size = 4; store = false; break;
+    case 0xE58B0000: size = 4; store = true; break;
+    case 0xE5DB0000: size = 1; store = false; break;
+    case 0xE5CB0000: size = 1; store = true; break;
+    case 0xE1DB00B0: size = 2; store = false; break;
+    case 0xE1CB00B0: size = 2; store = true; break;
+    case 0xE1DB00D0: size = 1; store = false; break;
+    case 0xE1DB00F0: size = 2; store = false; break;
+    default: return 0;
+    }
+    if (unmapped && !store) return 0;
+    if (store && !unmapped) {
+        if (rt > 9) return 0;
+        val = rt ? saved[rt - 1] : saved[14];
+    }
+    u32 r = a >> 24;
+    if (r == 4) {
+        u32 off = a & 0x00FFFFFF, end = off + size - 1;
+        bool irq_regs = (off >= 0x200 && end <= 0x203) || (off >= 0x208 && end <= 0x20B);
+        if (!store) {
+            if (!irq_regs) return 0;     // others change with time (VCOUNT, timers) or are rare
+        } else if (irq_regs) {           // no IRQ may become pending in the block
+            u32 ie = IO16(g, 0x200), iff = IO16(g, 0x202), ime = IO16(g, 0x208);
+            for (u32 k = 0; k < size; k++) {
+                u32 b = off + k, v = (val >> (8 * k)) & 0xFF, sh = (b & 1) * 8;
+                if ((b & ~1u) == 0x200) ie = (ie & ~(0xFFu << sh)) | (v << sh);
+                else if ((b & ~1u) == 0x202) iff &= ~(v << sh);
+                else if ((b & ~1u) == 0x208) ime = (ime & ~(0xFFu << sh)) | (v << sh);
+            }
+            if ((ime & 1) && (ie & iff & 0x3FFF) && !(g->cpsr & 0x80)) return 0;
+        } else if (!(size == 2 && (off == 0x108 || off == 0x10C) && !(IO16(g, off + 2) & 0x80))) {
+            // TM2/TM3 reload only while that timer is stopped: a running one
+            // could overflow in cycles not yet ticked, with the old value.
+            return 0;
+        }
+    } else if (r == 0x0E || r == 0x0F) {
+        if (size != 1) return 0;         // 8-bit bus
+        // SRAM can cost more than the block's budget assumed per access: only
+        // far from the next event (used: r10 = instructions + extra << 16).
+        u32 used = (saved[9] + (saved[9] << 16)) >> 16;
+        if ((g->jit_dyn_lim >> 16) < used + XL_IO_MARGIN) return 0;
+    } else if (r < 5 || r > 7) {
+        return 0;
+    }
+    if (store) {
+        g->mem_writes++;                 // as the interpreter's wr8/16/32
+        if (size == 4) gba_write32(g, a, val);
+        else if (size == 2) gba_write16(g, a, (u16)val);
+        else gba_write8(g, a, (u8)val);
+    } else {
+        xl_sink = size == 4 ? gba_read32(g, a) : size == 2 ? gba_read16(g, a) : gba_read8(g, a);
+    }
+    u32 d = (size == 4 ? g->tn32[r] : g->tn16[r]) + (store ? 0 : 1);   // t_data: loads + 1 internal cycle
+    if (g->pf_live) {                    // Game Pak code with prefetch: it reads on meanwhile
+        u32 c = g->pf_c + d;
+        g->pf_c = (u8)(c > g->pf_cap0 ? g->pf_cap0 : c);
+    }
+    return (u64)d << 32 | (u32)(uintptr_t)&xl_sink;
+}
+
+u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site);
+__attribute__((used, noinline)) u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site)
+{
+    u64 r = xl_io_do(g, a, saved, site);
+#ifdef ODSI_DEV
+    if (r) jita_stats.io_hit++; else jita_stats.io_miss++;
+#endif
+    return r;
+}
+
 // ------------------------------------------------------------- stubs ----
 // Single access. in: r11 = GBA address, lr = return. Hit: r11 = host
 // address, return to lr + 4. Miss: return to lr (a branch to the miss
@@ -223,7 +323,8 @@ static void emit_stub(bool load, u32 amask, bool pf)
     if (load) {                         // Game Pak WS0 (0x08/0x09) only: other wait states: interpreter
         E(0xE2400008);                  // sub r0, r0, #8
         E(0xE3500001);                  // cmp r0, #1
-        fx[nf++] = 0x80000000 | cn; E(0);                // bhi miss
+        if (gba_xlnoio) { fx[nf++] = 0x80000000 | cn; E(0); }    // bhi miss
+        else E(0x859CF000 | OFF_XLIO);  // ldrhi pc, [r12, #xl_io]  (I/O, VRAM, save: odsi_xl_io)
         E(0xE3CBB4FE);                  // bic r11, r11, #0xFE000000
         ldr_g(0, OFF_ROMSIZE);          // ldr r0, [r12, #rom_size]
         E(0xE15B0000);                  // cmp r11, r0
@@ -237,8 +338,10 @@ static void emit_stub(bool load, u32 amask, bool pf)
         E(0xE080B82B);                  // add r11, r0, r11, lsr #16
         stub_time((amask == 3 ? tg->tn32[8] : tg->tn16[8]) + I, pf, true);
         bhit = cn; E(0);                // b hit
-    } else {
+    } else if (gba_xlnoio) {
         fx[nf++] = 0xE0000000 | cn; E(0);                // b miss
+    } else {
+        E(0xE59CF000 | OFF_XLIO);       // ldr pc, [r12, #xl_io]
     }
     u32 iw = cn;
     ldr_g(0, OFF_IWRAM);
@@ -1394,6 +1497,12 @@ static int rom_thumb(const gba_t *g, u32 pc, u16 *out, int max)
 }
 
 // Records for the block: number of records (0 = first not translatable).
+// Is a one of the two entry points of the native mixer loop (gba_m4a.c)?
+static __attribute__((noinline)) bool m4a_head(const gba_t *g, u32 a)
+{
+    return !gba_xlnom4a && (gba_m4a_at(g, a) || gba_m4a_at(g, a - 8));
+}
+
 static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src, u32 nunits, bool map)
 {
     int nr = 0;
@@ -1402,6 +1511,7 @@ static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src
     while (i < nunits && nr < AMAX) {
         rec_t *r = &rec[nr];
         int k;
+        if (!thumb && !rom && i && m4a_head(g, start + 4 * i)) break;   // the native mixer loop starts here
         if (thumb) k = thumb_rec((const u16 *)src, (int)i, (int)nunits, start, rom, r, map);
         else k = arm_rec(((const u32 *)src)[i], start + 4 * i, r, map);
         if (k == K_NO) break;
@@ -1412,7 +1522,6 @@ static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src
                     (k == K_POP && ((r->op >> 24) & 1));
         if (term && maxfwd <= r->pc) break;
     }
-    (void)g;
     return nr;
 }
 
@@ -1522,8 +1631,9 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         T_K = 0; T_CZERO = false;
         b->pflive = T_PF;
         // Bounds only over what native code can reach: the stubs accept
-        // EWRAM, IWRAM and Game Pak WS0 data; code runs from BIOS (via
-        // exits only), EWRAM, IWRAM and WS0.
+        // EWRAM, IWRAM and Game Pak WS0 data (odsi_xl_io's I/O and video
+        // memory are cheaper; it checks the budget itself for SRAM); code
+        // runs from BIOS (via exits only), EWRAM, IWRAM and WS0.
         static const u8 dregs[4] = { 2, 3, 8, 9 };
         static const u8 cregs[5] = { 0, 2, 3, 8, 9 };
         T_DW = 0; T_RMAX = 0;
@@ -1613,16 +1723,20 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         if (rom && xl_link_on) {
             // Linked entry: budget for the first segment, else leave before the block.
             b->lent = cb + cn;
+            ldr_g(SB, OFF_DL);                               // ldr lr, [r12, #jit_dyn_lim]  (first: no load interlock)
             E(0xE08AB80A);                                   // add r11, r10, r10, lsl #16
             if (seg_b0 < 256) E(0xE28BB800 | seg_b0);        // add r11, r11, #bound << 16
-            ldr_g(SB, OFF_DL);                               // ldr lr, [r12, #jit_dyn_lim]
             E(0xE04EB00B);                                   // sub r11, lr, r11
-            E(0xE1A0BFAB);                                   // mov r11, r11, lsr #31
-            E(0xE08FF10B);                                   // add pc, pc, r11, lsl #2
-            E(0xE1A00000);                                   // nop
-            u32 bfit = cn; E(0);                             // fits
-            exit_to(0xE, start);                             // no: leave before the block
-            cb[bfit] = b_word(0xE, bfit, cn);
+            if (gba_xloldchk) {                              // DEV A/B: the two-branch form
+                E(0xE1A0BFAB); E(0xE08FF10B); E(0xE1A00000);
+                u32 bfit = cn; E(0);
+                exit_to(0xE, start);
+                cb[bfit] = b_word(0xE, bfit, cn);
+            } else {
+                E(0xE1A0BFCB);                               // mov r11, r11, asr #31   (0: fits, -1: not)
+                E(0xE08FF10B);                               // add pc, pc, r11, lsl #2 (0: on, -1: next word)
+                add_miss(start);                             // b <leave before the block> (out of line)
+            }
             E(0xE3A0E000);                                   // mov lr, #0
             str_g(0xE, SB, OFF_XLSLOT);                      // xl_slot = 0: the slot that led here is used up
             if (has_store) {                                 // spin-skip guard (xlate_enter does it for unlinked runs)
@@ -1662,16 +1776,20 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         if (target[i]) T_CZERO = false;
         label_at[i] = (s32)cn;
         if (chk) {                                               // budget check (every path into a label runs it)
+            ldr_g(SB, OFF_DL);          // ldr lr, [r12, #jit_dyn_lim]  (lim << 16; first: no load interlock)
             E(0xE08AB80A);              // add r11, r10, r10, lsl #16   (n + x in the top half)
             if (seg_b[i]) E(0xE28BB800 | seg_b[i]);              // add r11, r11, #bound << 16
-            ldr_g(SB, OFF_DL);          // ldr lr, [r12, #jit_dyn_lim]  (lim << 16)
             E(0xE04EB00B);              // sub r11, lr, r11
-            E(0xE1A0BFAB);              // mov r11, r11, lsr #31
-            E(0xE08FF10B);              // add pc, pc, r11, lsl #2
-            E(0xE1A00000);              // nop (skipped)
-            u32 bfit = cn; E(0);        // fits: go on
-            exit_to(0xE, pc);           // budget used: leave before this record
-            cb[bfit] = b_word(0xE, bfit, cn);
+            if (gba_xloldchk) {         // DEV A/B: the two-branch form
+                E(0xE1A0BFAB); E(0xE08FF10B); E(0xE1A00000);
+                u32 bfit = cn; E(0);
+                exit_to(0xE, pc);
+                cb[bfit] = b_word(0xE, bfit, cn);
+            } else {
+                E(0xE1A0BFCB);          // mov r11, r11, asr #31   (0: fits, -1: budget used)
+                E(0xE08FF10B);          // add pc, pc, r11, lsl #2 (0: go on, -1: the next word)
+                add_miss(pc);           // b <leave before this record> (out of line, one jump when it fits)
+            }
         }
         fall = true;
         bool data = false;
@@ -1791,7 +1909,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     }
     u32 code_words = cn, nsrc = 0;
     if (!rom) {                                                  // RAM source copy (aligned words)
-        const u32 *s = (const u32 *)((uintptr_t)src & ~3u);
+        const u32 *s = (const u32 *)((uintptr_t)src & ~(uintptr_t)3);
         nsrc = (end - start + (start & 2) + 3) / 4;
         for (u32 i = 0; i < nsrc; i++) E(s[i]);
     }
@@ -2089,7 +2207,7 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
         jita_stats.checks++;
 #endif
         u32 maxb;
-        const u32 *src = (const u32 *)((uintptr_t)src_ptr(g, key & ~1u, &maxb) & ~3u);
+        const u32 *src = (const u32 *)((uintptr_t)src_ptr(g, key & ~1u, &maxb) & ~(uintptr_t)3);
         const u32 *cp = b->src;
         u32 nw = (b->nsrc + ((key & 2) ? 2 : 0) + 3) / 4, d = 0;
         u32 i = 0;
@@ -2122,6 +2240,28 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 // Called by the interpreter after a taken branch (key = pc | 1 in Thumb).
 // Runs blocks back to back while each one fits the remaining budget.
 // Returns the next pc; *n = instructions run natively, *x = extra cycles.
+// The sound mixer loop (gba_m4a.c): run natively while a whole pass fits.
+// false: not that loop, or too close to the next event (then the translated
+// block: it stops exactly at the event). Main RAM (ITCM is full).
+static __attribute__((long_call, noinline)) bool m4a_try(gba_t *g, u32 *pc, u32 key, int chain, u32 *tn, u32 *tx, u32 avail, u32 left)
+{
+    u32 used = *tn + *tx;
+    if (!m4a_head(g, *pc) || avail <= used + 1 || left <= *tn + 1) return false;
+#ifdef ODSI_DEV
+    if (gba_xlverify) return false;
+#endif
+    u32 hn, hx, npc = gba_m4a_run(g, *pc, avail - used, left - *tn, &hn, &hx);
+    if (!hn) return false;
+    if (chain == 0) g->xl_hot[xl_slot(key)] = (u8)(xl_tag(key) << 4 | XL_RUN);
+    *tn += hn;
+    *tx += hx;
+#ifdef ODSI_DEV
+    jita_stats.m4a += hn;
+#endif
+    *pc = npc;
+    return true;
+}
+
 __attribute__((section(".itcm.text.jita"), target("arm"), noinline))
 static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *x_out)
 {
@@ -2140,6 +2280,10 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
     for (int chain = 0; chain < 64; chain++) {
         u32 r = pc >> 24;
         if (r < 2 || r == 4 || r > 0xD || (r >= 5 && r <= 7)) break;
+        if (__builtin_expect(r == 3 && !t, 0) && m4a_try(g, &pc, key, chain, &tn, &tx, avail, left)) {
+            link_slot = NULL;
+            continue;
+        }
         u32 ev0 = jita_stats.flushes;
         ablock_t *b = get_block(g, pc | t, chain == 0);
         if (jita_stats.flushes != ev0) link_slot = NULL;           // code was evicted: the slot may be gone
@@ -2326,6 +2470,8 @@ void jita_log(void)
         TRAPLOG("GBA_JITA_EXIT", "key=%08lx n=%lu", (unsigned long)exit_pc[b], (unsigned long)exit_n[b]);
         exit_n[b] = 0;
     }
+    TRAPLOG("GBA_JITA_IO", "hit=%lu miss=%lu", (unsigned long)jita_stats.io_hit, (unsigned long)jita_stats.io_miss);
+    TRAPLOG("GBA_JITA_M4A", "instructions_k=%lu", (unsigned long)(jita_stats.m4a / 1000));
 }
 #endif
 
@@ -2351,8 +2497,15 @@ __attribute__((long_call, noinline)) static void stubs_rebuild(gba_t *g)
     jita_stub_lo = ovf ? 0 : (u32)(uintptr_t)itcm_base; jita_stub_hi = ovf ? 0 : (u32)(uintptr_t)(itcm_base + cn);
 }
 
+#ifndef XLB_HOST
+void odsi_xl_io(void);                  // xl_io.s
+#endif
+
 bool jita_init(gba_t *g)
 {
+#ifndef XLB_HOST
+    g->xl_io = (u32)(uintptr_t)odsi_xl_io;
+#endif
     memset(exit_pc, 0, sizeof(exit_pc)); memset(exit_n, 0, sizeof(exit_n));
     if (!arena) arena = aligned_alloc(32, A_ARENA_WORDS * 4);
     if (!atab) atab = calloc(1u << A_HASH_BITS, sizeof(ablock_t));

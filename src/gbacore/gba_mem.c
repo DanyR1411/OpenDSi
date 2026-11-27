@@ -51,8 +51,22 @@ void gba_mem_free(gba_t *g)
 
 static void irq_raise(gba_t *g, int bit) { IO16(g, 0x202) |= (u16)(1u << bit); g->epoch++; }
 
-static void io_notify(gba_t *g, u32 a, u32 v, int size)
+// Restart ("Initial", write-only bit 15) writes to the four PSG channels:
+// counted for the frontend (the register value alone cannot show a restart).
+// Seen here with the write's own size: a later low-byte frequency write is
+// not a restart.
+static void psg_restart(gba_t *g, u32 off, u32 v, int size)
 {
+    u32 reg = off & ~(u32)(size == 4 ? 3 : 1);
+    int ch = reg == 0x64 ? 0 : reg == 0x6C ? 1 : reg == 0x74 ? 2 : reg == 0x7C ? 3 : -1;
+    if (ch < 0 || !(IO16(g, 0x84) & 0x80)) return;
+    if (size == 1 ? (off & 1) && (v & 0x80) : (v & 0x8000) != 0) g->psg_trig[ch]++;
+}
+
+__attribute__((noinline)) static void io_notify(gba_t *g, u32 a, u32 v, int size)
+{
+    u32 off = a & 0x3FF;
+    if (off >= 0x64 && off <= 0x7D) psg_restart(g, off, v, size);
     if (g->on_io_write)
         g->on_io_write(g->ctx, a, v, size, g->r[15]);
 }

@@ -9,12 +9,14 @@
 // rate then follows the buffer level (slightly lower pitch, no gaps). Only
 // if the buffer still runs dry, the writer jumps ahead (short silence).
 #include <nds.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "../../gbacore/gba.h"
 #include "../../common/odsi_shared.h"
 #include "gba_audio.h"
+#include "psg.h"
 #include "telemetry.h"
 
 #define RING 8192                       // samples per channel (power of 2)
@@ -31,6 +33,85 @@ static u32 gba_period;                  // GBA timer period (16.78 MHz cycles)
 static u64 ticks;                       // bus clock ticks since start
 static u32 last_t;
 static u32 resyncs, rate_changes, frames_n, frames_true;
+
+// PSG channels 1-4 (psg.c), updated once per frame.
+static psg_t psg;
+static s8 *psg_buf;                     // wave (32), 7-bit noise (508), 15-bit noise (32764)
+static psg_out_t psg_sent[4];
+static u32 psg_notes, psg_cmds;
+#define PSG_BUF_WAVE   0
+#define PSG_BUF_NOISE7 32
+#define PSG_BUF_NOISE  (32 + PSG_NOISE7_LEN + 4)            // word aligned
+#define PSG_BUF_SIZE   (PSG_BUF_NOISE + PSG_NOISE15_LEN)
+
+static void psg_send(const psg_out_t out[4])
+{
+    odsi_mbox_t *m = ODSI_MBOX;
+    for (int c = 0; c < 4; c++) {
+        m->psg[c].on = out[c].on;
+        m->psg[c].restart = out[c].restart;
+        m->psg[c].duty = out[c].duty;
+        m->psg[c].vol = out[c].vol;
+        m->psg[c].pan = out[c].pan;
+        m->psg[c].timer = (u16)(0x10000u - out[c].period);
+    }
+    DC_FlushRange(m->psg, sizeof(odsi_mbox_t) - offsetof(odsi_mbox_t, psg));
+    fifoSendValue32(ODSI_FIFO, ODSI_CMD_PSG);
+    psg_cmds++;
+}
+
+static void psg_update(void)
+{
+    if (!psg_buf) return;
+    psg_out_t out[4];
+    psg_frame(&psg, ag->io, ag->psg_trig, out);
+    s8 w[32];
+    psg_wave(w, &ag->io[0x90]);
+    if (memcmp(w, psg_buf + PSG_BUF_WAVE, 32)) {
+        memcpy(psg_buf + PSG_BUF_WAVE, w, 32);
+        DC_FlushRange(psg_buf + PSG_BUF_WAVE, 32);
+    }
+    bool change = false;
+    for (int c = 0; c < 4; c++) {
+        if (c == 3 && out[c].duty != psg_sent[c].duty) out[c].restart = 1;   // other noise table
+        if (out[c].on && out[c].restart) psg_notes++;
+        if (out[c].on != psg_sent[c].on || (out[c].on && (out[c].restart || out[c].duty != psg_sent[c].duty
+                || out[c].vol != psg_sent[c].vol || out[c].pan != psg_sent[c].pan || out[c].period != psg_sent[c].period)))
+            change = true;
+    }
+    if (change) {
+        psg_send(out);
+        memcpy(psg_sent, out, sizeof(psg_sent));
+    }
+}
+
+static void psg_begin(void)
+{
+    if (!psg_buf) {
+        psg_buf = aligned_alloc(32, (PSG_BUF_SIZE + 31) & ~31);
+        if (!psg_buf) return;
+        memset(psg_buf, 0, PSG_BUF_WAVE + 32);
+        psg_noise(psg_buf + PSG_BUF_NOISE7, PSG_NOISE7_LEN, true);
+        psg_noise(psg_buf + PSG_BUF_NOISE, PSG_NOISE15_LEN, false);
+        DC_FlushRange(psg_buf, PSG_BUF_SIZE);
+    }
+    odsi_mbox_t *m = ODSI_MBOX;
+    m->psg_wave_src = (u32)(uintptr_t)(psg_buf + PSG_BUF_WAVE);
+    m->psg_noise_src[0] = (u32)(uintptr_t)(psg_buf + PSG_BUF_NOISE);
+    m->psg_noise_src[1] = (u32)(uintptr_t)(psg_buf + PSG_BUF_NOISE7);
+    psg_reset(&psg, ag->psg_trig);
+    memset(psg_sent, 0, sizeof(psg_sent));
+    psg_notes = psg_cmds = 0;
+}
+
+static void psg_end(void)
+{
+    if (!psg_buf) return;
+    psg_out_t off[4];
+    memset(off, 0, sizeof(off));
+    psg_send(off);
+    TRAPLOG("GBA_PSG", "note_starts=%lu updates=%lu", (unsigned long)psg_notes, (unsigned long)psg_cmds);
+}
 static s32 last_lead = 1 << 30;          // samples ahead of the player (no sound: huge)
 // One GBA frame in bus-clock ticks: 280896 cycles * 33513982 / 16777216.
 #define GBA_FRAME_TICKS 561114u
@@ -98,11 +179,13 @@ void gbaa_begin(gba_t *g)
     last_lead = 1 << 30;
     if (!ring) ring = aligned_alloc(32, 2 * RING);
     g->on_sample = ring ? gbaa_sample : NULL;
+    psg_begin();
 }
 
 // Once per GBA frame: keep the writer ahead of the player, flush the ring.
 void gbaa_frame(void)
 {
+    if (ag) psg_update();
     if (!started) return;
     u32 t = cpuGetTiming();
     u32 dt = t - last_t;
@@ -152,6 +235,7 @@ void gbaa_frame(void)
 
 void gbaa_end(void)
 {
+    psg_end();
     if (started) fifoSendValue32(ODSI_FIFO, ODSI_CMD_SND_STOP);
     started = false;
     if (ag) ag->on_sample = NULL;

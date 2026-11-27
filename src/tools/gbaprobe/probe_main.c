@@ -242,6 +242,20 @@ static void on_insn(void *ctx, u32 pc, u32 op, u32 cpsr)
     }
 }
 
+// M4A=1: the native mixer loop (gba_m4a.c) through the translator hook; the
+// state must be identical to interpreting. M4A_STATS counts what it ran.
+static unsigned long long m4a_ins, m4a_runs;
+static u32 m4a_jit(gba_t *g, u32 key, u32 avail, u32 left, u32 *n, u32 *x)
+{
+    *n = *x = 0;
+    if (key & 1) return key & ~1u;
+    if (!gba_m4a_at(g, key) && !gba_m4a_at(g, key - 8)) return key;
+    g->xl_hot[xl_slot(key)] = (u8)(xl_tag(key) << 4 | XL_RUN);
+    u32 pc = gba_m4a_run(g, key, avail, left, n, x);
+    if (*n) { m4a_ins += *n; m4a_runs++; }
+    return pc;
+}
+
 static const char *stop_name(stop_t s)
 {
     switch (s) {
@@ -332,6 +346,7 @@ int main(int argc, char **argv)
         if (getenv("EVNOCACHE")) gba_evcache_off = 1;    // next event always computed in full
         extern u32 gba_spin_notimer;
         if (getenv("NOTSKIP")) gba_spin_notimer = 1;     // timer delay loops: every pass
+        if (getenv("M4A")) { g.jit_arm = m4a_jit; g.xl_thr = 2; }
         if (getenv("EVCHECK")) gba_evcache_check = 1;    // cached next event compared with the full computation
     }
     if (getenv("TRACEW")) { tr_lo = (u32)atoi(getenv("TRACEW")); tr_hi = (u32)atoi(strchr(getenv("TRACEW"), ',') + 1); g.on_trace = on_trace; }
@@ -355,6 +370,7 @@ int main(int argc, char **argv)
         h = crc32(h, g.vram, GBA_VRAM_SIZE);
         h = crc32(h, g.oam, sizeof(g.oam));
         h = crc32(h, g.sram, GBA_SRAM_SIZE);
+    if (getenv("M4A")) printf("M4A_STATS runs=%llu instructions=%llu\n", m4a_runs, m4a_ins);
         printf("STATE_HASH crc=%08lx cycles=%llu\n", (unsigned long)h, (unsigned long long)g.cycles);
         if (fbh_n) printf("FB_HASH crc=%08lx renders=%u us_per_render=%llu\n", (unsigned long)fbh_crc, fbh_n, fbh_ns / fbh_n / 1000);
         fprintf(stderr, "SPIN_SKIPPED %llu\n", (unsigned long long)g.spin_skipped);

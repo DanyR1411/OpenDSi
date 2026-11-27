@@ -586,3 +586,13 @@ Test suites: mGBA Timing 1068 -> 1188/2020, Timer count-up 359 -> 367/936; nba-h
 
 ### Coverage on free ROMs (2026-11-27 evening, src/tools/emu_coverage.sh)
 Mac state hash = melonDS DSi mode with the translator, accuracy build: FuzzARM, THUMB_Any, ARM_Any (XLHOT 1), Apotris, Skyland, Blind Jump, Attack on Voxelburg, BeatBeast, The purple night, piuGBA demo: all EXACT, no overshoot or exceptions.
+
+### Evening 2026-11-27: native sound mixer, translated I/O, budget check, PSG
+| change | evidence |
+|---|---|
+| DSi bench, accuracy + EEPROM build (compat_dev) | Lazarus 44.7 fps avg, median 48.3, min 7.3, p10 40.8, 59+ fps 22 %, exact 36a19c0d |
+| native MP2K mixer loop (gba_m4a.c, ARM9 assembly m4a_core.s; found by CRC of 27 words) | Mac: state + 60-frame memory hashes identical with/without on Lazarus bench, FireRed 8600, Seaglass, Unbound, Monomyth. melonDS: Lazarus bench 36a19c0d and FireRed bench 7b786801 with M4AVERIFY (assembly vs C every call): 804,864 checks, 0 differences; 573 M Lazarus instructions run natively |
+| loads/stores to IE/IF/IME, stopped TM2/3 reload, palette/VRAM/OAM, SRAM/Flash bytes without leaving native code (xl_io.s + gba_xl_io) | iotest.gba f4e72023 exact (Mac SYNCALL, melonDS); melonDS games, SYNCALL, ROMSLOTS 24, XLVERIFY, full Lazarus bench exact; 1.37 M handled, 0.87 M left to the interpreter |
+| budget check: one computed jump when the budget fits, exit out of line; limit load first | in the same melonDS runs |
+| PSG channels 1-4 on DS channels 8/9/2/3 (psg.c; core counts restart writes only) | src/tools/psgtest unit checks; FireRed intro: 86/94/5/126 note starts; all references unchanged. Not heard on hardware |
+DSi speed of these: pending (A/B flags XLNOM4A, M4AC, XLNOIO, XLOLDCHK).

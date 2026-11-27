@@ -14,6 +14,7 @@
 #define ODSI_CMD_SND_START  0x04  // ARM7 starts the two GBA sound streams (mailbox snd_*)
 #define ODSI_CMD_SND_STOP   0x05  // ARM7 stops them
 #define ODSI_CMD_SND_RATE   0x06  // ARM7 sets both channel timers to mailbox snd_timer
+#define ODSI_CMD_PSG        0x07  // ARM7 applies the GBA PSG channel settings (mailbox psg_*)
 
 // Mailbox in main RAM. ARM7 has no cache. ARM9 must flush the range.
 // DSi mode (16 MB): below DTCM (0x02FF4000). libnds lets the heap grow up to
@@ -74,7 +75,14 @@ typedef struct {
     uint32_t snd_timer;        // DS channel timer value (0x10000 - period)
     uint8_t snd_vol[2], snd_pan[2];
     volatile uint32_t wd7_fired;   // ARM7 watchdog: set just before its restart (test: CRASH wd7probe)
+    // GBA PSG channels 1-4 on DS channels 8, 9 (square), 2 (wave), 3 (noise).
+    // Own cache lines: the ARM9 flushes only these (it writes them each frame;
+    // a flush of a line shared with words the ARM7 writes would undo those).
+    struct { uint8_t on, restart, duty, vol, pan, pad; uint16_t timer; } psg[4] __attribute__((aligned(32)));
+    uint32_t psg_wave_src, psg_noise_src[2];   // PCM8: 32 samples; 15-bit and 7-bit noise
 } odsi_mbox_t;
+// (checked on both CPUs: the mailbox must end before the watchdog line)
+_Static_assert(sizeof(odsi_mbox_t) <= ODSI_WD7_OFFSET, "mailbox size");
 
 #define ODSI_MBOX ((odsi_mbox_t *)ODSI_MBOX_ADDR)
 

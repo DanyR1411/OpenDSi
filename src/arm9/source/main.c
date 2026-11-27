@@ -375,6 +375,26 @@ static void autorun_one(const char *line)
         extern u32 gba_xlsegall;
         gba_xlsegall = 1;
     }
+    else if (!strcmp(line, "M4AC")) {                    // A/B: the native mixer in C, not assembly
+        extern u32 gba_m4a_c;
+        gba_m4a_c = 1;
+    }
+    else if (!strcmp(line, "M4AVERIFY")) {               // test: assembly and C compared every call
+        extern u32 gba_m4a_verify;
+        gba_m4a_verify = 1;
+    }
+    else if (!strcmp(line, "XLNOM4A")) {                 // A/B: the sound mixer loop translated, not native
+        extern u32 gba_xlnom4a;
+        gba_xlnom4a = 1;
+    }
+    else if (!strcmp(line, "XLNOIO")) {                  // A/B: I/O, video and save accesses leave the block (old)
+        extern u32 gba_xlnoio;
+        gba_xlnoio = 1;
+    }
+    else if (!strcmp(line, "XLOLDCHK")) {                // A/B: budget check with two branches (old)
+        extern u32 gba_xloldchk;
+        gba_xloldchk = 1;
+    }
     else if (!strcmp(line, "XLSTUBMAIN")) {              // test: memory stubs in main RAM (ITCM-full fallback)
         extern u32 gba_xlstubmain;
         gba_xlstubmain = 1;

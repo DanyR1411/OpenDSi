@@ -73,7 +73,9 @@ typedef struct gba_s {
     u32 xvj_ptr, xvj_end;  // DEV XLVERIFY: native store journal (host addr, old value, width), 0 = off
     u32 xl_lo, xl_hi;      // translator: GBA source range of the running RAM block (stores into it exit: self-modifying code)
     u32 xl_slot;           // translator: address of the link slot an exit used (0 = none)
+    u32 xl_io;             // translator: handler for accesses outside RAM/ROM (odsi_xl_io)
     u8 mtab[36];           // translator: MUL m cycles by clz of the operand (0..32)
+    u8 psg_trig[4];        // PSG channel restarts (write-only bit 15), for the frontend's sound
     u32 spsr;
     u32 bios_last;         // last BIOS fetch: what a BIOS read returns from outside the BIOS
     u32 nzcv;              // GBA NZCV in bits 31-28 (authoritative; cpsr flags are
@@ -228,6 +230,9 @@ void gba_set_mode(gba_t *g, u32 mode);
 // gba_bios.c
 bool gba_hle_swi(gba_t *g, u32 num);       // false = unknown SWI
 void gba_soft_reset(gba_t *g, u32 entry);    // SWI 0x00 SoftReset: CPU state, jump to entry
+// gba_m4a.c: the sound engine's mixer loop, run natively.
+bool gba_m4a_at(const gba_t *g, u32 o);      // the loop's outer head is at IWRAM o
+u32 gba_m4a_run(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *x);
 // Cartridge clock (g->rtc != NULL).
 void gba_rtc_reset(gba_t *g);                // from gba_reset
 void gba_eeprom_reset(void);                 // from gba_reset (save type EEPROM)

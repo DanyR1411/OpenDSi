@@ -13,4 +13,4 @@ sed -e 's/__attribute__((section("[^"]*"), target("arm"), noinline))/__attribute
     ../../arm9/source/xlate.c > xlate_host.c
 cat harness.inc >> xlate_host.c
 clang -O2 -g -I. -I../../gbacore -include nds.h -DXLB_HOST -o xlbench xlb_main.c xlate_host.c \
-    ../../gbacore/gba_mem.c ../../gbacore/gba_cpu.c ../../gbacore/gba_bios.c ../../gbacore/gba_ppu.c ../../gbacore/gba_rtc.c 2>&1 | grep -E "error" | head
+    ../../gbacore/gba_mem.c ../../gbacore/gba_cpu.c ../../gbacore/gba_bios.c ../../gbacore/gba_ppu.c ../../gbacore/gba_rtc.c ../../gbacore/gba_m4a.c 2>&1 | grep -E "error" | head

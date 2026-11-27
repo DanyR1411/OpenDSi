@@ -90,6 +90,29 @@ static void odsi_fifo_handler(u32 value, void *userdata)
         SCHANNEL_CR(0) = 0;
         SCHANNEL_CR(1) = 0;
         break;
+    case ODSI_CMD_PSG: {                           // GBA PSG channels (arm9 psg.c)
+        odsi_mbox_t *m = ODSI_MBOX;
+        if (!sound_on) { enableSound(); sound_on = true; }
+        static const u8 chan[4] = { 8, 9, 2, 3 };  // 8, 9: the DS square-wave channels
+        for (int c = 0; c < 4; c++) {
+            int ch = chan[c];
+            if (!m->psg[c].on) { SCHANNEL_CR(ch) = 0; continue; }
+            u32 cr = SCHANNEL_ENABLE | SOUND_VOL(m->psg[c].vol) | SOUND_PAN(m->psg[c].pan);
+            if (c < 2) cr |= (3u << 29) | ((u32)m->psg[c].duty << 24);          // PSG square, duty
+            else cr |= SOUND_REPEAT | SOUND_FORMAT_8BIT;
+            if (m->psg[c].restart || !(SCHANNEL_CR(ch) & SCHANNEL_ENABLE)) {
+                SCHANNEL_CR(ch) = 0;
+                if (c >= 2) {
+                    SCHANNEL_SOURCE(ch) = c == 2 ? m->psg_wave_src : m->psg_noise_src[m->psg[c].duty & 1];
+                    SCHANNEL_REPEAT_POINT(ch) = 0;
+                    SCHANNEL_LENGTH(ch) = c == 2 ? 32 / 4 : m->psg[c].duty ? 508 / 4 : 32764 / 4;
+                }
+            }
+            SCHANNEL_TIMER(ch) = m->psg[c].timer;
+            SCHANNEL_CR(ch) = cr;
+        }
+        break;
+    }
     default:
         break;
     }

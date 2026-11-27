@@ -147,6 +147,26 @@ exact, FireRed bench exact.
 - Still open (TEST_LOG suites): IRQ latency (~4-11 cycles), DMA start delay,
   HALTCNT, timers, I/O read masks, BIOS ArcTan.
 
+## Night 2026-11-27 (DSi offline after ~21:07; user away until Sunday)
+- DSi numbers (TEST_LOG "DSi A/B, 2026-11-27 night"): Lazarus best ~45.9
+  (native mixer off), FireRed 58.9. Native MP2K mixer (gba_m4a.c) is SLOWER
+  on the DSi: OFF by default, DEV XLM4A turns it on. I/O handler +1.5 and
+  min 7.2 -> 9.2. Budget check +0.7.
+- Uncommitted until melonDS confirms (scratchpad logs acc3.log, after.log,
+  mul.log): robustness (Wi-Fi init failure -> net watchdog restart; ARM7
+  watchdog armed before SD start; 30 s allowance around SD/Wi-Fi init),
+  I/O read masks + open bus, DMA latches, CpuSet/BIOS-area rules, OBJ VRAM
+  byte writes ignored, ArcTan/ArcTan2/Div exact (mGBA suite: I/O read
+  130/130, Memory 1552/1552, BIOS math 615/615, DMA 1184/1244), KEYS in
+  release builds, MUL pairs (XLNOMULPAIR = off), IRQ timer starts/stops in
+  native code when their event is not earlier than the planned one
+  (XLNOTIRQ = off). Game references unchanged; iotest.gba 3c590bfa.
+- DSi queue (scratchpad dsi_queue2.sh, then mul_chain.sh): when the DSi
+  answers, it first pulls the hung session's logs (BOOT.OLD too) into
+  device_logs/hang_*, then release vs DEV benches, then XLNOMULPAIR/XLNOTIRQ.
+- Not matchable clean-room: Timer count-up/IRQ and Timing suites depend on the
+  real BIOS's IRQ/IntrWait cycle counts.
+
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM
   blocks with the SMC range check), fewer stub calls.

@@ -33,7 +33,7 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall, gba_xloldchk, gba_xlnoio, gba_xlnom4a;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall, gba_xloldchk, gba_xlnoio, gba_xlnom4a, gba_xlm4a, gba_xlnomulpair, gba_xlnotirq;
 #else
 #define gba_xlnolink 0
 #define gba_xlnodyn 0
@@ -47,6 +47,9 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xloldchk 0
 #define gba_xlnoio 0
 #define gba_xlnom4a 0
+#define gba_xlm4a 0
+#define gba_xlnomulpair 0
+#define gba_xlnotirq 0
 #define gba_xlramchain 0
 #endif
 
@@ -191,6 +194,59 @@ static u32 bl_abs(const u32 *to) { return 0xEB000000 | (((s32)(to - (cb + cn + 2
 static u32 xl_sink;                      // loads read it, stores write it away
 #define XL_IO_MARGIN 200                 // cycles: over a segment's worst case (XL_SEG) plus SRAM extras
 
+// Cycles not yet ticked before the current instruction: the interpreter's
+// pending ones, the blocks already run (g->xl_used), the running block's
+// counts (r10) and the counts its miss exit would add (not yet flushed).
+static u32 xl_pending(const gba_t *g, const u32 *saved, const u32 *site)
+{
+    u32 r10 = saved[9], p = (r10 & 0xFFFF) + (r10 >> 16), b = site[0];
+    if ((b & 0xFF000000u) != 0xEA000000u) return ~0u;
+    const u32 *t = site + 2 + ((s32)(b << 8) >> 8);
+    if ((t[0] & 0xFFFFFF00u) == 0xE28AA000u) { p += t[0] & 0xFF; t++; }
+    if ((t[0] & 0xFFFFFF00u) == 0xE28AA800u) p += t[0] & 0xFF;
+    return p + g->tick_pending + g->ins_pending + g->xl_used;
+}
+
+// TM2CNT_H / TM3CNT_H (16-bit), enable changing (start or stop), no
+// cascade (in it or in TM3 counting TM2). Stop: the timer first advances by
+// the cycles up to now (the later tick skips a stopped timer; an IRQ timer's
+// overflow is an event, so none happens in them). Start: those cycles are
+// added to its start delay (the later tick includes them). A start with IRQ
+// creates an event: only when it comes at or after the planned next event
+// (the running native code stops before that one; the next sync recomputes).
+// Same state as the interpreter's sync.
+static u64 xl_timer_ctl(gba_t *g, u32 off, u16 v, const u32 *saved, const u32 *site)
+{
+    int n = (int)(off - 0x102) >> 2;
+    u16 old = IO16(g, off);
+    bool on0 = old & 0x80, on1 = v & 0x80;
+    if (((old | v) & 0x04) || on0 == on1 || (gba_xlnotirq && ((old | v) & 0x40))) return 0;
+    if (n == 2 && (IO16(g, 0x10E) & 0x84) == 0x84) return 0;
+    u32 p = xl_pending(g, saved, site);
+    if (p == ~0u) return 0;
+    if (on1 && (v & 0x40)) {                // start with IRQ: its first overflow
+        static const u8 sh[4] = { 0, 6, 8, 10 };
+        u64 ev = (u64)p + 2 + ((u64)(0x10000u - g->tm_reload[n]) << sh[v & 3]);
+        if (ev < g->next_event) return 0;
+    }
+    if (on0) gba_timer_advance(g, n, p);
+    else {
+        g->tm_counter[n] = g->tm_reload[n];
+        g->tm_last[n] = 0;
+        g->tm_delay[n] = 2 + p;
+    }
+    IO16(g, off) = v;
+    g->ev_ok = 0;                        // as io_write16 (the next event itself does not move)
+    g->epoch++;
+    g->mem_writes += 2;                  // wr16 + gba_write16
+    u32 d = g->tn16[4];
+    if (g->pf_live) {
+        u32 c = g->pf_c + d;
+        g->pf_c = (u8)(c > g->pf_cap0 ? g->pf_cap0 : c);
+    }
+    return (u64)d << 32 | (u32)(uintptr_t)&xl_sink;
+}
+
 static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const u32 *saved, const u32 *site)
 {
     if (gba_xlnoio) return 0;
@@ -233,6 +289,8 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
                 else if ((b & ~1u) == 0x208) ime = (ime & ~(0xFFu << sh)) | (v << sh);
             }
             if ((ime & 1) && (ie & iff & 0x3FFF) && !(g->cpsr & 0x80)) return 0;
+        } else if (size == 2 && (off == 0x10A || off == 0x10E)) {
+            return xl_timer_ctl(g, off, (u16)val, saved, site);
         } else if (!(size == 2 && (off == 0x108 || off == 0x10C) && !(IO16(g, off + 2) & 0x80))) {
             // TM2/TM3 reload only while that timer is stopped: a running one
             // could overflow in cycles not yet ticked, with the old value.
@@ -1165,9 +1223,16 @@ static void tpost(u32 n, bool data)
 
 // MUL internal cycles m (1..4) from the multiplier operand, + static extra,
 // at run time; Game Pak code with prefetch: credit += them. cond: as the op.
+// A later MUL by the same operand (no write to it, no label, check or exit
+// between): its m is the same, so this MUL charges both. extra of that MUL,
+// or ~0 for none; the later MUL then emits no timing (tmul_skip).
+static u32 tmul_twice = ~0u;
+static bool tmul_skip;
+
 static void tmul(u32 cond, u32 hs, bool sgn, u32 extra, bool always)
 {
     u32 c = cond << 28;
+    if (tmul_skip) { tmul_skip = false; return; }
     if (!T_PF && !gba_xlmtab) {
         // m = 4 - clz(x | 0xFF) / 8 (clz 0..24), without a table load:
         // r10 += (4 + extra) << 16, then -= (clz & 0x18) << 13
@@ -1179,6 +1244,12 @@ static void tmul(u32 cond, u32 hs, bool sgn, u32 extra, bool always)
         E(c | 0x020BB018);                          // and r11, r11, #0x18
         if (always) px += 4 + extra;                // unconditional: static part in the pending count
         else E(c | 0x028AA800 | (4 + extra));       // add r10, r10, #(4+extra) << 16
+        if (tmul_twice != ~0u && always) {          // and the later MUL by the same operand
+            px += 4 + tmul_twice;
+            E(c | 0x004AA70B);                      // sub r10, r10, r11, lsl #14   (twice the m reduction)
+            tmul_twice = ~0u;
+            return;
+        }
         E(c | 0x004AA68B);                          // sub r10, r10, r11, lsl #13
         return;
     }
@@ -1500,7 +1571,9 @@ static int rom_thumb(const gba_t *g, u32 pc, u16 *out, int max)
 // Is a one of the two entry points of the native mixer loop (gba_m4a.c)?
 static __attribute__((noinline)) bool m4a_head(const gba_t *g, u32 a)
 {
-    return !gba_xlnom4a && (gba_m4a_at(g, a) || gba_m4a_at(g, a - 8));
+    // Off by default: on the DSi it was slower than the translated loop
+    // (Lazarus bench 44.3 vs 45.9 fps, TEST_LOG). DEV XLM4A turns it on.
+    return gba_xlm4a && !gba_xlnom4a && (gba_m4a_at(g, a) || gba_m4a_at(g, a - 8));
 }
 
 static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src, u32 nunits, bool map)
@@ -1766,6 +1839,28 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         cb[bbody] = b_word(0xE, bbody, cn);
     }
 
+    // MUL pairs by the same operand (see tmul): ARM, unconditional, no
+    // prefetch credit, only data processing between (nothing can exit or
+    // check the budget there), the operand and the first MUL's result apart.
+    static s8 mul_pair[AMAX];
+    memset(mul_pair, 0, sizeof(mul_pair));
+    if (!T_PF && !gba_xlmtab && !gba_xlnomulpair) {
+        for (int i = 0; i < nr; i++) {
+            const rec_t *a = &rec[i];
+            if (a->kind != K_MUL || (a->op >> 28) != 0xE || mul_pair[i]) continue;
+            u32 rs = (a->op >> 8) & 15;
+            if (rs == ((a->op >> 16) & 15)) continue;           // the MUL writes its operand
+            for (int k = i + 1; k < nr && k < i + 8; k++) {
+                const rec_t *b = &rec[k];
+                if (target[k] || seg_cp[k]) break;
+                if (b->kind == K_MUL && (b->op >> 28) == 0xE && ((b->op >> 8) & 15) == rs) {
+                    if (b->extra == a->extra) { mul_pair[i] = (s8)k; mul_pair[k] = -1; }
+                    break;
+                }
+                if (b->kind != K_DP || ((b->op >> 12) & 15) == rs || ((b->op >> 12) & 15) == 15) break;
+            }
+        }
+    }
     u32 maxc = seg_b[0];                                         // admission: the first segment
     bool store = false, fall = true;
     for (int i = 0; i < nr && !ovf; i++) {
@@ -1798,7 +1893,15 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
             emit_dp(rc);
             if (rc->extra && cond == 0xE) tseg(rc->extra);   // shift by register: internal cycle (Thumb only in T_PF)
             break;
-        case K_MUL: tseg(0); emit_mul(rc); break;
+        case K_MUL: {
+            tseg(0);
+            tmul_twice = ~0u;
+            if (mul_pair[i] > 0) tmul_twice = rec[mul_pair[i]].extra;
+            if (mul_pair[i] < 0) tmul_skip = true;       // charged by the earlier MUL
+            emit_mul(rc);
+            tmul_twice = ~0u; tmul_skip = false;
+            break;
+        }
         case K_MULL: tseg(0); emit_mull(rc); break;
         case K_LDST: case K_HALF: {
             int k = mem_kind(op, rc->kind == K_HALF);
@@ -2347,6 +2450,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             g->xvj_end = (u32)(uintptr_t)(xvj_buf + 3 * XVJ_N - 3);
         }
 #endif
+        g->xl_used = tn + tx;
         if (b->fixed) {
             tentry_fn te = (tentry_fn)(uintptr_t)tx_entry;
             asm volatile("" : "+r"(te));                         // indirect call (ARM)

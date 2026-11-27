@@ -596,3 +596,30 @@ Mac state hash = melonDS DSi mode with the translator, accuracy build: FuzzARM, 
 | budget check: one computed jump when the budget fits, exit out of line; limit load first | in the same melonDS runs |
 | PSG channels 1-4 on DS channels 8/9/2/3 (psg.c; core counts restart writes only) | src/tools/psgtest unit checks; FireRed intro: 86/94/5/126 note starts; all references unchanged. Not heard on hardware |
 DSi speed of these: pending (A/B flags XLNOM4A, M4AC, XLNOIO, XLOLDCHK).
+
+### DSi A/B, 2026-11-27 night (build m4a_dev = 4893a2e, DEV, Lazarus bench 12000 frames, all exact 36a19c0d)
+| run | avg | median | min | p10 | 59+ fps |
+|---|---|---|---|---|---|
+| all new features | 44.3 | 46.6 | 9.2 | 39.7 | 14 % |
+| XLNOM4A (native mixer off) | **45.9** | 48.3 | 9.2 | 40.7 | 22 % |
+| M4AC (mixer in C) | 43.3 | 45.2 | 9.1 | 38.6 | 6 % |
+| XLNOIO (I/O handler off) | 42.8 | 46.4 | 7.2 | 39.5 | 14 % |
+| XLOLDCHK (old budget check) | 43.6 | 45.6 | 9.2 | 38.3 | 13 % |
+| XLNORESUME | 44.7 | 46.7 | 9.8 | 39.7 | 14 % |
+| all (repeat) | 44.3 | 46.4 | 9.2 | 39.7 | 14 % |
+| FireRed bench (8600) | 58.9 | 65.1 | 22.9 | 49.9 | 54 % (exact 7b786801) |
+Conclusions: the native mixer loses 1.6 fps (per-call overhead, runs cut at every event, block links lost): now OFF by default (DEV XLM4A). I/O handler +1.5 fps and minimum 7.2 -> 9.2. New budget check +0.7. Earlier verified build (accuracy + EEPROM): 44.7 avg.
+After the series the DSi did not come back from the restart before the profile run (no network since ~21:07; needs a power cycle).
+
+### Timer start/stop in native code (xl_timer_ctl)
+TM2/TM3 control writes without IRQ/cascade handled natively (stop: the timer advances by the not-yet-ticked cycles; start: they go into the start delay). Exact in melonDS (iotest, games, SYNCALL, both full benches). Lazarus save dip: no change (its timer has the IRQ bit; misses unchanged 868,450).
+
+### Accuracy, 2026-11-27 night (Mac; game references unchanged)
+| mGBA suite | before | after | fix |
+|---|---|---|---|
+| I/O read | 11/130 | 130/130 | readable-bit masks per register; open bus (prefetched opcode, GBATEK rules) for write-only/unused I/O, past 0x04000400 and unmapped memory (interpreter passes the instruction address to slow-path reads) |
+| Memory | 1391/1552 | 1552/1552 | DMA latch per channel (DMA0 cannot read the cartridge; BIOS/unused areas); CpuSet/CpuFastSet: LDRH rotation for odd 16-bit sources, SRAM unaligned, sources in the BIOS area refused; byte writes to OBJ VRAM ignored |
+| DMA | 1056/1244 | 1184/1244 | (DMA latch) |
+| BIOS math | 322/615 | 615/615 | ArcTan/ArcTan2 with full 32-bit inputs and wrapping arithmetic, BIOS register side values r1/r2/r3; Div 0x80000000/-1 |
+Not done: Timer count-up / Timer IRQ / Timing need the real BIOS's cycle counts in its IRQ/IntrWait code (clean-room BIOS: not matchable exactly); little game impact.
+iotest.gba reference now 0d8a8a4a (its Thumb part writes bytes to OBJ VRAM, which hardware ignores).

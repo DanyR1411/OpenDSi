@@ -74,10 +74,12 @@ typedef struct gba_s {
     u32 xl_lo, xl_hi;      // translator: GBA source range of the running RAM block (stores into it exit: self-modifying code)
     u32 xl_slot;           // translator: address of the link slot an exit used (0 = none)
     u32 xl_io;             // translator: handler for accesses outside RAM/ROM (odsi_xl_io)
+    u32 xl_used;           // translator: cycles of the blocks already run in this xlate_enter call
     u8 mtab[36];           // translator: MUL m cycles by clz of the operand (0..32)
     u8 psg_trig[4];        // PSG channel restarts (write-only bit 15), for the frontend's sound
     u32 spsr;
     u32 bios_last;         // last BIOS fetch: what a BIOS read returns from outside the BIOS
+    u32 bus_pc;            // pc of the instruction doing a slow-path read (open bus)
     u32 nzcv;              // GBA NZCV in bits 31-28 (authoritative; cpsr flags are
                            // published at gba_run exit). Lower bits: ignore.
     u32 epoch, mem_writes, io_reads;   // spin-skip guards (near the start: short offsets)
@@ -130,7 +132,7 @@ typedef struct gba_s {
     u16 tm_reload[4];
     u32 tm_counter[4];     // 16.16 fixed: counter in high 16 bits of a 32+ space
     u64 tm_last[4];
-    u8 tm_delay[4];         // cycles before a started timer counts (start delay)
+    u32 tm_delay[4];        // cycles before a started timer counts (start delay; translated starts: + cycles not yet ticked)
 
     // dma
     u32 dma_src[4], dma_dst[4], dma_cnt[4];
@@ -230,12 +232,14 @@ void gba_set_mode(gba_t *g, u32 mode);
 // gba_bios.c
 bool gba_hle_swi(gba_t *g, u32 num);       // false = unknown SWI
 void gba_soft_reset(gba_t *g, u32 entry);    // SWI 0x00 SoftReset: CPU state, jump to entry
+void gba_timer_advance(gba_t *g, int n, u32 cyc);   // one timer only (no IRQ, no cascade, n >= 2)
 // gba_m4a.c: the sound engine's mixer loop, run natively.
 bool gba_m4a_at(const gba_t *g, u32 o);      // the loop's outer head is at IWRAM o
 u32 gba_m4a_run(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *x);
 // Cartridge clock (g->rtc != NULL).
 void gba_rtc_reset(gba_t *g);                // from gba_reset
 void gba_eeprom_reset(void);                 // from gba_reset (save type EEPROM)
+void gba_dma_reset(void);                    // from gba_reset: DMA latches
 void gba_rtc_write(gba_t *g, u32 a, u16 v);  // port write (0x080000C4-C9)
 void gba_rtc_patch(gba_t *g, u8 *page0);     // port values into a (re)loaded ROM page 0
 u8 *gba_rom_page0(gba_t *g);                 // ROM page 0 (loads it)

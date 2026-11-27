@@ -73,6 +73,10 @@ __attribute__((noinline)) static void io_notify(gba_t *g, u32 a, u32 v, int size
 
 // ------------------------------------------------------------------ DMA --
 static const u32 dma_count_mask[4] = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
+// Last value each channel moved: what it reads where there is no memory.
+// Outside gba_t (DTCM is full; one GBA at a time). Cleared by gba_reset.
+static u32 dma_latch[4];
+void gba_dma_reset(void) { memset(dma_latch, 0, sizeof(dma_latch)); }
 
 static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl);
 u32 gba_dma_slow;                       // A/B: 1 = no contiguous DMA path (per-halfword loop)
@@ -106,6 +110,7 @@ GBA_HOT static void dma_run(gba_t *g, int n)
     u16 cnt = IO16(g, 0xBA + 12 * n);
     bool word = cnt & (1 << 10);
     int dctl = (cnt >> 5) & 3, sctl = (cnt >> 7) & 3;
+    if (((g->dma_src[n] >> 24) - 8) < 6) sctl = 0;           // Game Pak source: always increments
     u32 count = g->dma_cnt[n];
     if (count == 0)
         count = dma_count_mask[n] + 1;
@@ -114,9 +119,25 @@ GBA_HOT static void dma_run(gba_t *g, int n)
     int step = word ? 4 : 2;
     u32 s = g->dma_src[n], d = g->dma_dst[n], s0 = s, d0 = d;
     bool bulk = !fifo && dma_fast(g, &s, &d, count, word, sctl, dctl);   // same result, no bus calls
+    if (bulk) {                                             // latch: the last unit moved (plain memory)
+        u32 last = sctl == 0 ? s - step : sctl == 1 ? s + step : s;
+        if (word) dma_latch[n] = gba_read32(g, last & ~3u);
+        else { u32 v = gba_read16(g, last & ~1u); dma_latch[n] = v | v << 16; }
+    }
     for (u32 i = 0; !bulk && i < count; i++) {
-        if (word) gba_write32(g, d & ~3u, gba_read32(g, s & ~3u));
-        else      gba_write16(g, d & ~1u, gba_read16(g, s & ~1u));
+        // A source the DMA cannot read (BIOS, unused areas; DMA0: the
+        // cartridge, its address is cut to 27 bits): the channel's latch.
+        u32 sr = s >> 24;
+        bool none = sr == 0 || sr == 1 || sr >= 0x10;
+        if (word) {
+            u32 v = none ? dma_latch[n] : gba_read32(g, s & ~3u);
+            dma_latch[n] = v;
+            gba_write32(g, d & ~3u, v);
+        } else {
+            u32 v = none ? (u16)(dma_latch[n] >> ((s & 2) * 8)) : gba_read16(g, s & ~1u);
+            if (!none) dma_latch[n] = v | v << 16;
+            gba_write16(g, d & ~1u, (u16)v);
+        }
         if (sctl == 0) s += step; else if (sctl == 1) s -= step;
         if (dctl == 0 || dctl == 3) d += step; else if (dctl == 1) d -= step;
     }
@@ -223,7 +244,7 @@ static void timers_tick(gba_t *g, u32 cyc)
                 ticks = prev_overflows;                     // cascade
             } else {
                 u32 cn = cyc;
-                if (g->tm_delay[n]) { u32 d = cn < g->tm_delay[n] ? cn : g->tm_delay[n]; g->tm_delay[n] -= (u8)d; cn -= d; }
+                if (g->tm_delay[n]) { u32 d = cn < g->tm_delay[n] ? cn : g->tm_delay[n]; g->tm_delay[n] -= d; cn -= d; }
                 g->tm_last[n] += cn;
                 ticks = (u32)(g->tm_last[n] >> tm_shift[ctl & 3]);
                 g->tm_last[n] &= (1u << tm_shift[ctl & 3]) - 1;
@@ -245,6 +266,24 @@ static void timers_tick(gba_t *g, u32 cyc)
 }
 
 // ------------------------------------------------------------- video ----
+// One timer by cyc cycles, as timers_tick does for it (translated code stops
+// a timer before the cycles up to the stop are ticked). Only for a timer
+// without IRQ whose overflows nothing counts (no cascade, not a sound timer).
+__attribute__((noinline)) void gba_timer_advance(gba_t *g, int n, u32 cyc)
+{
+    u16 ctl = IO16(g, 0x102 + 4 * n);
+    if (!(ctl & 0x80)) return;
+    u32 cn = cyc;
+    if (g->tm_delay[n]) { u32 d = cn < g->tm_delay[n] ? cn : g->tm_delay[n]; g->tm_delay[n] -= d; cn -= d; }
+    g->tm_last[n] += cn;
+    u32 ticks = (u32)(g->tm_last[n] >> tm_shift[ctl & 3]);
+    g->tm_last[n] &= (1u << tm_shift[ctl & 3]) - 1;
+    u32 c = g->tm_counter[n] + ticks, period = 0x10000u - g->tm_reload[n], ov = 0;
+    while (c > 0xFFFF) { c -= period; ov++; }
+    g->tm_counter[n] = c;
+    if (ov) g->epoch++;
+}
+
 GBA_HOT void gba_tick(gba_t *g, u32 cyc)
 {
     timers_tick(g, cyc);
@@ -440,6 +479,9 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
         }
         return d;
     }
+#ifdef GBA_CACHESIM
+    { extern unsigned long long gba_csim_evfull; gba_csim_evfull++; }
+#endif
     u32 d = event_dist_full(g);
     g->ev_abs = t + d;
     g->ev_ok = !g->in_dma;
@@ -448,6 +490,9 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
 
 GBA_HOT void gba_sync(gba_t *g)
 {
+#ifdef GBA_CACHESIM
+    { extern unsigned long long gba_csim_sync; gba_csim_sync++; }
+#endif
     u8 ph = g->phase;
     g->phase = GBA_PH_SYNC;                 // DEV phase profiler: events (lines, timers, DMA, sound, IRQ)
     g->brk = 1;
@@ -481,6 +526,89 @@ static u16 io_read16(gba_t *g, u32 off)
     if (off >= 0x400)
         return 0;
     return IO16(g, off);
+}
+
+// Open bus (GBATEK "GBA Unpredictable Things"): reading unused memory or a
+// write-only / unused I/O word returns the recently prefetched opcode of the
+// instruction doing the read (g->bus_pc): ARM [pc+8]; Thumb [pc+4] in both
+// halves, in BIOS/OAM [pc+4]:[pc+6] (aligned) or [pc+2]:[pc+4], in IWRAM
+// [pc+4]:[pc+2] or [pc+2]:[pc+4] (OldHI/OldLO = [pc+2], the usual case).
+static u16 code16(gba_t *g, u32 a)
+{
+    if ((a >> 24) == 0) return a < GBA_BIOS_SIZE ? (u16)(g->bios[a & ~1u] | g->bios[(a & ~1u) + 1] << 8) : 0;
+    return gba_read16(g, a);
+}
+
+__attribute__((noinline)) static u32 open_bus(gba_t *g)
+{
+    u32 pc = g->bus_pc;
+    if (!(g->cpsr & 0x20)) return code16(g, pc + 8) | (u32)code16(g, pc + 10) << 16;
+    u32 r = pc >> 24, lo, hi;
+    if (r == 0 || r == 7) {
+        if (pc & 2) { lo = code16(g, pc + 2); hi = code16(g, pc + 4); }
+        else { lo = code16(g, pc + 4); hi = code16(g, pc + 6); }
+    } else if (r == 3) {
+        if (pc & 2) { lo = code16(g, pc + 2); hi = code16(g, pc + 4); }
+        else { lo = code16(g, pc + 4); hi = code16(g, pc + 2); }
+    } else lo = hi = code16(g, pc + 4);
+    return lo | hi << 16;
+}
+
+__attribute__((noinline)) static u16 open_bus16(gba_t *g, u32 a)
+{
+    u32 v = open_bus(g);
+    return (u16)((a & 2) ? v >> 16 : v);
+}
+
+// No memory at a: unused areas read open bus; the BIOS area past our 512-byte
+// BIOS reads 0 as before (the real BIOS has data there).
+__attribute__((noinline)) static u16 unmapped16(gba_t *g, u32 a)
+{
+    if ((a >> 24) == 0 && a < 0x4000) return 0;
+    return open_bus16(g, a);
+}
+
+// I/O words that are write-only or unused as a whole: open bus.
+static bool io_open(u32 off)
+{
+    return (off >= 0x010 && off < 0x048) || off == 0x04C || off == 0x04E || (off >= 0x054 && off < 0x060)
+        || off == 0x08C || off == 0x08E || (off >= 0x0A0 && off < 0x0B0)
+        || (off >= 0x0B0 && off < 0x0E0 && (off - 0x0B0) % 12 < 8) || (off >= 0x0E0 && off < 0x100);
+}
+
+// A CPU read of a register: only its readable bits (GBATEK register maps;
+// matches the mGBA suite "I/O read" values). Unused registers in these
+// ranges read 0. Write-only registers (scroll, affine, windows, mosaic, BLDY,
+// FIFO, DMA addresses) keep their old behaviour (real hardware: open bus).
+// Internal users (byte writes) use io_read16 unmasked.
+__attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 off)
+{
+    if (io_open(off & 0x3FE)) return open_bus16(g, off);
+    u16 v = io_read16(g, off);
+    off &= 0x3FE;
+    switch (off) {
+    case 0x008: case 0x00A: return v & 0xDFFF;                       // BG0CNT/BG1CNT: bit 13 unused
+    case 0x048: case 0x04A: return v & 0x3F3F;                       // WININ/WINOUT
+    case 0x050: return v & 0x3FFF;                                   // BLDCNT
+    case 0x052: return v & 0x1F1F;                                   // BLDALPHA
+    case 0x060: return v & 0x007F;                                   // SOUND1CNT_L
+    case 0x062: case 0x068: return v & 0xFFC0;                       // duty/envelope (length write-only)
+    case 0x064: case 0x06C: case 0x074: return v & 0x4000;           // frequency write-only, length flag
+    case 0x070: return v & 0x00E0;                                   // SOUND3CNT_L
+    case 0x072: return v & 0xE000;                                   // SOUND3CNT_H volume
+    case 0x078: return v & 0xFF00;                                   // SOUND4CNT_L envelope
+    case 0x07C: return v & 0x40FF;                                   // SOUND4CNT_H
+    case 0x080: return v & 0xFF77;                                   // SOUNDCNT_L
+    case 0x082: return v & 0x770F;                                   // SOUNDCNT_H (FIFO resets write-only)
+    case 0x084: return v & 0x0080;                                   // SOUNDCNT_X (channel flags: 0)
+    case 0x066: case 0x06A: case 0x06E: case 0x076: case 0x07A: case 0x07E:
+    case 0x086: case 0x08A: case 0x136: case 0x142: case 0x15A: case 0x206: case 0x20A: case 0x302:
+        return 0;                                                    // unused, inside a readable block
+    case 0x0B8: case 0x0C4: case 0x0D0: case 0x0DC: return 0;        // DMA counts: write-only
+    case 0x0BA: case 0x0C6: case 0x0D2: return v & 0xF7E0;           // DMA0-2 control (no Game Pak DRQ)
+    case 0x0DE: return v & 0xFFE0;                                   // DMA3 control
+    default: return v;
+    }
 }
 
 static void io_write16(gba_t *g, u32 off, u16 v)
@@ -778,12 +906,12 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
         u32 o = a & 0x01FFFFFF;
         return o < g->rom_size ? *rom_at(g, o) : (u8)((o >> 1) >> ((o & 1) * 8));
     }
-    if ((a >> 24) == 0x04 && (a & 0x00FFFFFF) >= 0x400) return 0;   // no register there
+    if ((a >> 24) == 0x04 && (a & 0x00FFFFFF) >= 0x400) { u16 v = open_bus16(g, a); return (a & 1) ? v >> 8 : v & 0xFF; }   // no register there
     if ((a >> 24) == 0x04) {
         gba_sync(g);
         g->brk = 1;                     // timing moved: interpreters reload their event countdown
         g->io_reads++;
-        u16 v = io_read16(g, a & 0x3FF);
+        u16 v = io_read_cpu(g, a & 0x3FF);
         return (a & 1) ? v >> 8 : v & 0xFF;
     }
     if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)
@@ -792,7 +920,8 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
         return g->vram[vram_off(a)];
     u32 m;
     u8 *p = region(g, a, &m);
-    return p ? p[a & m] : 0;
+    if (!p) { u16 v = unmapped16(g, a & ~1u); return (a & 1) ? v >> 8 : v & 0xFF; }
+    return p[a & m];
 }
 
 // Serial EEPROM saves (GBATEK "GBA Cart Backup EEPROM"): one bit per 16-bit
@@ -881,12 +1010,12 @@ GBA_HOT u16 gba_read16(gba_t *g, u32 a)
         if (o + 1 < g->rom_size) { const u8 *p = rom_at(g, o); return p[0] | p[1] << 8; }
         return (u16)(o >> 1);
     }
-    if ((a >> 24) == 0x04 && (a & 0x00FFFFFF) >= 0x400) return 0;   // no register there
+    if ((a >> 24) == 0x04 && (a & 0x00FFFFFF) >= 0x400) return open_bus16(g, a);   // no register there
     if ((a >> 24) == 0x04) {
         gba_sync(g);
         g->brk = 1;                     // timing moved: interpreters reload their event countdown
         g->io_reads++;
-        return io_read16(g, a & 0x3FF);
+        return io_read_cpu(g, a & 0x3FF);
     }
     if ((a >> 24) == 0x06) {
         u32 o = vram_off(a);
@@ -894,7 +1023,7 @@ GBA_HOT u16 gba_read16(gba_t *g, u32 a)
     }
     u32 m;
     u8 *p = region(g, a, &m);
-    if (!p) return 0;
+    if (!p) return unmapped16(g, a);
     return p[a & m] | p[(a + 1) & m] << 8;
 }
 
@@ -907,7 +1036,7 @@ GBA_HOT u32 gba_read32(gba_t *g, u32 a)
     return gba_read16(g, a) | (u32)gba_read16(g, a + 2) << 16;
 }
 
-GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
+GBA_WARM void gba_write8(gba_t *g, u32 a, u8 v)   // main RAM: RAM byte writes are inline (wr8, stubs)
 {
     BUSCNT(1, a);
     g->mem_writes++;
@@ -938,7 +1067,11 @@ GBA_HOT void gba_write8(gba_t *g, u32 a, u8 v)
         return;
     }
     case 0x05: { u32 o = a & 0x3FE; g->pal[o] = v; g->pal[o + 1] = v; return; }
-    case 0x06: { u32 o = vram_off(a) & ~1u; g->vram[o] = v; g->vram[o + 1] = v; g->vram_dirty[o >> 15] |= 1u << ((o >> 10) & 31); return; }
+    case 0x06: {
+        u32 o = vram_off(a) & ~1u;
+        if (o >= ((IO16(g, 0) & 7) >= 3 ? 0x14000u : 0x10000u)) return;   // OBJ tiles: byte writes ignored
+        g->vram[o] = v; g->vram[o + 1] = v; g->vram_dirty[o >> 15] |= 1u << ((o >> 10) & 31); return;
+    }
     case 0x07: return;                                      // byte writes ignored
     case 0x0E: case 0x0F: save_write8(g, a, v); return;
     default: return;

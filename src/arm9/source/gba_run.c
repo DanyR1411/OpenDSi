@@ -220,7 +220,8 @@ u32 gba_romslots;                 // DEV ROMSLOTS n: ROM cache limited to n page
 u32 gba_iprof_win;
 u32 gba_xl_thr;                // XLHOT n (0 = default)
 bool gba_main_stack;           // MAINSTACK: whole run on the main-RAM stack (A/B)
-// Scripted buttons for device tests (autorun KEYS): "BTN@start[/period*count][:len],..."
+#endif
+// Scripted buttons (release builds too: benchmarks of the real product) for device tests (autorun KEYS): "BTN@start[/period*count][:len],..."
 // e.g. "A@1900/40*250:4" = A for 4 frames at 1900, 1940, ... (250 times).
 const char *gba_key_script;
 static u32 script_keys(u32 frame)
@@ -245,16 +246,13 @@ static u32 script_keys(u32 frame)
     }
     return held;
 }
-#endif
 
 // Play mode, once per GBA frame: buttons, exit combo, save, speed limit.
 static void play_frame(run_t *r, u32 frame)
 {
     gba_t *g = r->g;
     u32 held = keysHeld();
-#ifdef ODSI_DEV
     if (gba_key_script) held = script_keys(frame);
-#endif
     u16 k = (u16)(~held & 0x3FF);                       // DS and GBA: same bit layout, active low
     if (k != g->keys) { g->keys = k; g->epoch++; }
     const u32 quit = KEY_L | KEY_R | KEY_START | KEY_SELECT;
@@ -414,12 +412,10 @@ static void on_frame_body(void *ctx, u32 frame)
     }
     scanKeys();
     if (r->play) play_frame(r, frame);
-#ifdef ODSI_DEV
     else if (gba_key_script) {                          // benchmark: scripted buttons, no speed cap
         u16 k = (u16)(~script_keys(frame) & 0x3FF);
         if (k != g->keys) { g->keys = k; g->epoch++; }
     }
-#endif
     else if (keysDown() & KEY_B) {
         r->user_stop = true;
         g->stop = STOP_FRAMES;

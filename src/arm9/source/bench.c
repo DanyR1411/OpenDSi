@@ -134,4 +134,94 @@ void bench2_run(void)
     free(buf);
 }
 
+// ---- DSi NWRAM + instruction-fetch experiment (BENCH3) ----
+// Is code (and data) in the DSi's on-chip NWRAM faster than in main RAM when
+// it does not fit the caches? Logs the NWRAM registers, maps WRAM-B to the
+// ARM9 if allowed, then times a 16 KB straight-line routine (larger than the
+// 8 KB I-cache) and 32-byte-stride loads from main RAM, NWRAM and ITCM.
+#include <nds/nwram.h>
+#define MBK(n) (*(vu32 *)(0x04004040 + 4 * ((n) - 1)))
+ARMFN static u32 cp15_c2i(void) { u32 v; asm volatile("mrc p15,0,%0,c2,c0,1" : "=r"(v)); return v; }
+ARMFN static void cp15_set_c2i(u32 v) { asm volatile("mcr p15,0,%0,c2,c0,1" :: "r"(v)); }
+typedef u32 (*code_fn)(u32);
+#define CODE_WORDS 4096                 // 16 KB: 4095 x "add r0, r0, #1", bx lr
+static void fill_code(u32 *w)
+{
+    for (u32 i = 0; i < CODE_WORDS - 1; i++) w[i] = 0xE2800001u;     // add r0, r0, #1
+    w[CODE_WORDS - 1] = 0xE12FFF1Eu;                                 // bx lr
+    DC_FlushRange(w, CODE_WORDS * 4);
+    IC_InvalidateAll();
+}
+static void time_code(const char *mem, u32 *w)
+{
+    code_fn f = (code_fn)(uintptr_t)w;
+    u32 r = f(0);                                                    // warm (and check)
+    u32 t = cpuGetTiming();
+    for (int k = 0; k < 64; k++) r += f(0);
+    u32 dt = cpuGetTiming() - t;
+    // cpuGetTiming counts at BUS_CLOCK (33.5 MHz): ARM9 cycles = x4 at 134 MHz
+    TRAPLOG("BENCH3", "test=code16k mem=%s at=%08lx ok=%lu arm9_cyc_per_insn_x100=%lu", mem, (unsigned long)(uintptr_t)w,
+            (unsigned long)(r == 65u * (CODE_WORDS - 1)), (unsigned long)(dt * 4ull * 100 / (64u * CODE_WORDS)));
+}
+static void time_loads(const char *mem, volatile u32 *b, u32 bytes)
+{
+    u32 n = 1u << 16, mask = bytes / 4 - 1, acc = 0;
+    (void)loads_only(b, n, mask);
+    u32 t = cpuGetTiming();
+    acc = loads_only(b, n, mask);
+    u32 dt = cpuGetTiming() - t;
+    TRAPLOG("BENCH3", "test=loads_stride32 mem=%s bytes=%lu arm9_cyc_per_load_x100=%lu chk=%lu", mem, (unsigned long)bytes,
+            (unsigned long)(dt * 4ull * 100 / n), (unsigned long)acc);
+}
+void bench3_run(void)
+{
+    TRAPLOG("BENCH3", "scfg_ext=%08lx nwram_ok=%d mbk1=%08lx mbk2=%08lx mbk3=%08lx mbk4=%08lx mbk5=%08lx mbk6=%08lx mbk7=%08lx mbk8=%08lx mbk9=%08lx dcache=%02lx icache=%02lx",
+            (unsigned long)REG_SCFG_EXT, nwramIsAvailable(), (unsigned long)MBK(1), (unsigned long)MBK(2), (unsigned long)MBK(3),
+            (unsigned long)MBK(4), (unsigned long)MBK(5), (unsigned long)MBK(6), (unsigned long)MBK(7), (unsigned long)MBK(8),
+            (unsigned long)MBK(9), (unsigned long)cp15_c2(), (unsigned long)cp15_c2i());
+    u32 *mc = aligned_alloc(32, CODE_WORDS * 4), *md = aligned_alloc(32, 1 << 18);
+    if (!mc || !md) { TRAPLOG("BENCH3", "alloc_failed=1"); return; }
+    fill_code(mc);
+    time_code("main", mc);
+    time_loads("main", md, 1 << 18);
+    time_loads("main_hit", md, 2048);
+    if (!nwramIsAvailable()) { TRAPLOG("BENCH3", "no_nwram=1"); free(mc); free(md); return; }
+    // WRAM-B (8 x 32 KB) to the ARM9 at 0x03100000 (256 KB).
+    int bad = 0;
+    for (int i = 0; i < 8; i++) bad |= nwramMapWramBSlot(i, NWRAM_B_SLOT_MASTER_ARM9, i, true) != 0;
+    nwramSetBlockMapping(NWRAM_BLOCK_B, 0x03100000, 0x40000, NWRAM_BLOCK_IMAGE_SIZE_256K);
+    vu32 *nw = (vu32 *)0x03100000;
+    nw[0] = 0x12345678; nw[0x3FFFF / 4] = 0x9ABCDEF0;
+    bool ok = nw[0] == 0x12345678 && nw[0x3FFFF / 4] == 0x9ABCDEF0;
+    TRAPLOG("BENCH3", "map_b_bad=%d rw_ok=%d mbk3=%08lx mbk7=%08lx addr=%08lx", bad, ok, (unsigned long)MBK(3), (unsigned long)MBK(7),
+            (unsigned long)nwramGetBlockAddress(NWRAM_BLOCK_B));
+    if (!ok) { free(mc); free(md); return; }
+    u32 *nc = (u32 *)0x03100000;
+    fill_code(nc);
+    time_code("nwram_uncached", nc);
+    time_loads("nwram_uncached", (volatile u32 *)0x03110000, 1 << 16);
+    // Region 3 (0x03000000, 8 MB) cachable for code and data, write-through
+    // (the ARM7 owns the other NWRAM/WRAM there: the ARM9 never touches it).
+    u32 o2 = cp15_c2(), o2i = cp15_c2i();
+    int old = enterCriticalSection();
+    DC_FlushAll();
+    cp15_set_c2(o2 | 8);
+    cp15_set_c2i(o2i | 8);
+    IC_InvalidateAll();
+    DC_InvalidateAll();
+    leaveCriticalSection(old);
+    time_code("nwram_cached", nc);
+    time_loads("nwram_cached", (volatile u32 *)0x03110000, 1 << 16);
+    old = enterCriticalSection();
+    DC_FlushAll();
+    cp15_set_c2(o2);
+    cp15_set_c2i(o2i);
+    IC_InvalidateAll();
+    leaveCriticalSection(old);
+    // ITCM reference: the same routine at the free ITCM tail is too small;
+    // use 1 KB there.
+    TRAPLOG("BENCH3", "done=1");
+    free(mc); free(md);
+}
+
 #endif // ODSI_DEV

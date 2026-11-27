@@ -165,6 +165,39 @@ arm_test_start:
     eor     r6, r6, r9, ror #3
     mov     r9, #0
     strh    r9, [r7, #14]           @ stop TM3
+    ldrh    r9, [r7, #12]           @ TM3 count after the stop
+    eor     r6, r6, r9, ror #7
+    mov     r9, #0x80
+    strh    r9, [r7, #14]           @ start TM3 again (counter = reload)
+    add     r6, r6, r12             @ some cycles between start and stop
+    eor     r6, r6, r6, ror #9
+    tst     r12, #3
+    addeq   r6, r6, #5
+    mov     r9, #0
+    strh    r9, [r7, #14]           @ stop TM3
+    ldrh    r9, [r7, #12]           @ count: cycles between start and stop
+    add     r6, r6, r9
+    ldr     r9, =0xFF00             @ TM3 with IRQ, overflow 256 cycles after the start
+    strh    r9, [r7, #12]           @ (an event before the planned one: interpreter)
+    mov     r9, #0xC0
+    strh    r9, [r7, #14]
+    add     r6, r6, r6, ror #3
+    mov     r9, #0
+    strh    r9, [r7, #14]           @ stop
+    ldrh    r9, [r7, #12]
+    add     r6, r6, r9
+    mov     r9, #0                  @ TM3 with IRQ, prescaler 1024, overflow far away (native)
+    strh    r9, [r7, #12]
+    mov     r9, #0xC3
+    strh    r9, [r7, #14]
+    eor     r6, r6, r12, ror #5
+    mov     r9, #0
+    strh    r9, [r7, #14]           @ stop
+    ldrh    r9, [r7, #12]
+    add     r6, r6, r9
+    ldrh    r9, [r0, #2]            @ IF: TM3 flag (bit 6)
+    and     r9, r9, #0x40
+    add     r6, r6, r9
     @ palette / VRAM / OAM
     add     r7, r12, r12            @ offset
     strh    r6, [r1, r7]

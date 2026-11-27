@@ -89,6 +89,7 @@ void gba_reset(gba_t *g)
     gba_bios_init(g);
     if (g->rtc) gba_rtc_reset(g);
     gba_eeprom_reset();
+    gba_dma_reset();
 }
 
 // SWI 0x00 SoftReset (GBATEK): stacks, r0-r12 and the SVC/IRQ link and saved
@@ -222,8 +223,16 @@ static inline const u8 *rom_fast(gba_t *g, u32 a, u32 n)
     return p ? p + (o & 0xFFFF) : NULL;
 }
 
-static inline u32 rd32(gba_t *g, u32 a)
+#ifdef GBA_CACHESIM
+void gba_cachesim(u32 a, int w);        // Mac probe only: DSi D-cache model (tools/gbaprobe/cachesim.c)
+#define CSIM(a, w) gba_cachesim((a), (w))
+#else
+#define CSIM(a, w) ((void)0)
+#endif
+
+static inline u32 rd32(gba_t *g, u32 pc, u32 a)
 {
+    CSIM(a, 0);
     u32 ua = a;                         // unaligned: save bus byte lane
     a &= ~3u;
     switch (a >> 24) {
@@ -235,11 +244,13 @@ static inline u32 rd32(gba_t *g, u32 a)
         break;
     }
     }
+    g->bus_pc = pc;                     // open bus: the instruction doing the read
     return gba_read32(g, ua);
 }
 
-static inline u32 rd16(gba_t *g, u32 a)
+static inline u32 rd16(gba_t *g, u32 pc, u32 a)
 {
+    CSIM(a, 0);
     u32 ua = a;                         // unaligned: save bus byte lane
     a &= ~1u;
     switch (a >> 24) {
@@ -251,20 +262,24 @@ static inline u32 rd16(gba_t *g, u32 a)
         break;
     }
     }
+    g->bus_pc = pc;
     return gba_read16(g, ua);
 }
 
-static inline u32 rd8(gba_t *g, u32 a)
+static inline u32 rd8(gba_t *g, u32 pc, u32 a)
 {
+    CSIM(a, 0);
     switch (a >> 24) {
     case 0x02: return g->ewram[a & 0x3FFFF];
     case 0x03: return g->iwram[a & 0x7FFF];
     }
+    g->bus_pc = pc;
     return gba_read8(g, a);
 }
 
 static inline void wr32(gba_t *g, u32 a, u32 v)
 {
+    CSIM(a, 1);
     g->mem_writes++;
     u32 ua = a;                         // unaligned: save bus byte lane
     a &= ~3u;
@@ -277,6 +292,7 @@ static inline void wr32(gba_t *g, u32 a, u32 v)
 
 static inline void wr16(gba_t *g, u32 a, u32 v)
 {
+    CSIM(a, 1);
     g->mem_writes++;
     u32 ua = a;                         // unaligned: save bus byte lane
     a &= ~1u;
@@ -289,6 +305,7 @@ static inline void wr16(gba_t *g, u32 a, u32 v)
 
 static inline void wr8(gba_t *g, u32 a, u32 v)
 {
+    CSIM(a, 1);
     g->mem_writes++;
     switch (a >> 24) {
     case 0x02: g->ewram[a & 0x3FFFF] = (u8)v; return;
@@ -332,9 +349,9 @@ static inline __attribute__((always_inline)) u32 shift(u32 v, int type, u32 amt,
     }
 }
 
-static inline u32 rot_read32(gba_t *g, u32 a)
+static inline u32 rot_read32(gba_t *g, u32 pc, u32 a)
 {
-    u32 v = rd32(g, a);
+    u32 v = rd32(g, pc, a);
     u32 r = (a & 3) * 8;
     return r ? (v >> r) | (v << (32 - r)) : v;
 }
@@ -475,8 +492,8 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
         int rn = (op >> 16) & 15, rd = (op >> 12) & 15, rm = op & 15;
         u32 a = g->r[rn], src = g->r[rm];
         pipe_guard(g, pc, a, (op & (1 << 22)) ? 1 : 4, false);
-        if (op & (1 << 22)) { u32 t = rd8(g, a); wr8(g, a, (u8)src); g->r[rd] = t; }
-        else { u32 t = rot_read32(g, a); wr32(g, a, src); g->r[rd] = t; }
+        if (op & (1 << 22)) { u32 t = rd8(g, pc, a); wr8(g, a, (u8)src); g->r[rd] = t; }
+        else { u32 t = rot_read32(g, pc, a); wr32(g, a, src); g->r[rd] = t; }
         { bool w = !(op & (1 << 22)); u32 c = t_data(g, a, 1, w, 0, pc); c += t_data(g, a, 1, w, 1, pc); GBA_CYC(g, c); }
         return next;
     }
@@ -493,13 +510,13 @@ static inline __attribute__((always_inline)) u32 exec_arm(gba_t *g, u32 pc, u32 
         if (L) {
             u32 v;
             if (sh == 1) {                                      // LDRH
-                v = rd16(g, a);
+                v = rd16(g, pc, a);
                 if (a & 1) v = (v >> 8) | (v << 24);
             } else if (sh == 2) {                               // LDRSB
-                v = (u32)(s32)(int8_t)rd8(g, a);
+                v = (u32)(s32)(int8_t)rd8(g, pc, a);
             } else {                                            // LDRSH
-                v = (a & 1) ? (u32)(s32)(int8_t)rd8(g, a)
-                            : (u32)(s32)(int16_t)rd16(g, a);
+                v = (a & 1) ? (u32)(s32)(int8_t)rd8(g, pc, a)
+                            : (u32)(s32)(int16_t)rd16(g, pc, a);
             }
             GBA_CYC(g, t_data(g, a, 1, false, 1, pc));
             if (!P) a = U ? base + off : base - off;
@@ -677,7 +694,7 @@ not_dp:
         u32 a = P ? (U ? base + off : base - off) : base;
         u32 wb = P ? a : (U ? base + off : base - off);
         if (L) {
-            u32 v = B ? rd8(g, a) : rot_read32(g, a);
+            u32 v = B ? rd8(g, pc, a) : rot_read32(g, pc, a);
             if (W || !P) g->r[rn] = wb;
             g->r[rd] = v;
             GBA_CYC(g, t_data(g, a, 1, !B, 1, pc));
@@ -716,7 +733,7 @@ not_dp:
         for (int i = 0; i < 16; i++) {
             if (!(list & (1 << i))) continue;
             if (L) {
-                u32 v = rd32(g, a);
+                u32 v = rd32(g, pc, a);
                 if (i == 15) {
                     if (S) set_cpsr(g, g->spsr);
                     ret = (g->cpsr & F_T) ? v & ~1u : v & ~3u;
@@ -802,10 +819,10 @@ u32 gba_spin_notimer;                   // A/B: 1 = timer delay loops run every 
 static bool spin_timer(gba_t *g, u32 npc, u64 max_instructions)
 {
     if (!(g->cpsr & F_T) || gba_spin_notimer) return false;
-    u32 op = rd16(g, npc);
+    u32 op = rd16(g, npc, npc);
     if ((op & 0xF800) != 0x8800) return false;              // LDRH rd, [rb, #imm]
     u32 rd = op & 7, rb = (op >> 3) & 7;
-    u32 cmp = rd16(g, npc + 2), br = rd16(g, npc + 4);
+    u32 cmp = rd16(g, npc, npc + 2), br = rd16(g, npc, npc + 4);
     if (rd == rb || (cmp & 0xFF00) != (0x2800 | rd << 8) || (br != 0xD9FC && br != 0xD3FC)) return false;
     u32 a = g->r[rb] + ((op >> 6) & 31) * 2;
     if ((a & ~0xCu) != 0x04000100) return false;            // TM0..TM3 counter
@@ -996,7 +1013,10 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 fwin_fill(g, &fw, pc);
                 woff = pc - fw.lo;
             }
-                u32 op = __builtin_expect(woff < fw.lim, 1) ? *(const u16a *)(fw.base + woff) : rd16(g, pc);
+#ifdef GBA_CACHESIM
+                { void gba_icsim(u32 pc, int thumb); gba_icsim(pc, 1); }
+#endif
+                u32 op = __builtin_expect(woff < fw.lim, 1) ? *(const u16a *)(fw.base + woff) : rd16(g, pc, pc);
                 if (__builtin_expect(g->pipe_n, 0)) op = pipe_fetch(g, pc, op, true);
             {   // Thumb decode: computed goto (no table bounds check)
             u32 next = pc + 2;
@@ -1099,7 +1119,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
             // ---- format 6: PC-relative load
         T_48: {
                 u32 a = ((pc + 4) & ~3u) + (op & 0xFF) * 4;
-                r[(op >> 8) & 7] = rd32(g, a);
+                r[(op >> 8) & 7] = rd32(g, pc, a);
                 TCYC(t_data(g, a, 1, true, 1, pc));
                 THUMB_NEXT_SEQ();
             }
@@ -1108,23 +1128,23 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
         T_50: { u32 a = RO_A; pipe_guard(g, pc, a, 4, true); wr32(g, a, r[op & 7]); TCYC(t_data(g, a, 1, true, 0, pc)); THUMB_NEXT_SEQ(); }
         T_52: { u32 a = RO_A; pipe_guard(g, pc, a, 2, true); wr16(g, a, (u16)r[op & 7]); TCYC(t_data(g, a, 1, false, 0, pc)); THUMB_NEXT_SEQ(); }
         T_54: { u32 a = RO_A; pipe_guard(g, pc, a, 1, true); wr8(g, a, (u8)r[op & 7]); TCYC(t_data(g, a, 1, false, 0, pc)); THUMB_NEXT_SEQ(); }
-        T_56: { u32 a = RO_A; r[op & 7] = (u32)(s32)(int8_t)rd8(g, a); TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
-        T_58: { u32 a = RO_A; r[op & 7] = rot_read32(g, a); TCYC(t_data(g, a, 1, true, 1, pc)); THUMB_NEXT_SEQ(); }
-        T_5a: { u32 a = RO_A, v = rd16(g, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
-        T_5c: { u32 a = RO_A; r[op & 7] = rd8(g, a); TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
-        T_5e: { u32 a = RO_A; r[op & 7] = (a & 1) ? (u32)(s32)(int8_t)rd8(g, a) : (u32)(s32)(int16_t)rd16(g, a); TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
+        T_56: { u32 a = RO_A; r[op & 7] = (u32)(s32)(int8_t)rd8(g, pc, a); TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
+        T_58: { u32 a = RO_A; r[op & 7] = rot_read32(g, pc, a); TCYC(t_data(g, a, 1, true, 1, pc)); THUMB_NEXT_SEQ(); }
+        T_5a: { u32 a = RO_A, v = rd16(g, pc, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
+        T_5c: { u32 a = RO_A; r[op & 7] = rd8(g, pc, a); TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
+        T_5e: { u32 a = RO_A; r[op & 7] = (a & 1) ? (u32)(s32)(int8_t)rd8(g, pc, a) : (u32)(s32)(int16_t)rd16(g, pc, a); TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
         #undef RO_A
             // ---- format 9: immediate offset
         T_60: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 4; pipe_guard(g, pc, a, 4, true); wr32(g, a, r[op & 7]); TCYC(t_data(g, a, 1, true, 0, pc)); THUMB_NEXT_SEQ(); }
-        T_68: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 4; r[op & 7] = rot_read32(g, a); TCYC(t_data(g, a, 1, true, 1, pc)); THUMB_NEXT_SEQ(); }
+        T_68: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 4; r[op & 7] = rot_read32(g, pc, a); TCYC(t_data(g, a, 1, true, 1, pc)); THUMB_NEXT_SEQ(); }
         T_70: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31); pipe_guard(g, pc, a, 1, true); wr8(g, a, (u8)r[op & 7]); TCYC(t_data(g, a, 1, false, 0, pc)); THUMB_NEXT_SEQ(); }
-        T_78: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31); r[op & 7] = rd8(g, a); TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
+        T_78: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31); r[op & 7] = rd8(g, pc, a); TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
             // ---- format 10: halfword
         T_80: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 2; pipe_guard(g, pc, a, 2, true); wr16(g, a, (u16)r[op & 7]); TCYC(t_data(g, a, 1, false, 0, pc)); THUMB_NEXT_SEQ(); }
-        T_88: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 2, v = rd16(g, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
+        T_88: { u32 a = r[(op >> 3) & 7] + ((op >> 6) & 31) * 2, v = rd16(g, pc, a); r[op & 7] = (a & 1) ? (v >> 8) | (v << 24) : v; TCYC(t_data(g, a, 1, false, 1, pc)); THUMB_NEXT_SEQ(); }
             // ---- format 11: SP-relative
         T_90: { u32 a = r[13] + (op & 0xFF) * 4; pipe_guard(g, pc, a, 4, true); wr32(g, a, r[(op >> 8) & 7]); TCYC(t_data(g, a, 1, true, 0, pc)); THUMB_NEXT_SEQ(); }
-        T_98: { u32 a = r[13] + (op & 0xFF) * 4; r[(op >> 8) & 7] = rot_read32(g, a); TCYC(t_data(g, a, 1, true, 1, pc)); THUMB_NEXT_SEQ(); }
+        T_98: { u32 a = r[13] + (op & 0xFF) * 4; r[(op >> 8) & 7] = rot_read32(g, pc, a); TCYC(t_data(g, a, 1, true, 1, pc)); THUMB_NEXT_SEQ(); }
             // ---- format 12: load address
         T_a0: r[(op >> 8) & 7] = ((pc + 4) & ~3u) + (op & 0xFF) * 4; THUMB_NEXT_SEQ();
         T_a8: r[(op >> 8) & 7] = r[13] + (op & 0xFF) * 4; THUMB_NEXT_SEQ();
@@ -1150,8 +1170,8 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 u32 a = r[13], a0 = a;
                 u32 ret = next;
                 for (int i = 0; i < 8; i++)
-                    if (list & (1 << i)) { r[i] = rd32(g, a); a += 4; }
-                if (R) { ret = rd32(g, a) & ~1u; a += 4; }
+                    if (list & (1 << i)) { r[i] = rd32(g, pc, a); a += 4; }
+                if (R) { ret = rd32(g, pc, a) & ~1u; a += 4; }
                 r[13] = a;
                 TCYC(t_data(g, a0, pop16(list) + R, true, 1, pc));
                 if (!R) THUMB_NEXT_SEQ();                        // no pc: not a branch
@@ -1165,7 +1185,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 bool L = op & (1 << 11);
                 for (int i = 0; i < 8; i++) {
                     if (!(list & (1 << i))) continue;
-                    if (L) r[i] = rd32(g, a); else { pipe_guard(g, pc, a, 4, true); wr32(g, a, r[i]); }
+                    if (L) r[i] = rd32(g, pc, a); else { pipe_guard(g, pc, a, 4, true); wr32(g, a, r[i]); }
                     a += 4;
                 }
                 if (!(L && (list & (1 << rb)))) r[rb] = a;
@@ -1302,7 +1322,10 @@ static void run_arm(gba_t *g, rstate_t *st)
                 fwin_fill(g, &fw, pc);
                 woff = pc - fw.lo;
             }
-                u32 op = __builtin_expect(woff < fw.lim, 1) ? *(const u32a *)(fw.base + woff) : rd32(g, pc);
+#ifdef GBA_CACHESIM
+                { void gba_icsim(u32 pc, int thumb); gba_icsim(pc, 0); }
+#endif
+                u32 op = __builtin_expect(woff < fw.lim, 1) ? *(const u32a *)(fw.base + woff) : rd32(g, pc, pc);
                 if (__builtin_expect(g->pipe_n, 0)) op = pipe_fetch(g, pc, op, false);
                 npc = exec_arm(g, pc, op);
                 IPROF(pc);
@@ -1388,7 +1411,7 @@ __attribute__((noinline)) static u32 jit_resume(gba_t *g, u32 *pc, bool thumb, u
     u32 a = *pc, key = thumb ? a | 1 : a;
     if (gba_jit_noresume || g->pipe_n || g->t_nseq || g->tick_pending >= g->next_event) return 0;
     if (!thumb && ((a >> 24) - 2) > 1) return 0;
-    if (!xl_want(g, key) || (thumb && (rd16(g, a) & 0xF800) == 0xF800)) return 0;
+    if (!xl_want(g, key) || (thumb && (rd16(g, a, a) & 0xF800) == 0xF800)) return 0;
     u32 jn, jx;
     u32 jpc = g->jit_arm(g, key, g->next_event - g->tick_pending, left, &jn, &jx);
     if (!jn) return 0;
@@ -1452,7 +1475,7 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
         u32 left = woke ? 1 : (room > 0x7FFFFFFFu ? 0x7FFFFFFFu : (u32)room);
         const bool thumb = g->cpsr & F_T;               // only BX changes it here (sets brk)
         if (trace) {                                    // trace: one instruction per inner run
-            g->on_insn(g->ctx, pc, thumb ? rd16(g, pc) : rd32(g, pc), cpsr_full(g));
+            g->on_insn(g->ctx, pc, thumb ? rd16(g, pc, pc) : rd32(g, pc, pc), cpsr_full(g));
             left = 1;
         }
         // Resume in native code at the pc after a break (I/O access, sync,

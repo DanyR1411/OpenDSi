@@ -108,7 +108,12 @@ typedef struct {
     u32 pa, pone, ptwo, pbeq, pback, pout, pend, pdone, iters;
 } m4a_s_t;
 u32 m4a_core(m4a_s_t *s);
-u32 gba_m4a_c, gba_m4a_verify;          // DEV: C only / compare assembly with C each call
+typedef struct {                        // m4a_core2.s (fast path)
+    u32 r0, r1, ptr, pos, accr, accl, dst, volr, voll, base, rem, step;           // r0-r11
+    u32 count, outer, ip, lr, iwram, kns, k1, k2, kend, wcont, wdone, iters, pg_end;
+} m4a2_t;
+u32 m4a_core2(m4a2_t *s);
+u32 gba_m4a_c, gba_m4a_verify, gba_m4a_v1;   // DEV: C only / compare assembly with C each call / no fast path
 #endif
 
 // Runs the loop from pc (O or L) while a whole pass fits: fewer than avail
@@ -177,7 +182,33 @@ static u32 m4a_exec(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_ou
 #ifdef ARM9
     // Assembly while the sample position stays well inside one ROM page.
     const u8 *page;
-    if (use_asm && cnt < lim_cnt && (r3 >> 25) == 4 && (page = page_for(g, r3)) != NULL
+    // Fast path: every MUL at m = 1 (see m4a_core2.s), constant pass costs.
+    if (use_asm && !gba_m4a_v1 && cnt < lim_cnt && (r3 >> 25) == 4 && (s32)r0 == (s8)r0 && (s32)(r0 + r1) == (s8)(r0 + r1)
+        && r9 < 0x00800000u && r4 < 0x3F800000u && (page = page_for(g, r3)) != NULL && (r3 & 0xFFFF) < 0x10000 - 4096) {
+        const u32 pa = CNT(11, 11 * f + 3);             // mul .. beq, MULs at m = 1
+        m4a2_t s = {
+            r0, r1, r3, r9, r6, r7, r5, sl, fp, (u32)(uintptr_t)page - (r3 & 0xFFFF0000u), lim_cnt - cnt, r4,
+            r2, r8, ip, lr, (u32)(uintptr_t)g->iwram,
+            pa + pass_beq + pass_n + pass_back, pa + pass_one + pass_n + pass_back, pa + pass_two + pass_n + pass_back,
+            pa + pass_end, pass_out + pass_o - pass_back, pass_out - pass_back, 0, (r3 | 0xFFFFu) + 1,
+        };
+        u32 code = m4a_core2(&s);
+        u32 ncnt = lim_cnt - s.rem;
+        bool moved = ncnt != cnt;
+        if (moved) ran = true;
+        if (s.ptr != r3) read_rom = true;
+        r0 = s.r0; r1 = s.r1; r3 = s.ptr; r9 = s.pos; r6 = s.accr; r7 = s.accl; r5 = s.dst;
+        r2 = s.count; r8 = s.outer; ip = s.ip; lr = s.lr;
+        cnt = ncnt;
+        g->mem_writes += 2 * s.iters;
+        if (code == 1) { fk = FL_END; exit_pc = o - END_OFF; after_load = false; goto done; }
+        if (code == 2) { fk = FL_OUTER; exit_pc = o + M4A_WORDS * 4; after_load = false; goto done; }
+        if (moved) {                    // at L: after bcc (counter bits set) or after the outer loads
+            fk = (r5 >> 30) ? FL_LOOP : FL_OUTER;
+            after_load = !(r5 >> 30);
+        }
+    }
+    else if (use_asm && cnt < lim_cnt && (r3 >> 25) == 4 && (page = page_for(g, r3)) != NULL
         && (r3 & 0xFFFF) < 0x10000 - 4096) {
         m4a_s_t s = {
             r0, r1, r3, r9, r6, r7, r5, sl, fp, (u32)(uintptr_t)page - (r3 & 0xFFFF0000u), cnt, (r3 | 0xFFFFu) + 1,

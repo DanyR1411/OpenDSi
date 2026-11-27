@@ -32,22 +32,29 @@ static void cpu_set(gba_t *g, u32 src, u32 dst, u32 ctl, bool fast)
     bool fill = ctl & (1 << 24);
     bool word = fast || (ctl & (1 << 26));
     if (fast) count = (count + 7) & ~7u;
-    if (gba_copy_plain(g, word ? src & ~3u : src & ~1u, word ? dst & ~3u : dst & ~1u, count, word, fill)) {
+    // A source start or end in the BIOS area (0x00000000-0x01FFFFFF, also as
+    // seen through bits 25-27): the BIOS does nothing (GBATEK CpuSet).
+    u32 bytes = fill ? (word ? 4 : 2) : count * (word ? 4 : 2);
+    if (!(src & 0x0E000000) || !((src + bytes - 1) & 0x0E000000)) { GBA_CYC(g, 8); return; }
+    // The BIOS reads with LDM (32-bit: the address bits 0-1 are ignored,
+    // except by the 8-bit SRAM bus, which gba_read32 sees unaligned) or LDRH
+    // (16-bit: an odd address gives the halfword rotated, i.e. its high byte).
+    if ((word || !(src & 1)) &&
+        gba_copy_plain(g, word ? src & ~3u : src & ~1u, word ? dst & ~3u : dst & ~1u, count, word, fill)) {
         GBA_CYC(g, count * 2);                                  // bulk: same result as the loops below
         return;
     }
-    if (word) {
-        src &= ~3u; dst &= ~3u;
+    if (word) {                         // (the 8-bit SRAM bus also writes at the exact address)
         u32 v = gba_read32(g, src);
         for (u32 i = 0; i < count; i++) {
             if (!fill) v = gba_read32(g, src + 4 * i);
             gba_write32(g, dst + 4 * i, v);
         }
     } else {
-        src &= ~1u; dst &= ~1u;
         u16 v = gba_read16(g, src);
+        if (src & 1) v >>= 8;
         for (u32 i = 0; i < count; i++) {
-            if (!fill) v = gba_read16(g, src + 2 * i);
+            if (!fill) { v = gba_read16(g, src + 2 * i); if (src & 1) v >>= 8; }
             gba_write16(g, dst + 2 * i, v);
         }
     }
@@ -221,33 +228,41 @@ static u32 isqrt32(u32 x)
     return r;
 }
 
-// ArcTan as described for the BIOS (GBATEK): fixed-point polynomial.
-// In: tan in 1.14. Out: angle, 0x10000 = full turn (signed).
-static s32 bios_atan(s32 i)
+// ArcTan as described for the BIOS (GBATEK): fixed-point polynomial in
+// 32-bit ARM arithmetic (products wrap, shifts are arithmetic). In: tan in
+// 1.14 (all 32 bits are used). Out: angle, 0x10000 = full turn (signed).
+// The BIOS leaves the square term in r1 and the polynomial in r3.
+static s32 mul32(s32 a, s32 b) { return (s32)((u32)a * (u32)b); }
+static s32 bios_atan_r(s32 i, s32 *r1, s32 *r3)
 {
-    s32 a = -((i * i) >> 14);
-    s32 b = ((0xA9 * a) >> 14) + 0x390;
-    b = ((b * a) >> 14) + 0x91C;
-    b = ((b * a) >> 14) + 0xFB6;
-    b = ((b * a) >> 14) + 0x16AA;
-    b = ((b * a) >> 14) + 0x2081;
-    b = ((b * a) >> 14) + 0x3651;
-    b = ((b * a) >> 14) + 0xA2F9;
-    return (i * b) >> 16;
+    s32 a = -(mul32(i, i) >> 14);
+    s32 b = (mul32(0xA9, a) >> 14) + 0x390;
+    b = (mul32(b, a) >> 14) + 0x91C;
+    b = (mul32(b, a) >> 14) + 0xFB6;
+    b = (mul32(b, a) >> 14) + 0x16AA;
+    b = (mul32(b, a) >> 14) + 0x2081;
+    b = (mul32(b, a) >> 14) + 0x3651;
+    b = (mul32(b, a) >> 14) + 0xA2F9;
+    *r1 = a; *r3 = b;
+    return mul32(i, b) >> 16;
 }
+static s32 atan_r1, atan_r3;             // registers the last bios_atan left
+static s32 bios_atan(s32 i) { return bios_atan_r(i, &atan_r1, &atan_r3); }
+static s32 div32(s32 n, s32 d) { return (n == (s32)0x80000000 && d == -1) ? n : n / d; }
 
 // ArcTan2 (x, y) -> 0..0xFFFF, quadrant logic around bios_atan.
+#define SHL14(v) ((s32)((u32)(v) << 14))
 static u32 bios_atan2(s32 x, s32 y)
 {
     if (y == 0) return x >= 0 ? 0 : 0x8000;
     if (x == 0) return y >= 0 ? 0x4000 : 0xC000;
     s32 r;
     if (y >= 0) {
-        if (x >= 0) r = x >= y ? bios_atan((y << 14) / x) : 0x4000 - bios_atan((x << 14) / y);
-        else r = -x >= y ? 0x8000 + bios_atan((y << 14) / x) : 0x4000 - bios_atan((x << 14) / y);
+        if (x >= 0) r = x >= y ? bios_atan(div32(SHL14(y), x)) : 0x4000 - bios_atan(div32(SHL14(x), y));
+        else r = -x >= y ? 0x8000 + bios_atan(div32(SHL14(y), x)) : 0x4000 - bios_atan(div32(SHL14(x), y));
     } else {
-        if (x <= 0) r = -x > -y ? 0x8000 + bios_atan((y << 14) / x) : 0xC000 - bios_atan((x << 14) / y);
-        else r = x >= -y ? 0x10000 + bios_atan((y << 14) / x) : 0xC000 - bios_atan((x << 14) / y);
+        if (x <= 0) r = -x > -y ? 0x8000 + bios_atan(div32(SHL14(y), x)) : 0xC000 - bios_atan(div32(SHL14(x), y));
+        else r = x >= -y ? 0x10000 + bios_atan(div32(SHL14(y), x)) : 0xC000 - bios_atan(div32(SHL14(x), y));
     }
     return (u32)r & 0xFFFF;
 }
@@ -299,9 +314,10 @@ bool gba_hle_swi(gba_t *g, u32 n)
     }
     case 0x06: case 0x07: {                                 // Div, DivArm
         s32 num = (s32)(n == 6 ? r[0] : r[1]), den = (s32)(n == 6 ? r[1] : r[0]);
-        if (den == 0) { r[0] = num < 0 ? (u32)-1 : 1; r[1] = (u32)num; r[3] = 1; return true; }
-        s32 q = num / den, m = num % den;
-        r[0] = (u32)q; r[1] = (u32)m; r[3] = (u32)(q < 0 ? -q : q);
+        if (den == 0) { r[0] = num < 0 ? (u32)-1 : 1; r[1] = (u32)num; r[3] = 1; if (n == 6) r[2] = 0xEF060000; return true; }
+        s32 q = div32(num, den), m = (num == (s32)0x80000000 && den == -1) ? 0 : num % den;
+        r[0] = (u32)q; r[1] = (u32)m; r[3] = q < 0 ? 0u - (u32)q : (u32)q;
+        if (n == 6) r[2] = 0xEF060000;                      // the BIOS leaves the SWI opcode in r2
         GBA_CYC(g, 40);
         return true;
     }
@@ -309,11 +325,15 @@ bool gba_hle_swi(gba_t *g, u32 n)
         r[0] = isqrt32(r[0]);
         return true;
     case 0x09: {                                            // ArcTan (1.14 in, 0..0xFFFF out)
-        r[0] = (u32)bios_atan((s16)r[0]) & 0xFFFF;
+        r[0] = (u32)bios_atan((s32)r[0]);
+        r[1] = (u32)atan_r1; r[2] = 0xEF090000; r[3] = (u32)atan_r3;
         return true;
     }
     case 0x0A: {                                            // ArcTan2
-        r[0] = bios_atan2((s16)r[0], (s16)r[1]);
+        s32 x = (s32)r[0], y = (s32)r[1];
+        atan_r1 = y;                                        // r1 unchanged unless ArcTan runs
+        r[0] = bios_atan2(x, y);
+        r[1] = (u32)atan_r1; r[2] = 0xEF0A0000; r[3] = 0x170;
         return true;
     }
     case 0x0B: cpu_set(g, r[0], r[1], r[2], false); return true;

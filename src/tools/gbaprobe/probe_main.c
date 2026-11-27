@@ -133,8 +133,15 @@ static void on_trace(void *ctx, int kind, u32 a, u32 b, u32 c)
     if (f >= tr_lo && f <= tr_hi) printf("TRC f=%u k=%d a=%08x b=%u c=%u\n", f, kind, a, b, c);
 }
 static const char *key_script;
+#ifdef GBA_CACHESIM
+extern int gba_csim_on; void gba_cachesim_report(u32 frames); static u32 csim_from, csim_frames;
+#endif
 static void on_frame(void *ctx, u32 frame)
 {
+#ifdef GBA_CACHESIM
+    if (frame == csim_from) gba_csim_on = 1;
+    if (gba_csim_on) csim_frames++;
+#endif
     probe_t *p = ctx;
     gba_t *g = p->g;
     // FBHASH=N: render every Nth frame, chain a hash of all framebuffers and
@@ -333,6 +340,9 @@ int main(int argc, char **argv)
     gba_reset(&g);
     printf("PROBE_BEGIN rom=%s size=%ld title=%.12s code=%.4s frames=%u\n", argv[1], size,
            (char *)(g.rom ? g.rom : backing) + 0xA0, (char *)(g.rom ? g.rom : backing) + 0xAC, frames);
+#ifdef GBA_CACHESIM
+    csim_from = getenv("CSIM_FROM") ? (u32)atoi(getenv("CSIM_FROM")) : 1;
+#endif
     key_script = getenv("KEYS");
     {   // scheduler A/B (exactness checks of the event model)
         extern u32 gba_hb_lineend, gba_snd_lazy;
@@ -370,7 +380,15 @@ int main(int argc, char **argv)
         h = crc32(h, g.vram, GBA_VRAM_SIZE);
         h = crc32(h, g.oam, sizeof(g.oam));
         h = crc32(h, g.sram, GBA_SRAM_SIZE);
+#ifdef GBA_CACHESIM
+    gba_cachesim_report(csim_frames ? csim_frames : 1);
+    { void gba_icsim_report(u32 frames); gba_icsim_report(csim_frames ? csim_frames : 1); }
+#endif
     if (getenv("M4A")) printf("M4A_STATS runs=%llu instructions=%llu\n", m4a_runs, m4a_ins);
+    if (getenv("SAVDUMP")) {                    // SAVDUMP=path: save memory at the end (test logs in SRAM)
+        FILE *sf = fopen(getenv("SAVDUMP"), "wb");
+        if (sf) { fwrite(g.sram, 1, GBA_SRAM_SIZE, sf); fclose(sf); }
+    }
         printf("STATE_HASH crc=%08lx cycles=%llu\n", (unsigned long)h, (unsigned long long)g.cycles);
         if (fbh_n) printf("FB_HASH crc=%08lx renders=%u us_per_render=%llu\n", (unsigned long)fbh_crc, fbh_n, fbh_ns / fbh_n / 1000);
         fprintf(stderr, "SPIN_SKIPPED %llu\n", (unsigned long long)g.spin_skipped);

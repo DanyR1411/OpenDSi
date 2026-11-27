@@ -297,6 +297,7 @@ static void tools_menu(void)
 //   RUN <path> | EXAMINE <path> | CRASH <arm9undef|arm9abort|arm7|hang>
 void bench_run(void);
 void bench2_run(void);
+void bench3_run(void);
 void gba_core_bench(void);
 void gba_jit_poc(void);
 extern bool gba_jita_on;
@@ -313,6 +314,8 @@ static void autorun_one(const char *line)
         bench_run();
     else if (!strcmp(line, "BENCH2"))
         bench2_run();
+    else if (!strcmp(line, "BENCH3"))
+        bench3_run();
     else if (!strcmp(line, "CORE_BENCH"))
         gba_core_bench();
     else if (!strcmp(line, "JIT_POC"))
@@ -379,9 +382,25 @@ static void autorun_one(const char *line)
         extern u32 gba_m4a_c;
         gba_m4a_c = 1;
     }
+    else if (!strcmp(line, "M4AV1")) {                   // A/B: the native mixer without its m = 1 fast path
+        extern u32 gba_m4a_v1;
+        gba_m4a_v1 = 1;
+    }
     else if (!strcmp(line, "M4AVERIFY")) {               // test: assembly and C compared every call
         extern u32 gba_m4a_verify;
         gba_m4a_verify = 1;
+    }
+    else if (!strcmp(line, "XLNOTIRQ")) {                // A/B: IRQ timer starts/stops leave native code (old)
+        extern u32 gba_xlnotirq;
+        gba_xlnotirq = 1;
+    }
+    else if (!strcmp(line, "XLNOMULPAIR")) {             // A/B: every MUL computes its own m cycles
+        extern u32 gba_xlnomulpair;
+        gba_xlnomulpair = 1;
+    }
+    else if (!strcmp(line, "XLM4A")) {                   // A/B: the native sound mixer loop (off by default)
+        extern u32 gba_xlm4a;
+        gba_xlm4a = 1;
     }
     else if (!strcmp(line, "XLNOM4A")) {                 // A/B: the sound mixer loop translated, not native
         extern u32 gba_xlnom4a;
@@ -480,11 +499,7 @@ static void autorun_one(const char *line)
         snprintf(sh, sizeof(sh), ",%s,", line + 6);
         gba_shot_frames = sh;
     }
-    else if (!strncmp(line, "KEYS ", 5)) {
-        static char ks[256];
-        snprintf(ks, sizeof(ks), "%s", line + 5);
-        gba_key_script = ks;
-    } else if (!strncmp(line, "GBAPLAY ", 8)) {         // GBAPLAY <frames> <path>
+    else if (!strncmp(line, "GBAPLAY ", 8)) {         // GBAPLAY <frames> <path>
         char *sp = strchr(line + 8, ' ');
         if (sp) {
             play_frames = (uint32_t)atoi(line + 8);
@@ -497,6 +512,11 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "JITA ON"))
         gba_jita_on = true;
 #endif
+    else if (!strncmp(line, "KEYS ", 5)) {               // scripted buttons (benchmarks; release builds too)
+        static char ks[256];
+        snprintf(ks, sizeof(ks), "%s", line + 5);
+        gba_key_script = ks;
+    }
     else if (!strncmp(line, "GBAPROBE ", 9)) {
         // GBAPROBE <frames> <path>
         char *sp = strchr(line + 9, ' ');
@@ -586,12 +606,14 @@ int main(int argc, char **argv)
     consoleSelect(&top);
     printf("OpenDSi %s\nStart the SD card. Wait.\n", ODSI_VERSION);
 
+    crash_init();                   // first: the ARM7 watchdog also covers a stuck SD start
+    crash_wd_pause = true;          // a known blocking call (30 s allowed, normal 21 ms)
     bool sd = fatInitDefault();
+    crash_wd_pause = false;
     uint32_t fat_ms = tm_ms();
     tm_init(sd);
     tm_defer(true);                 // boot lines: one SD write per log
     t_boot0 = 0;
-    crash_init();
     crash_stage = "boot";
 
     nds_check_last_session();   // must run before the new BOOT line

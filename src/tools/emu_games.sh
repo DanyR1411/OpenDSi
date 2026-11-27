@@ -7,8 +7,8 @@ cd "$(dirname "$0")/../.."
 bad=0
 cp src/tools/timingrom/waits.gba emu/sd/roms/gba/waits.gba      # timer-wait skip test (Mac: 8ee64f21)
 cp src/tools/timingrom/compat.gba emu/sd/roms/gba/compat.gba    # EEPROM + BIOS filters (Mac: 3ab5a0fd)
-cp src/tools/timingrom/iotest.gba emu/sd/roms/gba/iotest.gba    # translated I/O, video, Flash accesses (Mac: f4e72023)
-for spec in ${GAMES:-waits:300:8ee64f21 compat:60:3ab5a0fd iotest:120:f4e72023 unbound:900:79582494 monomyth:900:d3a2e20d firered:300:f1f81393 lazarus:600:9d79d50d}; do
+cp src/tools/timingrom/iotest.gba emu/sd/roms/gba/iotest.gba    # translated I/O, video, Flash accesses (Mac: 3c590bfa)
+for spec in ${GAMES:-waits:300:8ee64f21 compat:60:3ab5a0fd iotest:120:3c590bfa unbound:900:79582494 monomyth:900:d3a2e20d firered:300:f1f81393 lazarus:600:9d79d50d}; do
     IFS=: read g n want <<< "$spec"
     pkill -9 -x melonDS 2>/dev/null
     EMU_DSI=1 CLEAN=1 AUTORUN="${EXTRA:+$EXTRA

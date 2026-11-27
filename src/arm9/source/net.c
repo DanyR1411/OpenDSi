@@ -33,6 +33,7 @@ typedef enum {
 } net_state_t;
 
 static net_state_t st = NS_OFF;
+static bool init_failed;               // Wi-Fi hardware did not start (not: no host.cfg)
 static char cfg_host[64] = "";
 static int cfg_port = 7777;
 static char cfg_ssid[33] = "";
@@ -389,10 +390,15 @@ void net_start(net_run_cb_t cb)
     }
     set_status("wifi init");
     uint32_t t0 = tm_ms();
-    if (!Wifi_InitDefault(INIT_ONLY | WIFI_ATTEMPT_DSI_MODE)) {
+    crash_wd_pause = true;              // blocking: 30 s allowed, then the hang path restarts
+    bool wifi_ok = Wifi_InitDefault(INIT_ONLY | WIFI_ATTEMPT_DSI_MODE);
+    crash_wd_pause = false;
+    if (!wifi_ok) {
         set_status("wifi init failed");
         BOOTLOG("NET", "state=failed reason=wifi_init");
         st = NS_FAILED;
+        init_failed = true;             // the network watchdog restarts the console (a new start may work)
+        net_alive();
         return;
     }
     // Scan first for 6 s. Log every AP. Then connect.
@@ -594,7 +600,7 @@ void net_poll(void)
 {
     if (paused) return;
     if (st == NS_LINKED) net_alive();
-    if (net_wd_ms && st != NS_OFF && st != NS_FAILED && !quiet && tm_ms() - alive_ms > net_wd_ms) {
+    if (net_wd_ms && st != NS_OFF && (st != NS_FAILED || init_failed) && !quiet && tm_ms() - alive_ms > net_wd_ms) {
         BOOTLOG("NET", "state=net_watchdog action=reboot dead_ms=%lu last_state=%d", (unsigned long)(tm_ms() - alive_ms), (int)st);
         tm_flush();
         net_wd_ms = 0;

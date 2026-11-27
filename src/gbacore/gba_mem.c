@@ -54,7 +54,7 @@ static void io_notify(gba_t *g, u32 a, u32 v, int size)
 static const u32 dma_count_mask[4] = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
 
 static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl);
-static void dma_run(gba_t *g, int n)
+GBA_HOT static void dma_run(gba_t *g, int n)
 {
     g->in_dma++;
     u16 cnt = IO16(g, 0xBA + 12 * n);

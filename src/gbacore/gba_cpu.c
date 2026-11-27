@@ -733,7 +733,7 @@ not_dp:
 // is at base + (pc - lo). A ROM page load (rom_gen) invalidates the window.
 typedef struct { const u8 *base; u32 lo, lim, gen; } fwin_t;
 
-static void fwin_fill(gba_t *g, fwin_t *w, u32 pc)
+GBA_HOT static void fwin_fill(gba_t *g, fwin_t *w, u32 pc)
 {
     w->lim = 0;                                         // no window
     w->gen = g->rom_gen;

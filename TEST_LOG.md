@@ -563,3 +563,7 @@ Slow stretches are I/O-heavy loops, not loading (SD <= 0.2 s per 6 s window), DM
 | 1920-1980 (9.7 fps on DSi) | 9,959 / 76 | busy-wait on TM3CNT_L at 0x08011d1c (`ldrh; cmp #31; bls`); spin skip rejects it because the read value changes |
 | 10560-10740 (10 fps) | 816 / 3,221 | routine 0x0800cc28 (~270 calls/frame) writes IME, IE, IF, TM2 |
 Priorities: (1) faster mixer loop (optimised loop translation or a hand-written exact equivalent); (2) timer-wait skip (exact: counter value is computable) and register access without leaving native code; (3) native resume after breaks, linking.
+
+### Free test ROM set (2026-11-27, src/tools/fetch_test_roms.py -> git-ignored TEST_ROMS/public/)
+82 ROMs (17 open-source homebrew games, 65 test ROMs): all run to the frame limit on the Mac (no unknown SWI / undefined opcode). Screens: homebrew render and respond (Solar Guard black at frame 1400: check).
+**The Mac reference is not hardware-exact.** nba-emu/hw-test at frame 880: FuzzARM (CPU) 5/5 pass; cancel-irq-if 8/8, cancel-irq-ime 7/8, cancel-irq-ie 4/8; irq-delay 0/3 (IRQ taken ~9 cycles early); haltcnt 0/6; DMA: burst-into-tears 0/3, force-nseq 0/2, latch 0/4, start-delay 0/1, 128kb-boundary mostly fail; ppu basic-timing 1/6; vram-mirror 7/10; timer reload 4/7, start-stop 1/2. Cause confirmed for DMA: a flat 2 cycles per unit (no wait states, no start delay). "Exact" in this project so far means "identical to the Mac reference".

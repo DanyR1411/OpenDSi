@@ -1,13 +1,14 @@
 #!/bin/bash
 # FireRed gameplay benchmark on the DSi (scripted intro + Oak + bedroom walk,
-# 8600 frames, no speed cap). Expected state CRC: ${2:-897eaf76} (Mac core).
-# Usage: src/tools/frbench.sh [label]   (installs src/OpenDSi.nds = DEV build)
+# 8600 frames, no speed cap). Expected state CRC: ${2:-d0a0b533} (Mac core).
+# Usage: src/tools/frbench.sh [label] [ref]   (NDS= binary, default src/OpenDSi.nds = DEV build; EXTRA= autorun lines)
 cd "$(dirname "$0")/../.."
 OUT="device_logs/frbench_$(date +%H%M%S)_${1:-run}"; mkdir -p "$OUT"
 printf "WIFIOFF ON\n${EXTRA:+$EXTRA\n}" > "$OUT/autorun.txt"; printf 'KEYS %s\nGBAPROBE 8600 /roms/gba/Pokemon - FireRed Version (USA).gba\n' "$(cat src/tools/frbench_keys.txt)" >> "$OUT/autorun.txt"
-timeout 1200 python3 -u src/tools/opendsi.py --wait 600 ping push:src/OpenDSi.nds:/OpenDSi.nds push:src/OpenDSi.nds:/boot.nds reboot ping \
-    push:"$OUT/autorun.txt":/OpenDSi/autorun.txt reboot ping wait:240 logs:"$OUT/after" > "$OUT/link.txt" 2>&1
-python3 - "$OUT/after/TRAP.LOG" "${2:-897eaf76}" <<'PY'
+timeout 400 python3 -u src/tools/opendsi.py --wait 300 ping push:"${NDS:-src/OpenDSi.nds}":/OpenDSi.nds push:"${NDS:-src/OpenDSi.nds}":/boot.nds reboot ping \
+    push:"$OUT/autorun.txt":/OpenDSi/autorun.txt reboot ping > "$OUT/l1.txt" 2>&1
+timeout 900 python3 -u src/tools/opendsi.py --wait 850 ping logs:"$OUT/after" > "$OUT/l2.txt" 2>&1
+python3 - "$OUT/after/TRAP.LOG" "${2:-d0a0b533}" <<'PY'
 import sys,re
 L=open(sys.argv[1]).read().splitlines()
 end=[l for l in L if 'GBA_RUN_END' in l][-1]

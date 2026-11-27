@@ -7,7 +7,7 @@ OUT="device_logs/mh_$(date +%H%M%S)_$1"; mkdir -p "$OUT"
 printf 'WIFIOFF ON\nMEMHASH\nKEYS %s\nGBAPROBE 8600 /roms/gba/Pokemon - FireRed Version (USA).gba\n' "$(cat src/tools/frbench_keys.txt)" > "$OUT/autorun.txt"
 timeout 400 python3 -u src/tools/opendsi.py --wait 300 ping push:src/OpenDSi.nds:/OpenDSi.nds push:src/OpenDSi.nds:/boot.nds reboot ping \
     push:"$OUT/autorun.txt":/OpenDSi/autorun.txt reboot ping > "$OUT/link1.txt" 2>&1
-timeout 900 python3 -u src/tools/opendsi.py --wait 800 ping logs:"$OUT/after" reboot > "$OUT/link2.txt" 2>&1
+timeout 900 python3 -u src/tools/opendsi.py --wait 800 ping logs:"$OUT/after" > "$OUT/link2.txt" 2>&1
 python3 - "$OUT/after/TRAP.LOG" "$2" <<'PY'
 import sys,re
 L=open(sys.argv[1]).read().splitlines()

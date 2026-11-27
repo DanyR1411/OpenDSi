@@ -494,6 +494,23 @@ Findings:
 | same, XLRAMCHAIN (short RAM Thumb blocks) | 44.7 |
 
 Dynamic-exit cache and RAM chains: no measurable effect (within 0.1 fps).
+
+### Morning 2026-11-27 (Lazarus bench, DSi, all exact 697b1c60)
+| build / switch | fps |
+|---|---|
+| d4b6460: loop-weighted ARM register allocation, MUL m without table, fast load front-ends | **46.0** (two runs) |
+| same, XLNOLDF (no load front-ends) | 45.1 |
+| same, XLMTAB (old MUL timing) | 45.6 |
+| same, XLNOLOOPW (no loop weights) | 45.6 |
+| 7f79db1: + short credit helpers (use only / add only) | **46.9** (two runs) |
+| same, XLTSEG1 (one helper) | 46.2 |
+| same, XLNOLDFP (no ROM front-ends in prefetch code) | 46.9 (no gain: removed) |
+
+Bug found and fixed on the way: the ROM front-end for prefetch code jumped into its own hit path when the ROM page was not loaded (data abort in Lazarus at frame ~480 in an IPROF run; the 900-frame game checks never evicted a page). New test option: DEV `ROMSLOTS n` (small ROM cache); `src/tools/emu_games.sh` with `EXTRA="ROMSLOTS 24"` crashes on the buggy build and is exact on the fixed one (Unbound, Monomyth, FireRed, Lazarus 600 = 7510cd19).
+Second bug (IPROF build only): the front-end padding loop never ended when the stubs overflowed ITCM (E() stops at overflow).
+
+pc sampler at 46.0 fps (46,770 samples): translated code 28 %, stubs 16 % (full credit helper alone 5.4 %: fixed by the short helpers), run_arm 8.7 % (main RAM: the ARM interpreter loop that enters native ARM blocks), run_thumb 5.8 %, xlate_enter + get_block 8.9 %, dma_fast 3.8 %, gba_tick + event_dist 4.3 %. About 450 C-level native entries per frame (two scanline events per line end the native run).
+IPROF note: the histogram is indexed by the exit cause; bucket 0 = "after a break", not BIOS code. Interpreted instructions are only ~450 per frame.
 Stub share (pc sampler, ITCM 512-byte buckets): stubs 18.6 % of all samples, most of it in the first no-prefetch load stubs (ARM mixer: ROM ldrsb).
 
 DEV pc sampler (Lazarus, 51 k samples): ITCM 54 %, translated code 24 %, main-RAM C 22 %.

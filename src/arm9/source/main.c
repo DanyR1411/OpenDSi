@@ -328,6 +328,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlramchain;
         gba_xlramchain = 1;
     }
+    else if (!strcmp(line, "DMASLOW")) {                 // A/B: DMA without the contiguous copy path
+        extern u32 gba_dma_slow;
+        gba_dma_slow = 1;
+    }
     else if (!strncmp(line, "ROMSLOTS ", 9)) {           // test: ROM cache limited to n 64 KB pages (page misses)
         extern u32 gba_romslots;
         gba_romslots = (u32)atoi(line + 9);
@@ -335,10 +339,6 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "XLTSEG1")) {                 // A/B: one credit helper (no short helpers)
         extern u32 gba_xltseg1;
         gba_xltseg1 = 1;
-    }
-    else if (!strcmp(line, "XLNOLDFP")) {                // A/B: no fast ROM load front-ends in prefetch code
-        extern u32 gba_xlnoldfp;
-        gba_xlnoldfp = 1;
     }
     else if (!strcmp(line, "XLNOLDF")) {                 // A/B: no fast load front-ends (guessed region)
         extern u32 gba_xlnoldf;

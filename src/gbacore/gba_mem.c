@@ -54,6 +54,7 @@ static void io_notify(gba_t *g, u32 a, u32 v, int size)
 static const u32 dma_count_mask[4] = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
 
 static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl);
+u32 gba_dma_slow;                       // A/B: 1 = no contiguous DMA path (per-halfword loop)
 GBA_HOT static void dma_run(gba_t *g, int n)
 {
     g->in_dma++;
@@ -528,6 +529,27 @@ static inline bool dma_plain(u32 a, bool src)
     u32 r = a >> 24;
     return r == 2 || r == 3 || r == 5 || r == 6 || r == 7 || (src && r >= 8 && r <= 0xD);
 }
+// Host span of [a, a + bytes) when it is one contiguous piece of a plain
+// region (no mirror wrap, VRAM below 0x18000, ROM inside one 64 KB page and
+// inside the ROM). rom: may be Game Pak. Checks first, then rom_at (page miss
+// side effects only for a span that is used). *vo: VRAM offset.
+static u8 *plain_span(gba_t *g, u32 a, u32 bytes, bool rom, u32 *vo)
+{
+    u32 o;
+    switch (a >> 24) {
+    case 0x02: o = a & 0x3FFFF; return o + bytes <= 0x40000 ? g->ewram + o : NULL;
+    case 0x03: o = a & 0x7FFF; return o + bytes <= 0x8000 ? g->iwram + o : NULL;
+    case 0x05: o = a & 0x3FF; return o + bytes <= 0x400 ? g->pal + o : NULL;
+    case 0x07: o = a & 0x3FF; return o + bytes <= 0x400 ? g->oam + o : NULL;
+    case 0x06: o = a & 0x1FFFF; *vo = o; return o + bytes <= 0x18000 ? g->vram + o : NULL;
+    default:
+        if (!rom || (a >> 24) < 0x08 || (a >> 24) > 0x0D) return NULL;
+        o = a & 0x01FFFFFF;
+        if (o + bytes > g->rom_size || (o & 0xFFFF) + bytes > 0x10000) return NULL;
+        return (u8 *)rom_at(g, o);
+    }
+}
+
 static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl)
 {
     int step = word ? 4 : 2;
@@ -537,6 +559,30 @@ static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl,
     u32 s_end = s + (u32)(ds * (s32)(count - 1)), d_end = d + (u32)(dd * (s32)(count - 1));
     if (!dma_plain(s, true) || (s >> 24) != (s_end >> 24) || !dma_plain(d, false) || (d >> 24) != (d_end >> 24))
         return false;
+    // Contiguous case (ascending destination; ascending or fixed source, no
+    // overlap): one copy or fill. Same bytes, mem_writes and VRAM dirty bits.
+    if (count && !gba_dma_slow && dd == step && (ds == step || ds == 0)) {
+        u32 sa = word ? s & ~3u : s & ~1u, da = word ? d & ~3u : d & ~1u, bytes = count * (u32)step;
+        u32 sb = ds ? bytes : (u32)step, vo = 0, vs = 0;
+        bool src_ok = (sa >> 24) != 0x06 || ((sa & 0x1FFFF) + sb <= 0x18000);
+        bool dst_ok = (da >> 24) >= 0x02 && (da >> 24) <= 0x07 && (da >> 24) != 0x04;
+        if (src_ok && dst_ok) {
+            u8 *dh = plain_span(g, da, bytes, false, &vo);
+            u8 *sh = dh && (sa >> 24) < 0x08 ? plain_span(g, sa, sb, false, &vs) : NULL;
+            bool overlap = sh && sh < dh + bytes && dh < sh + sb;
+            if (dh && (sa >> 24) >= 0x08 && !overlap) sh = plain_span(g, sa, sb, true, &vs);
+            if (dh && sh && !overlap) {
+                if (ds) memcpy(dh, sh, bytes);
+                else if (word) { u32 v; memcpy(&v, sh, 4); for (u32 i = 0; i < count; i++) memcpy(dh + 4 * i, &v, 4); }
+                else { u16 v; memcpy(&v, sh, 2); for (u32 i = 0; i < count; i++) memcpy(dh + 2 * i, &v, 2); }
+                g->mem_writes += count * (word ? 3u : 1u);
+                if ((da >> 24) == 0x06)
+                    for (u32 b = vo >> 10; b <= (vo + bytes - 1) >> 10; b++) g->vram_dirty[b >> 5] |= 1u << (b & 31);
+                *ps = s + (u32)ds * count; *pd = d + (u32)dd * count;
+                return true;
+            }
+        }
+    }
     u32 sr = s >> 24, dr = d >> 24, smask = 0, dmask = 0;
     u8 *sp = (sr >= 8) ? NULL : sr == 6 ? g->vram : region(g, s, &smask);
     u8 *dp = dr == 6 ? g->vram : region(g, d, &dmask);

@@ -505,6 +505,8 @@ Dynamic-exit cache and RAM chains: no measurable effect (within 0.1 fps).
 | 7f79db1: + short credit helpers (use only / add only) | **46.9** (two runs) |
 | same, XLTSEG1 (one helper) | 46.2 |
 | same, XLNOLDFP (no ROM front-ends in prefetch code) | 46.9 (no gain: removed) |
+| + DMA contiguous path (one memcpy/fill per plain span, same mem_writes and VRAM dirty bits) | **48.7** (median 57.3, 60-fps windows 43 %) |
+| same, DMASLOW (per-halfword DMA loop) | 46.9 |
 
 Bug found and fixed on the way: the ROM front-end for prefetch code jumped into its own hit path when the ROM page was not loaded (data abort in Lazarus at frame ~480 in an IPROF run; the 900-frame game checks never evicted a page). New test option: DEV `ROMSLOTS n` (small ROM cache); `src/tools/emu_games.sh` with `EXTRA="ROMSLOTS 24"` crashes on the buggy build and is exact on the fixed one (Unbound, Monomyth, FireRed, Lazarus 600 = 7510cd19).
 Second bug (IPROF build only): the front-end padding loop never ended when the stubs overflowed ITCM (E() stops at overflow).

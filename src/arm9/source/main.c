@@ -332,6 +332,10 @@ static void autorun_one(const char *line)
         extern u32 gba_hb_lineend;
         gba_hb_lineend = 1;
     }
+    else if (!strcmp(line, "HBALL")) {                   // A/B: HBlank-DMA scenes keep events in blanking (old)
+        extern u32 gba_hb_allines;
+        gba_hb_allines = 1;
+    }
     else if (!strcmp(line, "EVWIDE")) {                  // A/B: every I/O write clears the next-event cache
         extern u32 gba_evcache_wide;
         gba_evcache_wide = 1;

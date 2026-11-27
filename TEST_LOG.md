@@ -545,3 +545,7 @@ Interpreted entries (IPROF, 600 frames): BIOS IRQ code 239 k (about 400 per fram
 | crash handler: a fault inside the handler stops at once | a second abort inside the handler (defensive; the two records seen on 07:39 were two separate runs, each rebooted) | `CRASH arm9abort`: logs as before + CODE line |
 | network watchdog (5 min without a working network -> restart) | wedged Wi-Fi stack, lost AP | refused connects (errno 104): no restart; unreachable host (errno 116) with `NETWD 20`: net_watchdog action=reboot |
 melonDS does not emulate the console restart itself, so the restart step is untested there; the old ARM9 crash restart uses the same ARM7 call and worked on the DSi.
+
+### 2026-11-27 afternoon (DSi offline)
+- Heap capped at the mailbox: libnds let the heap grow to DTCM (0x02FF4000), past the mailbox / ARM7 watchdog line at 0x02F80000 (runs reached 0x02FC3000). Moving the mailbox was rejected (untestable on hardware; a boot.nds that does not start cannot be fixed remotely). ROM cache 200 -> 192 pages.
+- HBlank-DMA-only scenes: no HBlank events in lines 160-227 (HBlank DMA runs on 0-159; HBlank IRQ keeps every line). Lazarus bench: 3.98 M syncs vs 4.08 M (-97 k, ~68 per frame in ~12 % of the frames). Exact: Mac (SYNCALL, EVCHECK, all references) and melonDS. DEV `HBALL` = old behaviour; DSi speed not measured yet.

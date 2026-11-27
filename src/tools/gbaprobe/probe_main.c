@@ -318,6 +318,8 @@ int main(int argc, char **argv)
         if (getenv("SNDLAZY")) gba_snd_lazy = 1;         // sound refill overflows are not events (old)
         extern u32 gba_sync_all;
         if (getenv("SYNCALL")) gba_sync_all = 1;         // every HBlank and line end is an event (must not change results)
+        extern u32 gba_hb_allines;
+        if (getenv("HBALL")) gba_hb_allines = 1;          // HBlank-DMA scenes: events in blanking too (old)
         extern u32 gba_evcache_off, gba_evcache_check;
         if (getenv("EVNOCACHE")) gba_evcache_off = 1;    // next event always computed in full
         if (getenv("EVCHECK")) gba_evcache_check = 1;    // cached next event compared with the full computation

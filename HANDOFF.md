@@ -89,16 +89,19 @@ approximate "fast mode". The user wants it to feel like magic; modern hacks
 ## Plan (agreed 2026-11-27 afternoon, in order)
 0. RAM front-ends committed (299c33e).
 1. Records corrected (no data-abort crash with the new model).
-2. Hang evidence: periodic run-log flush; RAM breadcrumbs (frame, last SD
-   read, ARM7 heartbeat) logged at the next boot; screen message when ARM7
-   stops.
-3. Mailbox (0x02F80000) is inside ARM9 heap address space (runs reach
-   0x02FC3000): move it or cap the heap.
+2. DONE (70610b7): GBA_ALIVE lines (frames 1-16, ms, ARM7 heartbeat, page
+   misses; the run log is already flushed every frame); red bottom screen when
+   ARM7 stops; IRQ-level ARM7 restart backup. Finding: the ev3 hang happened
+   after the audio start and before frame 12.
+3. DONE (70610b7): heap capped at the mailbox (address kept: proven on the
+   DSi); ROM cache 200 -> 192 pages.
 4a. HBlank events only on lines 0-159 when only HBlank DMA needs them.
 4b. A/B on DSi: ARM interpreter in ITCM instead of the Thumb one.
-5. "Careful" native mode (per-instruction budget check) for blocks that are
-   declined near events (about 31 M GBA cycles per bench are interpreted for
-   that; the ARM mixer causes ~40 %).
+5. "Careful" native mode (per-instruction budget check) for blocks declined
+   near events. ESTIMATE WITHDRAWN: declines cover only ~31 M GBA cycles per
+   bench (~1 % of emulated time); the interpreter loops' cost may be per ENTRY
+   (I-cache refill, ~450 entries per frame), not per instruction. Measure the
+   interpreted instruction count over the whole bench (IPROF, melonDS) first.
 6. Prefetch credit at translation time where possible.
 7. If the profile still shows it: track writes to RAM code, link ARM blocks.
 8. Measurement: build id at boot and checked by the bench; release-like bench

@@ -298,6 +298,7 @@ GBA_HOT u32 gba_line_dist(gba_t *g, bool hblank)
 u32 gba_snd_lazy;                       // A/B (reference check only): 1 = sound refill overflows are not events (old)
 u32 gba_sync_all;                       // test: every HBlank start and line end is an event (results must not change)
 u32 gba_hb_lineend;                     // A/B: 1 = HBlank DMA/IRQ scenes also stop at every line end (old)
+u32 gba_hb_allines;                     // A/B: 1 = HBlank DMA only scenes stop at every HBlank (blanking lines too)
 GBA_HOT GBA_SMALL static u32 event_dist_full(gba_t *g)
 {
     u16 stat = IO16(g, 0x004);
@@ -327,8 +328,16 @@ GBA_HOT GBA_SMALL static u32 event_dist_full(gba_t *g)
         }
     }
     u32 d = (CYC_LINE - g->line_cycle) + CYC_LINE * (lines - 1);
-    if (hb || gba_sync_all) {                          // next HBlank start (this line or the next)
-        u32 dh = (stat & 2) ? (CYC_LINE - g->line_cycle) + ((gba_hb_lineend || gba_sync_all) ? 0 : CYC_HDRAW) : CYC_HDRAW - g->line_cycle;
+    if (hb || gba_sync_all) {                          // next HBlank start that does something
+        u32 dh;
+        if ((stat & 2) && (gba_hb_lineend || gba_sync_all)) dh = CYC_LINE - g->line_cycle;
+        else if ((stat & 0x10) || gba_hb_lineend || gba_sync_all || gba_hb_allines)    // HBlank IRQ (or A/B): every line
+            dh = (stat & 2) ? CYC_LINE - g->line_cycle + CYC_HDRAW : CYC_HDRAW - g->line_cycle;
+        else {                                          // HBlank DMA only: it runs on lines 0..159
+            u32 next = (stat & 2) ? g->vcount + 1 : g->vcount;
+            if (next < 160) dh = (stat & 2) ? CYC_LINE - g->line_cycle + CYC_HDRAW : CYC_HDRAW - g->line_cycle;
+            else dh = CYC_LINE - g->line_cycle + CYC_LINE * (LINES - 1 - g->vcount) + CYC_HDRAW;   // line 0
+        }
         if (dh < d) d = dh;
     }
     // Sound FIFO refill overflows (see above).

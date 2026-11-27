@@ -328,6 +328,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlramchain;
         gba_xlramchain = 1;
     }
+    else if (!strcmp(line, "XLNOLDFP")) {                // A/B: no fast ROM load front-ends in prefetch code
+        extern u32 gba_xlnoldfp;
+        gba_xlnoldfp = 1;
+    }
     else if (!strcmp(line, "XLNOLDF")) {                 // A/B: no fast load front-ends (guessed region)
         extern u32 gba_xlnoldf;
         gba_xlnoldf = 1;

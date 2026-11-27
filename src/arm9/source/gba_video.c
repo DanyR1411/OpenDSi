@@ -28,13 +28,13 @@ static bool bitmap_shown;               // last frame used the bitmap fallback
 static gba_t *prof_g;                   // phase sampling (3 samples per DS frame)
 u32 gbav_phase_hist[16];
 // PC sampler (DEV): interrupted pc from the BIOS IRQ frame {r0-r3, r12, lr}.
-u32 gbav_pc_itcm[64], gbav_pc_arena, gbav_pc_main, gbav_pc_other, gbav_pc_mr[256], gbav_pc_fine[96];
+u32 gbav_pc_itcm[64], gbav_pc_arena, gbav_pc_main, gbav_pc_other, gbav_pc_mr[256], gbav_pc_fine[512];
 extern char __sp_irq[];
 extern u32 *jita_arena_lo, *jita_arena_hi;
 static inline void pc_sample(void)
 {
     u32 pc = *(volatile u32 *)((uintptr_t)__sp_irq - 4) - 4;
-    if (pc - 0x01000000u < 0x8000u) { gbav_pc_itcm[(pc - 0x01000000u) >> 9]++; if (pc - 0x01000000u < 96 * 64) gbav_pc_fine[(pc - 0x01000000u) >> 6]++; }
+    if (pc - 0x01000000u < 0x8000u) { gbav_pc_itcm[(pc - 0x01000000u) >> 9]++; gbav_pc_fine[(pc - 0x01000000u) >> 6]++; }
     else if (jita_arena_lo && pc >= (u32)(uintptr_t)jita_arena_lo && pc < (u32)(uintptr_t)jita_arena_hi) gbav_pc_arena++;
     else if ((pc >> 24) == 2) { gbav_pc_main++; if (pc - 0x02000000u < 0x40000u) gbav_pc_mr[(pc - 0x02000000u) >> 10]++; }
     else gbav_pc_other++;
@@ -54,7 +54,7 @@ void gbav_start(gba_t *g)
     for (int i = 0; i < 64; i++) gbav_pc_itcm[i] = 0;
     gbav_pc_arena = gbav_pc_main = gbav_pc_other = 0;
     for (int i = 0; i < 256; i++) gbav_pc_mr[i] = 0;
-    for (int i = 0; i < 96; i++) gbav_pc_fine[i] = 0;
+    for (int i = 0; i < 512; i++) gbav_pc_fine[i] = 0;
     u16 *oam = (u16 *)0x07000000;
     for (int i = 0; i < 128; i++) oam[i * 4] = 0x0200;      // all sprites hidden
     REG_DISPCNT = DISPLAY_SCREEN_OFF;

@@ -33,11 +33,12 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab;
 #else
 #define gba_xlnolink 0
 #define gba_xlnodyn 0
 #define gba_xlnoloopw 0
+#define gba_xlmtab 0
 #define gba_xlramchain 0
 #endif
 
@@ -927,6 +928,19 @@ static void tpost(u32 n, bool data)
 static void tmul(u32 cond, u32 hs, bool sgn, u32 extra)
 {
     u32 c = cond << 28;
+    if (!T_PF && !gba_xlmtab) {
+        // m = 4 - clz(x | 0xFF) / 8 (clz 0..24), without a table load:
+        // r10 += (4 + extra) << 16, then -= (clz & 0x18) << 13
+        if (sgn) {
+            E(c | 0x0020BFC0 | (hs << 16) | hs);    // eor r11, hs, hs, asr #31
+            E(c | 0x038BB0FF);                      // orr r11, r11, #0xFF
+        } else E(c | 0x0380B0FF | (hs << 16));      // orr r11, hs, #0xFF
+        E(c | 0x016FBF1B);                          // clz r11, r11
+        E(c | 0x020BB018);                          // and r11, r11, #0x18
+        E(c | 0x028AA000 | (0x8 << 8) | (4 + extra)); // add r10, r10, #(4+extra) << 16
+        E(c | 0x004AA68B);                          // sub r10, r10, r11, lsl #13
+        return;
+    }
     if (sgn) E(c | 0x0020BFC0 | (hs << 16) | hs);   // eor r11, hs, hs, asr #31
     else E(c | 0x01A0B000 | hs);                    // mov r11, hs
     E(c | 0x016FBF1B);                              // clz r11, r11

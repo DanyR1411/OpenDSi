@@ -1,4 +1,4 @@
-# OpenDSi handoff (2026-11-26, checkpoint 2f6e23b on branch `timing`)
+# OpenDSi handoff (2026-11-27 night, branch `timing`)
 
 ## Goal
 Stable 60 fps GBA emulation on a real Nintendo DSi with **exact** results:
@@ -22,6 +22,22 @@ approximate "fast mode". The user wants it to feel like magic; modern hacks
   95 % of instructions run native; 610 M of 770 M native are ARM (IWRAM mixer).
   Native cost: 25 ARM9 cycles/insn vs 13 on main (stubs, budget checks,
   timing bookkeeping).
+
+## Night 2026-11-27 (see TEST_LOG.md, "Night" table)
+- Measured on DSi: Lazarus 42.2 -> 44.4 fps, exact (DMA bulk, CpuSet bulk,
+  MRU table, Thumb exits to loop heads before the block).
+- Not measured yet (DSi hung at ~02:00; exact in melonDS DSi mode):
+  4-word source compare, tm_ms without 64-bit division, inline block hash,
+  fwin_fill + dma_run in ITCM, dynamic-exit inline cache (exit_dyn).
+- A/B switches (DEV autorun lines): XLNODYN (no dynamic-exit cache),
+  XLRAMCHAIN (short RAM Thumb blocks that end in a branch).
+  `NDS=<file> src/tools/ab_series.sh "label:EXTRA" ...` waits for the DSi and
+  runs the benches; frozen binaries in device_logs/frozen/.
+- Crash `DATA_ABORT in __bufio_seek` (mru run) = unbounded snprintf in the
+  DEV pc report (registers held its text); fixed.
+- Profiling: DEV pc sampler + `src/tools/pcmap.py TRAP.LOG` (symbols).
+  Mixer ARM block 0x030058b0 = half of native instructions: 6 stub calls
+  and 3-4 MUL m computations (5 host insns each) per sample, 4 GBA regs in memory.
 
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM

@@ -1,5 +1,8 @@
 # Review request for a deeper pass (2026-11-27 afternoon)
 
+> REVIEW DONE. The crash facts in section 1 below are WRONG (see TEST_LOG
+> "CORRECTION"). The agreed plan is in HANDOFF.md. Kept for the record.
+
 You take over the branch `timing` of OpenDSi. Read HANDOFF.md and the
 TEST_LOG.md sections "Night", "Morning", "Event model fix" and "Remote
 robustness" first. The user wants you to **question the earlier work**, find

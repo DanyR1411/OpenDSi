@@ -72,17 +72,39 @@ approximate "fast mode". The user wants it to feel like magic; modern hacks
 ## ARM7 watchdog / open crash (2026-11-27)
 - ARM7 restarts the console when the ARM9 beat stops for 60 s (odsi_shared.h
   ODSI_WD7). Test in melonDS: `CRASH wd7probe` (logs WD7_FIRED).
-- Open: intermittent DSi data abort / hang with the new event model builds
-  (TEST_LOG "Event model fix"). Not reproduced in melonDS.
+- Open: occasional DSi hangs with no log (2 today with the newest builds,
+  same kind as earlier ones). NOT a data abort: see TEST_LOG CORRECTION. Not
+  reproduced in melonDS. ARM7 stuck is not covered by any watchdog.
 
 ## Sunday plan (DSi offline from 2026-11-27 11:10 until a power cycle)
 1. A background watcher (started 12:16) waits for the DSi: it pulls the logs
    (device_logs/guard_install_*/before: the ev4 hang) and installs
    device_logs/frozen/guard_b8909db.nds (watchdogs) as boot.nds.
 2. Bench the newest frozen build first, with A/B: XLNOFE2 (RAM front-ends),
-   EVWIDE (old cache invalidation). Expected ref bf3c8c5c.
+   EVWIDE (old cache invalidation). Expected ref bf3c8c5c. Benches no longer
+   reboot after a run.
 3. If a run hangs: the ARM7 watchdog restarts after 60 s; CRASH.LOG now has
    CODE/STUB lines for translated-code faults.
+
+## Plan (agreed 2026-11-27 afternoon, in order)
+0. RAM front-ends committed (299c33e).
+1. Records corrected (no data-abort crash with the new model).
+2. Hang evidence: periodic run-log flush; RAM breadcrumbs (frame, last SD
+   read, ARM7 heartbeat) logged at the next boot; screen message when ARM7
+   stops.
+3. Mailbox (0x02F80000) is inside ARM9 heap address space (runs reach
+   0x02FC3000): move it or cap the heap.
+4a. HBlank events only on lines 0-159 when only HBlank DMA needs them.
+4b. A/B on DSi: ARM interpreter in ITCM instead of the Thumb one.
+5. "Careful" native mode (per-instruction budget check) for blocks that are
+   declined near events (about 31 M GBA cycles per bench are interpreted for
+   that; the ARM mixer causes ~40 %).
+6. Prefetch credit at translation time where possible.
+7. If the profile still shows it: track writes to RAM code, link ARM blocks.
+8. Measurement: build id at boot and checked by the bench; release-like bench
+   build; FireRed bench too.
+Merge rule: a release build >= 55 fps on the Lazarus bench, all references
+exact, FireRed bench exact.
 
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM

@@ -523,7 +523,7 @@ Sound FIFO refills were applied at the next sync point: results depended on wher
 
 Heavy scenes are faster (p10 31 -> 39), the average is lower: gba_event_dist is called ~735 times per frame and costs ~5x the old HBlank-DMA early return (pc sampler: 7.8 % before the cache).
 
-**Open: DSi crash/hang with ev3/ev4** (2 of 5 runs; ev2: 0 of 4; older builds: none). ev3 run 1: DATA_ABORT at frame ~500, host pc in translated code, r0=1, r11=0x0000f194 (= page 0 + offset), GBA code 0x08009e08 `ldr r5,[r0,#4]` (r0 = ROM pointer 0x09xxxxxx), then a second abort in the handler and no restart (white screen). ev3 run 2: clean. ev4 run 3: hang during the run, no logs (DSi offline until a power cycle). melonDS does not reproduce (ROMSLOTS 150-200, 600-700 frames).
+**CORRECTION (afternoon): the new event model did not crash.** The data abort quoted earlier (r0=1, r11=0x0000f194) is from run `t_all` at 07:39, which pushed `ab_tseg.nds` (the prefetch front-end bug, fixed in 7f79db1); every CRASH.LOG pulled after 07:39 still contains it. What the new builds had is **2 hangs with no log** (ev3 run 1, ev4 run 3): no EXCEPTION, no HANG line, no reboot. Same kind as older hangs (00:45, 01:40, 05:52 after a reboot). Cause unknown. The ARM7 watchdog covers ARM9 hangs only: if ARM7 (SD, reboot) is stuck, nothing restarts the console.
 
 **ARM7 watchdog (new):** ARM9 publishes its main-loop beat in an own mailbox cache line (4 Hz watchdog IRQ); ARM7 restarts the console (I2C reset) when it stops for 60 s while armed (disarmed at .nds boot handoff). Covers ARM9 hangs the ARM9 cannot leave (IRQs off, nested exceptions: today's white screens). melonDS: `CRASH wd7probe` -> WD7_FIRED after_ms=60124; melonDS does not emulate the restart itself (the old crash reboot does not restart melonDS either). Tests: `CRASH hardhang`, `CRASH wd7probe`.
 
@@ -542,6 +542,6 @@ Interpreted entries (IPROF, 600 frames): BIOS IRQ code 239 k (about 400 per fram
 | guard | covers | test (melonDS) |
 |---|---|---|
 | ARM7 watchdog (60 s without ARM9 beat -> I2C restart) | ARM9 hangs with IRQs off, nested exceptions (today's white screens) | `CRASH wd7probe`: WD7_FIRED after_ms=60124 |
-| crash handler: a fault inside the handler stops at once | second abort in the handler (ev3 crash) | `CRASH arm9abort`: logs as before + CODE line |
+| crash handler: a fault inside the handler stops at once | a second abort inside the handler (defensive; the two records seen on 07:39 were two separate runs, each rebooted) | `CRASH arm9abort`: logs as before + CODE line |
 | network watchdog (5 min without a working network -> restart) | wedged Wi-Fi stack, lost AP | refused connects (errno 104): no restart; unreachable host (errno 116) with `NETWD 20`: net_watchdog action=reboot |
 melonDS does not emulate the console restart itself, so the restart step is untested there; the old ARM9 crash restart uses the same ARM7 call and worked on the DSi.

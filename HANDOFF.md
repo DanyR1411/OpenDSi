@@ -39,6 +39,17 @@ approximate "fast mode". The user wants it to feel like magic; modern hacks
   Mixer ARM block 0x030058b0 = half of native instructions: 6 stub calls
   and 3-4 MUL m computations (5 host insns each) per sample, 4 GBA regs in memory.
 
+## Morning 2026-11-27 (TEST_LOG "Morning" table)
+- DSi Lazarus: 44.7 -> 48.7 fps, exact. Kept: loop-weighted ARM register
+  allocation, MUL m without table load, fast load front-ends (no-prefetch
+  code; region guessed from the base register), short credit helpers, DMA
+  contiguous path. A/B switches: XLNOLOOPW, XLMTAB, XLNOLDF, XLTSEG1, DMASLOW.
+- Test the ROM page-miss paths with `EXTRA="ROMSLOTS 24" src/tools/emu_games.sh`
+  (found a crash the normal check missed).
+- Remaining cost (pc sampler, 46 fps build): translated code 28 %, stubs ~13 %,
+  interpreter loops that enter native code (run_arm in main RAM, run_thumb)
+  ~14 %, xlate_enter/get_block ~9 %, about 450 C-level entries per frame.
+
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM
   blocks with the SMC range check), fewer stub calls.

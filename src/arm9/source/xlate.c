@@ -1705,7 +1705,7 @@ static u32 xv_bad;
 // DEV: why a hook did not run native code, per key (small open table).
 #define XW_N 512
 static struct { u32 key, decl, none, bad; u8 why; } xw[XW_N];
-static void xw_note(u32 key, int kind)
+static inline __attribute__((always_inline)) void xw_note(u32 key, int kind)
 {
     u32 h = (key * 2654435761u) >> 23;
     for (u32 k = 0; k < 8; k++) {
@@ -1740,8 +1740,8 @@ static inline u32 hslot(u32 key) { return ((key >> 1) ^ (key >> 13)) & ((1u << A
 // Lazarus with the direct-mapped table: 34,713 translated blocks lost to
 // collisions (mostly chain lookups of pcs that were only being counted)
 // against 8,210 lost to ring eviction.
-static inline ablock_t *aset(u32 key) { return &atab[(((key >> 1) ^ (key >> 12)) << 1) & ((1u << A_HASH_BITS) - 2)]; }
-static inline ablock_t *afind(u32 key)
+static inline __attribute__((always_inline)) ablock_t *aset(u32 key) { return &atab[(((key >> 1) ^ (key >> 12)) << 1) & ((1u << A_HASH_BITS) - 2)]; }
+static inline __attribute__((always_inline)) ablock_t *afind(u32 key)
 {
     ablock_t *b = aset(key);
     return b[0].key == key ? &b[0] : b[1].key == key ? &b[1] : NULL;

@@ -1295,6 +1295,30 @@ u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc)
 }
 #endif
 
+u32 gba_jit_noresume;                   // A/B: 1 = native code only after a taken branch (old)
+
+// Resume in native code at *pc after a break (I/O access, sync, BIOS call),
+// not only after the next taken branch. The interpreter's state here equals a
+// block entry (no pending refill, no N flag); not with stale pipeline opcodes
+// (pipe_n) or between the two halves of a Thumb BL. Same budget rule as the
+// taken-branch hook. Returns the instructions run (*pc: where it stopped).
+// Main RAM: once per break, not per instruction (ITCM is full).
+__attribute__((noinline)) static u32 jit_resume(gba_t *g, u32 *pc, bool thumb, u32 left)
+{
+    u32 a = *pc, key = thumb ? a | 1 : a;
+    if (gba_jit_noresume || g->pipe_n || g->tick_pending >= g->next_event) return 0;
+    if (!thumb && ((a >> 24) - 2) > 1) return 0;
+    if (!xl_want(g, key) || (thumb && (rd16(g, a) & 0xF800) == 0xF800)) return 0;
+    u32 jn, jx;
+    u32 jpc = g->jit_arm(g, key, g->next_event - g->tick_pending, left, &jn, &jx);
+    if (!jn) return 0;
+    g->ins_pending += jn;
+    if (jx) GBA_CYC(g, jx);
+    *pc = jpc;
+    IPCAUSE(jpc);
+    return jn;
+}
+
 GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
 {
     u32 pc = g->r[15];
@@ -1350,6 +1374,13 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
         if (trace) {                                    // trace: one instruction per inner run
             g->on_insn(g->ctx, pc, thumb ? rd16(g, pc) : rd32(g, pc), cpsr_full(g));
             left = 1;
+        }
+        if (jit && !woke) {
+            u32 jn = jit_resume(g, &pc, thumb, left);
+            if (jn) {
+                left -= jn;
+                if (!left) { gba_fold(g); continue; }
+            }
         }
         if (fw.gen != g->rom_gen) fw.lim = 0;           // a ROM page load (sets brk) may evict
         {

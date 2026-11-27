@@ -356,6 +356,10 @@ static void autorun_one(const char *line)
         extern u32 gba_romslots;
         gba_romslots = (u32)atoi(line + 9);
     }
+    else if (!strcmp(line, "XLNORESUME")) {              // A/B: no native resume after a break
+        extern u32 gba_jit_noresume;
+        gba_jit_noresume = 1;
+    }
     else if (!strcmp(line, "XLSTUBMAIN")) {              // test: memory stubs in main RAM (ITCM-full fallback)
         extern u32 gba_xlstubmain;
         gba_xlstubmain = 1;

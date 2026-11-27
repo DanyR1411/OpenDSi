@@ -75,6 +75,15 @@ approximate "fast mode". The user wants it to feel like magic; modern hacks
 - Open: intermittent DSi data abort / hang with the new event model builds
   (TEST_LOG "Event model fix"). Not reproduced in melonDS.
 
+## Sunday plan (DSi offline from 2026-11-27 11:10 until a power cycle)
+1. A background watcher (started 12:16) waits for the DSi: it pulls the logs
+   (device_logs/guard_install_*/before: the ev4 hang) and installs
+   device_logs/frozen/guard_b8909db.nds (watchdogs) as boot.nds.
+2. Bench the newest frozen build first, with A/B: XLNOFE2 (RAM front-ends),
+   EVWIDE (old cache invalidation). Expected ref bf3c8c5c.
+3. If a run hangs: the ARM7 watchdog restarts after 60 s; CRASH.LOG now has
+   CODE/STUB lines for translated-code faults.
+
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM
   blocks with the SMC range check), fewer stub calls.

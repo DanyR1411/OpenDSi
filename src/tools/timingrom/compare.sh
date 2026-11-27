@@ -5,9 +5,10 @@ S=${TMPDIR:-/tmp}/odsi_timing; mkdir -p "$S"
 IWDUMP=60 IWDUMPFILE="$S/host.bin" src/tools/gbaprobe/gbaprobe src/tools/timingrom/timing.gba 61 >/dev/null 2>&1
 cp src/tools/timingrom/timing.gba emu/sd/roms/gba/timing.gba
 pkill -9 -x melonDS
+python3 -c "import os; p='emu/sd/OpenDSi/iwram.bin'; os.path.exists(p) and os.remove(p)"   # no stale dump
 CLEAN=1 AUTORUN="${EXTRA:+$EXTRA
 }IWDUMP 60
-GBAPROBE 61 /roms/gba/timing.gba" src/tools/emu_run.sh src/OpenDSi.nds 120 /dev/null
+GBAPROBE 61 /roms/gba/timing.gba" src/tools/emu_run.sh ${NDS:-src/OpenDSi.nds} 120 /dev/null
 python3 - "$S/host.bin" emu/sd/OpenDSi/iwram.bin <<'PY'
 import struct,sys
 names="empty ldr_iw ldr_ew ldr_rom str pushpop mul shiftreg literal call ldmstm cond thumb_iw thumb_ew arm_iw arm_ew halfbyte rom_ldm lit_data hireg io long arm2 fwd plot bnext".split()

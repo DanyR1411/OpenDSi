@@ -33,7 +33,8 @@ OpenDSi does not contain code from GBARunner2/3, TWiLight Menu++, nds-bootstrap,
 ```
 DSi mode (16 MB main RAM)
 0x02000000 ┬ OpenDSi ARM9 code + data
-           │ heap (grows up, must stay below 0x02A00000)
+           │ heap (grows up; main() caps it at the mailbox; the .nds loader
+           │ refuses if it is above 0x02A00000 at load time)
 0x02A00000 ┼ STAGE WINDOW (4.5 MB): header 4K | argv 256 | arm9 | arm9i | arm7 | arm7i
 0x02E80000 ┼ ARM7 TWL area (BlocksDS)
 0x02F80000 ┼ MAILBOX (odsi_mbox_t) + 0x400 argv area

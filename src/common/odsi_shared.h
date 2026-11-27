@@ -16,8 +16,10 @@
 #define ODSI_CMD_SND_RATE   0x06  // ARM7 sets both channel timers to mailbox snd_timer
 
 // Mailbox in main RAM. ARM7 has no cache. ARM9 must flush the range.
-// DSi mode (16 MB): above the ARM9 heap end (0x02E80000) and the ARM7 TWL
-//   area (0x02E80000-0x02EF0000), below DTCM (0x02FF4000).
+// DSi mode (16 MB): below DTCM (0x02FF4000). libnds lets the heap grow up to
+//   DTCM, so main() caps it here (reduceHeapSize). Address proven on the DSi
+//   (a move would need a hardware test: nothing can fix a boot.nds that does
+//   not start).
 // DS mode (4 MB): the top 64 KB below the system area (0x023FF000).
 #define ODSI_MBOX_ADDR_DSI  0x02F80000u
 #define ODSI_MBOX_ADDR_DS   0x023F0000u

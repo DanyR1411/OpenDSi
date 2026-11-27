@@ -301,8 +301,10 @@ static void watchdog_tick(void)
         arm7_crash_flag = true;
     }
     if (m->arm7_heartbeat == wd_last_arm7) {
-        if (++wd_arm7_same == WD_HANG_TICKS)
+        if (++wd_arm7_same == WD_HANG_TICKS) {
             arm7_hang_flag = true;
+            BG_PALETTE_SUB[0] = RGB15(31, 0, 0);    // bottom screen red: ARM7 stopped (no SD, no restart)
+        }
     } else {
         wd_last_arm7 = m->arm7_heartbeat;
         wd_arm7_same = 0;

@@ -525,6 +525,13 @@ int main(int argc, char **argv)
     (void)argc; (void)argv;
     uint32_t t_boot0;
 
+    // The ARM9/ARM7 mailbox (odsi_shared.h) is a fixed address: keep the
+    // heap below it (it would otherwise grow past it: runs use ~12 MB).
+    uint32_t heap_lim0 = (uint32_t)(uintptr_t)getHeapLimit();
+    int heap_rc = 0;
+    if (heap_lim0 > ODSI_MBOX_ADDR)
+        heap_rc = reduceHeapSize(heap_lim0 - ODSI_MBOX_ADDR);
+
     tm_timer_start();               // T=0 here: the SD init is timed too
     // Video: two text consoles. Dark background, light text.
     video_init();
@@ -545,6 +552,9 @@ int main(int argc, char **argv)
     BOOTLOG("BOOT", "version=%s mode=%s sd=%d sd_init_ms=%lu arm9_scfg_ext=%08lx",
             ODSI_VERSION, isDSiMode() ? "DSi" : "DS", sd, (unsigned long)fat_ms,
             (unsigned long)(isDSiMode() ? REG_SCFG_EXT : 0));
+    BOOTLOG("HEAP", "start=%08lx limit_was=%08lx limit=%08lx mailbox=%08lx reduce_rc=%d",
+            (unsigned long)(uintptr_t)getHeapStart(), (unsigned long)heap_lim0,
+            (unsigned long)(uintptr_t)getHeapLimit(), (unsigned long)ODSI_MBOX_ADDR, heap_rc);
 
     if (sd) {
         struct stat s;

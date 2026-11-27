@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../common/odsi_shared.h"
 #include "../../gbacore/gba.h"
 #include "crash.h"
 #include "gba_run.h"
@@ -386,6 +387,14 @@ static void on_frame_body(void *ctx, u32 frame)
         h = odsi_crc32(h, g->vram, GBA_VRAM_SIZE);
         h = odsi_crc32(h, g->oam, sizeof(g->oam));
         TRAPLOG("GBA_MH", "frame=%lu mh=%08lx", (unsigned long)frame, (unsigned long)h);
+    }
+#endif
+#ifdef ODSI_DEV
+    if (frame <= 16) {                                   // hang evidence: first frames of a run (flushed below)
+        odsi_mbox_t *m = ODSI_MBOX;
+        DC_InvalidateRange(m, 32);
+        TRAPLOG("GBA_ALIVE", "frame=%lu ms=%lu arm7_beat=%lu page_misses=%lu", (unsigned long)frame,
+                (unsigned long)(tm_ms() - r->t0), (unsigned long)m->arm7_heartbeat, (unsigned long)r->misses);
     }
 #endif
     if (frame % 60 == 0) {

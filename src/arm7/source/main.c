@@ -45,6 +45,8 @@ static void vblank_handler(void)
         wd_frames = 0;
     } else if (++wd_frames == ODSI_WD7_S * 60) {
         m->wd7_fired = wd_frames;       // ARM9 (if alive) can still log it: restart 2 s later
+    } else if (wd_frames >= ODSI_WD7_S * 60 + 360) {
+        systemReboot();                 // the main loop did not act in 4 s: restart from the IRQ
     } else if (wd_frames >= ODSI_WD7_S * 60 + 120) {
         wd7_reboot = true;              // main loop: I2C work outside the IRQ
     }

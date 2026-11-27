@@ -462,6 +462,10 @@ static void autorun_one(const char *line)
         crash_test_hard_hang();
     else if (!strcmp(line, "CRASH wd7probe"))          // ARM7 watchdog trigger test (no real hang)
         crash_test_wd7_probe();
+    else if (!strncmp(line, "NETWD ", 6)) {            // network watchdog timeout in s (0 = off; test)
+        extern uint32_t net_wd_ms;
+        net_wd_ms = (uint32_t)atoi(line + 6) * 1000u;
+    }
     char flat[sizeof(message)];
     snprintf(flat, sizeof(flat), "%s", message);
     for (char *c = flat; *c; c++)

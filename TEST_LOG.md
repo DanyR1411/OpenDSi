@@ -537,3 +537,11 @@ Stub share (pc sampler, ITCM 512-byte buckets): stubs 18.6 % of all samples, mos
 DEV pc sampler (Lazarus, 51 k samples): ITCM 54 %, translated code 24 %, main-RAM C 22 %.
 Top: xlate_enter 5 %, get_block 5 % (RAM source check), run_arm 7 % (main RAM), slow bus read/write 8 %, gba_tick/event_dist/sync 5 %.
 Interpreted entries (IPROF, 600 frames): BIOS IRQ code 239 k (about 400 per frame), game IRQ handler 18 k.
+
+### Remote robustness (2026-11-27, nobody can power-cycle the DSi for 2 days)
+| guard | covers | test (melonDS) |
+|---|---|---|
+| ARM7 watchdog (60 s without ARM9 beat -> I2C restart) | ARM9 hangs with IRQs off, nested exceptions (today's white screens) | `CRASH wd7probe`: WD7_FIRED after_ms=60124 |
+| crash handler: a fault inside the handler stops at once | second abort in the handler (ev3 crash) | `CRASH arm9abort`: logs as before + CODE line |
+| network watchdog (5 min without a working network -> restart) | wedged Wi-Fi stack, lost AP | refused connects (errno 104): no restart; unreachable host (errno 116) with `NETWD 20`: net_watchdog action=reboot |
+melonDS does not emulate the console restart itself, so the restart step is untested there; the old ARM9 crash restart uses the same ARM7 call and worked on the DSi.

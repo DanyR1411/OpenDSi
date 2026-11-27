@@ -47,6 +47,14 @@ static bool have_ap;
 static char rxbuf[600];
 static int rxlen;
 static char status_text[64] = "off";
+
+// Network watchdog: no sign of a working network (link to the Mac, or a
+// refused connect = the host answered) for net_wd_ms while Wi-Fi is active
+// (not paused for a game, not quiet): restart the console. A wedged Wi-Fi
+// stack otherwise needs a power cycle by hand (2026-11-27 night: 4 h lost).
+static uint32_t alive_ms;
+uint32_t net_wd_ms = 5 * 60 * 1000;     // DEV: NETWD s (0 = off)
+static void net_alive(void) { alive_ms = tm_ms(); }
 static net_run_cb_t run_cb;
 
 const char *net_status(void) { return status_text; }
@@ -388,6 +396,7 @@ void net_start(net_run_cb_t cb)
         return;
     }
     // Scan first for 6 s. Log every AP. Then connect.
+    net_alive();                        // watchdog: count from the start
     Wifi_ScanMode();
     scan_start_ms = tm_ms();
     st = NS_SCAN;
@@ -444,6 +453,8 @@ static void connect_failed(int err)
     static bool path_ok;
     if (err == ECONNRESET || err == ECONNREFUSED || ever_linked)
         path_ok = true;
+    if (err == ECONNRESET || err == ECONNREFUSED)
+        net_alive();                    // the host answered: the network works
     // Safety: a bad static IP must never lock us out. After 3 failed
     // connects, drop the static IP and join again with DHCP.
     if (cfg_ip[0] && !path_ok && fails >= 3 && (err == EHOSTUNREACH || err == ETIMEDOUT)) {
@@ -582,6 +593,14 @@ void net_set_quiet(bool on)
 void net_poll(void)
 {
     if (paused) return;
+    if (st == NS_LINKED) net_alive();
+    if (net_wd_ms && st != NS_OFF && st != NS_FAILED && !quiet && tm_ms() - alive_ms > net_wd_ms) {
+        BOOTLOG("NET", "state=net_watchdog action=reboot dead_ms=%lu last_state=%d", (unsigned long)(tm_ms() - alive_ms), (int)st);
+        tm_flush();
+        net_wd_ms = 0;
+        systemReboot();                 // ARM7 restarts the console; Unlaunch starts boot.nds
+        return;
+    }
     switch (st) {
     case NS_RETRY:
         if (!quiet && tm_ms() >= retry_at) {
@@ -765,6 +784,7 @@ void net_resume(void)
 {
     if (!paused) return;
     paused = false;
+    net_alive();                        // watchdog: count from the resume
     Wifi_EnableWifi();
     BOOTLOG("NET", "state=resumed");
     net_retry("resume");

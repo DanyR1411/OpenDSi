@@ -33,10 +33,11 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw;
 #else
 #define gba_xlnolink 0
 #define gba_xlnodyn 0
+#define gba_xlnoloopw 0
 #define gba_xlramchain 0
 #endif
 
@@ -1315,8 +1316,21 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     } else {
         nr = scan(g, start, thumb, rom, src, nunits, false);
         if (!nr) { b->bad = 5; return true; }
-        u8 use[16] = { 0 };
-        for (int i = 0; i < nr; i++) count_uses(&rec[i], use);
+        // uses weighted by loop depth: x8 per backward branch in the block
+        static u16 wt[AMAX];
+        for (int i = 0; i < nr; i++) wt[i] = 1;
+        if (!gba_xlnoloopw)
+            for (int i = 0; i < nr; i++) {
+                if (rec[i].kind != K_B || rec[i].aux < start || rec[i].aux > rec[i].pc) continue;
+                for (int j = 0; j <= i; j++)
+                    if (rec[j].pc >= rec[i].aux && wt[j] < 512) wt[j] *= 8;
+            }
+        u32 use[16] = { 0 };
+        for (int i = 0; i < nr; i++) {
+            u8 u1[16] = { 0 };
+            count_uses(&rec[i], u1);
+            for (int r = 0; r < 16; r++) use[r] += u1[r] * wt[i];
+        }
         memset(hmap, NOMAP, sizeof(hmap));
         for (u32 h = 0; h < 10; h++) {
             int best = -1;

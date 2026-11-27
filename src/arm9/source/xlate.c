@@ -33,9 +33,10 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlnolink, gba_xlnotime;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain;
 #else
 #define gba_xlnolink 0
+#define gba_xlramchain 0
 #endif
 
 #define OFF_NZCV ((u32)offsetof(gba_t, nzcv))
@@ -1343,7 +1344,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         const rec_t *lr_ = &rec[nr - 1];
         bool chains = lr_->kind == K_BX || lr_->kind == K_BL || (lr_->kind == K_POP && ((lr_->op >> 24) & 1)) ||
                       (lr_->kind == K_B && (lr_->op >> 28) == 0xE);
-        if (!loop && (!XL_THUMB_STRAIGHT || (nr < XL_THUMB_MIN && !(chains && rom)))) { b->bad = 8; return true; }
+        if (!loop && (!XL_THUMB_STRAIGHT || (nr < XL_THUMB_MIN && !(chains && (rom || gba_xlramchain))))) { b->bad = 8; return true; }
     }
 #ifdef ODSI_DEV
     u32 tp1 = cpuGetTiming();

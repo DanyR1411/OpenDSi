@@ -324,6 +324,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlnotime;
         gba_xlnotime = 1;
     }
+    else if (!strcmp(line, "XLRAMCHAIN")) {              // A/B: short RAM Thumb blocks that end in a branch
+        extern u32 gba_xlramchain;
+        gba_xlramchain = 1;
+    }
     else if (!strcmp(line, "XLNOLINK")) {
         extern u32 gba_xlnolink;
         gba_xlnolink = 1;

@@ -489,7 +489,12 @@ Findings:
 | 2-way table MRU bit (no swaps) + DMA bulk path (plain regions) | 43.2 |
 | BIOS CpuSet/CpuFastSet bulk path | 43.7 |
 | Thumb exits to a loop head before the block start (ROM) | 44.4 |
-| 4-word source compare, tm_ms without 64-bit division, inline block hash, fwin_fill + dma_run in ITCM, dynamic-exit inline cache | not measured yet (DSi offline; exact in melonDS DSi mode) |
+| 4-word source compare, tm_ms without 64-bit division, inline block hash, fwin_fill + dma_run in ITCM, dynamic-exit inline cache (91151b9) | 44.6 / 44.7 (two runs) |
+| same, XLNODYN (no dynamic-exit cache) | 44.7 |
+| same, XLRAMCHAIN (short RAM Thumb blocks) | 44.7 |
+
+Dynamic-exit cache and RAM chains: no measurable effect (within 0.1 fps).
+Stub share (pc sampler, ITCM 512-byte buckets): stubs 18.6 % of all samples, most of it in the first no-prefetch load stubs (ARM mixer: ROM ldrsb).
 
 DEV pc sampler (Lazarus, 51 k samples): ITCM 54 %, translated code 24 %, main-RAM C 22 %.
 Top: xlate_enter 5 %, get_block 5 % (RAM source check), run_arm 7 % (main RAM), slow bus read/write 8 %, gba_tick/event_dist/sync 5 %.

@@ -88,6 +88,7 @@ void gba_reset(gba_t *g)
     g->pf_c = 0; g->t_nseq = 1;
     gba_bios_init(g);
     if (g->rtc) gba_rtc_reset(g);
+    gba_eeprom_reset();
 }
 
 // SWI 0x00 SoftReset (GBATEK): stacks, r0-r12 and the SVC/IRQ link and saved

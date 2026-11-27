@@ -670,6 +670,7 @@ static u8 *plain_span(gba_t *g, u32 a, u32 bytes, bool rom, u32 *vo)
 
 static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl)
 {
+    if (g->save_type == GBA_SAVE_EEPROM && ((*ps >> 24) == 0x0D || (*pd >> 24) == 0x0D)) return false;   // serial chip
     int step = word ? 4 : 2;
     s32 ds = sctl == 0 ? step : sctl == 1 ? -step : 0;
     s32 dd = (dctl == 0 || dctl == 3) ? step : dctl == 1 ? -step : 0;
@@ -780,6 +781,79 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
     return p ? p[a & m] : 0;
 }
 
+// Serial EEPROM saves (GBATEK "GBA Cart Backup EEPROM"): one bit per 16-bit
+// access at 0x0D000000.. (Game Paks over 16 MB: only 0x0DFFFF00..), driven by
+// DMA3. Read request "11" + address + "0", then 68 bits (4 ignored, 64 data,
+// MSB first). Write "10" + address + 64 data bits + "0", then the chip reads
+// 1 (ready). A command is complete when the game reads: its length gives the
+// address width (6: 512 B, 14: 8 KB). Data in g->sram. Writes finish at once.
+// All of it runs from main RAM (rare; ITCM is full).
+static struct { u8 n, rpos, reading; u16 raddr; u8 in[96]; } ee;
+
+void gba_eeprom_reset(void) { memset(&ee, 0, sizeof(ee)); }
+
+static bool ee_at(const gba_t *g, u32 a)
+{
+    return g->save_type == GBA_SAVE_EEPROM && (a >> 24) == 0x0D && (g->rom_size <= 0x1000000 || a >= 0x0DFFFF00);
+}
+
+__attribute__((noinline)) static void ee_command(gba_t *g)
+{
+    u32 n = ee.n;
+    ee.n = 0;
+    if (n < 2) return;
+    u32 cmd = ee.in[0] << 1 | ee.in[1];
+    u32 abits = cmd == 3 ? n - 3 : cmd == 2 ? n - 67 : 0;
+    if (abits != 6 && abits != 14) return;          // not a command
+    u32 addr = 0;
+    for (u32 i = 0; i < abits; i++) addr = addr << 1 | ee.in[2 + i];
+    addr &= 0x3FF;
+    if (cmd == 3) {                                 // read request
+        ee.raddr = (u16)addr; ee.reading = 1; ee.rpos = 0;
+        return;
+    }
+    for (u32 b = 0; b < 8; b++) {                   // write
+        u8 v = 0;
+        for (u32 i = 0; i < 8; i++) v = (u8)(v << 1 | ee.in[2 + abits + 8 * b + i]);
+        g->sram[(addr * 8 + b) & 0x1FFF] = v;
+    }
+    g->save_dirty = 1;
+}
+
+__attribute__((noinline)) static void ee_write_bit(u32 bit)
+{
+    if (ee.n >= sizeof(ee.in)) ee.n = 0;
+    ee.in[ee.n++] = (u8)(bit & 1);
+    ee.reading = 0;
+}
+
+__attribute__((noinline)) static u16 ee_read_bit(gba_t *g)
+{
+    if (ee.n) ee_command(g);
+    if (!ee.reading) return 1;                      // ready
+    u32 p = ee.rpos++;
+    if (ee.rpos >= 68) ee.reading = 0;
+    if (p < 4) return 0;
+    u32 k = p - 4;
+    return (g->sram[(ee.raddr * 8 + k / 8) & 0x1FFF] >> (7 - (k & 7))) & 1;
+}
+
+// 0x0D region of an EEPROM game: the chip, else ROM data (over 16 MB).
+__attribute__((noinline)) static u16 cart_read16(gba_t *g, u32 a)
+{
+    if (ee_at(g, a)) return ee_read_bit(g);
+    u32 o = a & 0x01FFFFFF;
+    if (o + 1 < g->rom_size) { const u8 *p = rom_at(g, o); return p[0] | p[1] << 8; }
+    return (u16)(o >> 1);
+}
+
+// Writes into ROM space: the EEPROM (serial bit) or the cartridge port (clock).
+__attribute__((noinline)) static void cart_write16(gba_t *g, u32 a, u16 v)
+{
+    if (ee_at(g, a)) ee_write_bit(v);
+    else if (g->rtc) gba_rtc_write(g, a, v);
+}
+
 GBA_HOT u16 gba_read16(gba_t *g, u32 a)
 {
     BUSCNT(0, a);
@@ -788,6 +862,7 @@ GBA_HOT u16 gba_read16(gba_t *g, u32 a)
     a &= ~1u;
     if (bios_locked(g, a)) return (u16)(g->bios_last >> ((a & 2) * 8));
     if (rom_addr(a)) {
+        if (__builtin_expect((a >> 24) == 0x0D, 0) && g->save_type == GBA_SAVE_EEPROM) return cart_read16(g, a);
         u32 o = a & 0x01FFFFFF;
         if (o + 1 < g->rom_size) { const u8 *p = rom_at(g, o); return p[0] | p[1] << 8; }
         return (u16)(o >> 1);
@@ -883,7 +958,7 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
     case 0x05: *(u16a *)&g->pal[a & 0x3FE] = v; return;
     case 0x06: { u32 o = vram_off(a) & ~1u; *(u16a *)&g->vram[o] = v; g->vram_dirty[o >> 15] |= 1u << ((o >> 10) & 31); return; }
     case 0x07: *(u16a *)&g->oam[a & 0x3FE] = v; return;
-    default: if (g->rtc) gba_rtc_write(g, a, v); return;   // ROM: only the cartridge port (clock)
+    default: cart_write16(g, a, v); return;                  // ROM space: EEPROM, cartridge port (clock)
     }
 }
 

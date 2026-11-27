@@ -97,6 +97,27 @@ static void lz77(gba_t *g, u32 src, u32 dst, bool vram)
     GBA_CYC(g, size * 3);
 }
 
+// Difference filters (GBATEK "BIOS Decompression Functions"): the first unit
+// as it is, then each output = previous output + difference.
+static void diff_unfilter(gba_t *g, u32 src, u32 dst, int unit, bool vram)
+{
+    u32 size = gba_read32(g, src) >> 8;
+    src += 4;
+    out_t o = { g, dst, vram, 0, 0 };
+    u32 prev = 0;
+    for (u32 i = 0; i < size; i += (u32)unit) {
+        if (unit == 1) {
+            prev = (prev + gba_read8(g, src++)) & 0xFF;
+            out_byte(&o, (u8)prev);
+        } else {
+            prev = (prev + gba_read16(g, src)) & 0xFFFF;
+            gba_write16(g, dst + i, (u16)prev);
+            src += 2;
+        }
+    }
+    GBA_CYC(g, size * 3);
+}
+
 static void rle(gba_t *g, u32 src, u32 dst, bool vram)
 {
     u32 hdr = gba_read32(g, src);
@@ -334,6 +355,14 @@ bool gba_hle_swi(gba_t *g, u32 n)
     case 0x13: huff(g, r[0], r[1]); return true;
     case 0x14: rle(g, r[0], r[1], false); return true;
     case 0x15: rle(g, r[0], r[1], true); return true;
+    case 0x16: diff_unfilter(g, r[0], r[1], 1, false); return true;
+    case 0x17: diff_unfilter(g, r[0], r[1], 1, true); return true;
+    case 0x18: diff_unfilter(g, r[0], r[1], 2, false); return true;
+    case 0x27: g->halted = true; return true;               // CustomHalt (Halt or Stop)
+    case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E:    // BIOS sound driver: not
+    case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:    // implemented. These only
+    case 0x28: case 0x29: case 0x2A:                          // make sound: the game goes on.
+        return true;
     case 0x19: return true;                                 // SoundBias: no audio yet
     case 0x1F: {                                            // MidiKey2Freq
         // freq / 2^((180 - key - fp/256) / 12), integer: octaves + semitone

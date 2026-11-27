@@ -230,6 +230,7 @@ bool gba_hle_swi(gba_t *g, u32 num);       // false = unknown SWI
 void gba_soft_reset(gba_t *g, u32 entry);    // SWI 0x00 SoftReset: CPU state, jump to entry
 // Cartridge clock (g->rtc != NULL).
 void gba_rtc_reset(gba_t *g);                // from gba_reset
+void gba_eeprom_reset(void);                 // from gba_reset (save type EEPROM)
 void gba_rtc_write(gba_t *g, u32 a, u16 v);  // port write (0x080000C4-C9)
 void gba_rtc_patch(gba_t *g, u8 *page0);     // port values into a (re)loaded ROM page 0
 u8 *gba_rom_page0(gba_t *g);                 // ROM page 0 (loads it)

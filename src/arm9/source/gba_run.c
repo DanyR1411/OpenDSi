@@ -183,7 +183,8 @@ static u32 save_size(int type)
     case GBA_SAVE_FLASH128: return 128 * 1024;
     case GBA_SAVE_FLASH64: return 64 * 1024;
     case GBA_SAVE_SRAM: return 32 * 1024;
-    default: return 0;                                  // EEPROM: not emulated yet
+    case GBA_SAVE_EEPROM: return 8 * 1024;              // 512 B chips use the first 512 bytes
+    default: return 0;
     }
 }
 

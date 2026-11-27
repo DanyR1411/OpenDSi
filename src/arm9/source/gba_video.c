@@ -29,6 +29,7 @@ static gba_t *prof_g;                   // phase sampling (3 samples per DS fram
 u32 gbav_phase_hist[16];
 // PC sampler (DEV): interrupted pc from the BIOS IRQ frame {r0-r3, r12, lr}.
 u32 gbav_pc_itcm[64], gbav_pc_arena, gbav_pc_main, gbav_pc_other, gbav_pc_mr[256], gbav_pc_fine[512];
+u32 gbav_pc_lo, gbav_pc_hi;      // DEV PCWIN lo hi: sample only in GBA frames [lo, hi) (0 0: all)
 extern char __sp_irq[];
 extern u32 *jita_arena_lo, *jita_arena_hi;
 static inline void pc_sample(void)
@@ -107,7 +108,7 @@ static u32 vcount_n, vcount_bad;
 static void vcount_irq(void)
 {
     vcount_n++;
-    if (prof_g) { gbav_phase_hist[prof_g->phase & 15]++; pc_sample(); }
+    if (prof_g && (!gbav_pc_hi || prof_g->frames - gbav_pc_lo < gbav_pc_hi - gbav_pc_lo)) { gbav_phase_hist[prof_g->phase & 15]++; pc_sample(); }
     u16 line = REG_VCOUNT;
     if (line != 16 && line != 176) vcount_bad++;
     if (line < 96) {
@@ -147,7 +148,7 @@ volatile u32 gbav_vblanks;              // DS VBlanks during the game (frame pac
 static void vblank_irq(void)
 {
     gbav_vblanks++;
-    if (prof_g) { gbav_phase_hist[prof_g->phase & 15]++; pc_sample(); }
+    if (prof_g && (!gbav_pc_hi || prof_g->frames - gbav_pc_lo < gbav_pc_hi - gbav_pc_lo)) { gbav_phase_hist[prof_g->phase & 15]++; pc_sample(); }
     if (!st_ready || st_busy) return;
     if (st.full) {
         vu32 *pd = (vu32 *)0x05000000, *od = (vu32 *)0x07000000;

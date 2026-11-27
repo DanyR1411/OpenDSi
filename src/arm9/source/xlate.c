@@ -1821,7 +1821,10 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
         const u32 *src = (const u32 *)((uintptr_t)src_ptr(g, key & ~1u, &maxb) & ~3u);
         const u32 *cp = b->src;
         u32 nw = (b->nsrc + ((key & 2) ? 2 : 0) + 3) / 4, d = 0;
-        for (u32 i = 0; i < nw; i++) d |= src[i] ^ cp[i];       // word compare (ITCM, no call)
+        u32 i = 0;
+        for (; i + 4 <= nw; i += 4)                              // 4 words per step (ldm pairs)
+            d |= (src[i] ^ cp[i]) | (src[i + 1] ^ cp[i + 1]) | (src[i + 2] ^ cp[i + 2]) | (src[i + 3] ^ cp[i + 3]);
+        for (; i < nw; i++) d |= src[i] ^ cp[i];
         if (!d) return b;
         jita_stats.retrans++;                                    // code changed: translate again
     }

@@ -60,7 +60,7 @@ approximate "fast mode". The user wants it to feel like magic; modern hacks
   IRQ line ends and HBlank starts).
 - New Mac references: Lazarus bench (keys2host of A@1900/40*253:4, 12000)
   bf3c8c5c; FireRed bench d0a0b533; melonDS set: Unbound 900 1dad985d,
-  Monomyth 900 cf32678f, FireRed 300 f377ab23, Lazarus 600 b31b6ca1.
+  Monomyth 900 cf32678f (55fa87e0 with the cartridge clock), FireRed 300 f377ab23, Lazarus 600 b31b6ca1.
   Monomyth frame 600 still shows "No throttle", frame 1800 the map.
 - Probe switches: SYNCALL=1 (must not change results), SNDLAZY=1 (old sound
   timing), HBLE=1 (old line-end events). DSi autorun: SYNCALL, HBLINEEND.
@@ -119,7 +119,26 @@ exact, FireRed bench exact.
 1. Sound mixer loop = 71.5 % of all instructions.
 2. Dips = register-access loops: timer-3 busy-wait (needs an exact timer-wait
    skip), a ~270x/frame IME/IE/IF/TM2 routine (needs I/O without exits).
-3. Native resume after breaks (in test), linking, the rest of the plan.
+3. Native resume after breaks (done), linking, the rest of the plan.
+
+## Late 2026-11-27: speed + compatibility (DSi offline)
+- Done: native resume after breaks; exact timer-wait skip (waits.gba test);
+  budget checks only at labels that need them (XLSEGALL = old); cartridge
+  clock (gba_rtc.c, SIIRTC_V games) and SWI 0x00 SoftReset.
+- New refs (clock): Monomyth 900 55fa87e0, Seaglass 1800 7f6be5f5 (others,
+  incl. the Lazarus bench bf3c8c5c, unchanged). waits.gba 300 dada5d07.
+- Game compatibility check: `src/tools/emu_games.sh` also flags XL_OVERSHOOT
+  and exceptions. Free test ROMs: `python3 -I src/tools/fetch_test_roms.py`.
+
+## Next: real-hardware accuracy (user: exact timing matters)
+The Mac reference differs from a GBA (TEST_LOG "Free test ROM set"):
+DMA flat 2 cycles/unit, IRQ ~9 cycles early, no DMA start delay, HALT and
+timer edge cases. Experiment (device_logs/dma_irq_experiment_1127.diff):
+DMA = 2N+2(n-1)S+2I(4I) with region waits, N again at ROM 128 KB, next CPU
+fetch N, DMA time processed in the same sync (while loop in gba_sync: else
+results depend on sync points), jit_resume must require t_nseq == 0; IRQ
+vector b 0x128 (GBA_BIOS_SIZE 512). It fixes most nba-hw DMA durations and
+is SYNCALL-invariant on 5 games; Monomyth still passes.
 
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM

@@ -281,6 +281,14 @@ int main(int argc, char **argv)
         g.save_type = bt ? (u8)gba_save_type_from_tag(bt) : GBA_SAVE_NONE;
         printf("SAVE_TYPE tag=%s type=%d\n", bt ? bt : "none", g.save_type);
     }
+    {   // cartridge clock for games with the clock library (like the DSi analyzer)
+        static gba_rtc_t rtc;
+        const char *force = getenv("RTC");                 // RTC=0 / RTC=1 override
+        if (force ? atoi(force) : memmem(g.rom, (size_t)size, "SIIRTC_V", 8) != NULL) {
+            g.rtc = &rtc;
+            printf("RTC on\n");
+        }
+    }
     if (getenv("PAGED")) {
         backing = g.rom;
         g.rom = NULL;

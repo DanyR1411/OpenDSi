@@ -198,6 +198,7 @@ static void run_gba_inner(const char *path, bool examine_only, uint32_t frames)
         return;
     }
     int st = g.save_found ? gba_save_type_from_tag(g.save_tag) : GBA_SAVE_NONE;
+    gba_cart_rtc = g.rtc;
     gba_run_result_t r;
     bool ok;
     if (frames) {                                       // test run (autorun GBAPROBE)

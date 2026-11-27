@@ -12,6 +12,7 @@ typedef struct {
     uint32_t entry;
     bool fixed_ok, complement_ok;
     bool save_found;
+    bool rtc;                   // the ROM has the cartridge clock library (SIIRTC_V)
     const char *save_type;
     char save_tag[20];
     uint32_t save_tag_off, save_bytes;

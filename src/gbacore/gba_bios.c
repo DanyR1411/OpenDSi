@@ -238,6 +238,12 @@ bool gba_hle_swi(gba_t *g, u32 n)
 {
     u32 *r = g->r;
     switch (n) {
+    case 0x00: {                                            // SoftReset
+        u8 ram = g->iwram[0x7FFA];                          // return flag, read before the clear
+        memset(g->iwram + 0x7E00, 0, 0x200);
+        gba_soft_reset(g, ram ? 0x02000000 : 0x08000000);
+        return true;
+    }
     case 0x01: {                                            // RegisterRamReset
         u32 f = r[0];
         if (f & 0x01) memset(g->ewram, 0, GBA_EWRAM_SIZE);

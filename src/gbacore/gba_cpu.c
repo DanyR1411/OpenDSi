@@ -87,6 +87,29 @@ void gba_reset(gba_t *g)
     gba_timing_update(g);
     g->pf_c = 0; g->t_nseq = 1;
     gba_bios_init(g);
+    if (g->rtc) gba_rtc_reset(g);
+}
+
+// SWI 0x00 SoftReset (GBATEK): stacks, r0-r12 and the SVC/IRQ link and saved
+// state registers cleared, system mode, ARM state, jump to entry. The caller
+// cleared 0x03007E00-0x03007FFF.
+void gba_soft_reset(gba_t *g, u32 entry)
+{
+    gba_set_mode(g, M_SYS);
+    g->bank_r13[bank_of(M_SVC)] = 0x03007FE0;
+    g->bank_r13[bank_of(M_IRQ)] = 0x03007FA0;
+    g->bank_r14[bank_of(M_SVC)] = g->bank_r14[bank_of(M_IRQ)] = 0;
+    g->bank_spsr[bank_of(M_SVC)] = g->bank_spsr[bank_of(M_IRQ)] = 0;
+    memset(g->r, 0, 13 * sizeof(u32));
+    g->r[13] = 0x03007F00;
+    g->r[14] = entry;
+    g->r[15] = entry;
+    g->cpsr = M_SYS;                    // ARM state (as at boot)
+    g->nzcv = 0;
+    g->halted = false;
+    g->intrwait_active = false;
+    g->pipe_n = 0;
+    g->pf_c = 0; g->t_nseq = 1;
 }
 
 // ------------------------------------------------------------- flags ----
@@ -1431,6 +1454,11 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             g->on_insn(g->ctx, pc, thumb ? rd16(g, pc) : rd32(g, pc), cpsr_full(g));
             left = 1;
         }
+        // Resume in native code at the pc after a break (I/O access, sync,
+        // BIOS call), not only after the next taken branch. The interpreter's
+        // state here equals a block entry (no pending refill, no N flag);
+        // not with stale pipeline opcodes (pipe_n) or between the two halves
+        // of a Thumb BL. Same budget rule as the taken-branch hook.
         if (jit && !woke) {
             u32 jn = jit_resume(g, &pc, thumb, left);
             if (jn) {

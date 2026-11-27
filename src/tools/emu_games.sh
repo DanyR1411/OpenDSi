@@ -6,7 +6,7 @@
 cd "$(dirname "$0")/../.."
 bad=0
 cp src/tools/timingrom/waits.gba emu/sd/roms/gba/waits.gba      # timer-wait skip test (Mac: dada5d07)
-for spec in ${GAMES:-waits:300:dada5d07 unbound:900:1dad985d monomyth:900:cf32678f firered:300:f377ab23 lazarus:600:b31b6ca1}; do
+for spec in ${GAMES:-waits:300:dada5d07 unbound:900:1dad985d monomyth:900:55fa87e0 firered:300:f377ab23 lazarus:600:b31b6ca1}; do
     IFS=: read g n want <<< "$spec"
     pkill -9 -x melonDS 2>/dev/null
     EMU_DSI=1 CLEAN=1 AUTORUN="${EXTRA:+$EXTRA

@@ -565,5 +565,17 @@ Slow stretches are I/O-heavy loops, not loading (SD <= 0.2 s per 6 s window), DM
 Priorities: (1) faster mixer loop (optimised loop translation or a hand-written exact equivalent); (2) timer-wait skip (exact: counter value is computable) and register access without leaving native code; (3) native resume after breaks, linking.
 
 ### Free test ROM set (2026-11-27, src/tools/fetch_test_roms.py -> git-ignored TEST_ROMS/public/)
-82 ROMs (17 open-source homebrew games, 65 test ROMs): all run to the frame limit on the Mac (no unknown SWI / undefined opcode). Screens: homebrew render and respond (Solar Guard black at frame 1400: check).
+82 ROMs (17 open-source homebrew games, 65 test ROMs): all run to the frame limit on the Mac (no unknown SWI / undefined opcode). Screens: homebrew render and respond (Solar Guard black only in the Mac screenshot renderer, which fades every layer and has no windows; the DSi uses the DS 2D engine).
 **The Mac reference is not hardware-exact.** nba-emu/hw-test at frame 880: FuzzARM (CPU) 5/5 pass; cancel-irq-if 8/8, cancel-irq-ime 7/8, cancel-irq-ie 4/8; irq-delay 0/3 (IRQ taken ~9 cycles early); haltcnt 0/6; DMA: burst-into-tears 0/3, force-nseq 0/2, latch 0/4, start-delay 0/1, 128kb-boundary mostly fail; ppu basic-timing 1/6; vram-mirror 7/10; timer reload 4/7, start-stop 1/2. Cause confirmed for DMA: a flat 2 cycles per unit (no wait states, no start delay). "Exact" in this project so far means "identical to the Mac reference".
+
+### Late afternoon 2026-11-27 (DSi offline; Mac + melonDS)
+| change | evidence |
+|---|---|
+| native resume right after a break (I/O, sync, BIOS call) | melonDS: full Lazarus bench bf3c8c5c, games, ROMSLOTS (committed 35ac463) |
+| exact timer-wait skip (`ldrh` timer; `cmp #k`; `bls/blo`) | Lazarus frames 1920-1980: 9,959 -> 74 register reads/frame; Mac state identical with skip / NOTSKIP / no skip (per frame); waits.gba (1,152 waits, 23k IRQs, dada5d07) identical |
+| budget check only where needed (not at labels reached only by forward branches from the same segment) | the mixer loop loses one of two checks per sample (~7 of ~50 ARM9 instructions) |
+| cartridge clock (S-3511A, GBATEK) for SIIRTC_V games + SWI 0x00 SoftReset | Monomyth stopped at "replace your cart battery" then SWI 0x00: now reaches the story; SoftReset state checked with a test program; Monomyth anti-speed check still passes |
+
+mGBA test suite (run per category with scripted keys, 3,000 frames; with the register-mirror fix below): Shifter 140/140, Carry 93/93, Memory 1391/1552, DMA 1056/1244, Timing 1068/2020, Multiply long 52/72, BIOS math 322/615, Timer count-up 359/936, Timer IRQ 28/90, Misc edge 3/12, I/O read 11/130.
+**Bug found:** the whole 0x04 region was decoded as registers (mirrored every 1 KB); the suite's memory tests corrupted IE/IME and hung. Registers must decode only at 0x04000000-0x040003FF.
+With DMA wait-state timing + IRQ vector branch (experiment): mGBA Timing 1188/2020, Timer count-up 367/936, DMA and Memory unchanged.

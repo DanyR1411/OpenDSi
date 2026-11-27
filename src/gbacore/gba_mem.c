@@ -596,13 +596,25 @@ static inline u32 vram_off(u32 a)
     return o >= 0x18000 ? o - 0x8000 : o;
 }
 
+// ROM page not in memory (main RAM: rare; rom_at is inlined into ITCM code).
+GBA_WARM static u8 *rom_load(gba_t *g, u32 page)
+{
+    g->rom_gen++; g->brk = 1;                   // brk: refresh fetch window
+    u8 *p = g->rom_miss(g->ctx, page);
+    if (g->rtc && !page) gba_rtc_patch(g, p);   // cartridge port values live in page 0
+    return p;
+}
+
 static inline const u8 *rom_at(gba_t *g, u32 o)
 {
     if (g->rom) return g->rom + o;
     u8 *p = g->rom_pages[o >> 16];
-    if (!p) { g->rom_gen++; g->brk = 1; p = g->rom_miss(g->ctx, o >> 16); }   // brk: refresh fetch window
+    if (!p) p = rom_load(g, o >> 16);
     return p + (o & 0xFFFF);
 }
+
+u8 *gba_rom_page0(gba_t *g) { return (u8 *)rom_at(g, 0); }
+u8 *gba_rom_page0_loaded(gba_t *g) { return g->rom ? g->rom : g->rom_pages[0]; }
 
 // DMA bulk path: source and destination each stay in one plain region
 // (EWRAM, IWRAM, palette, VRAM, OAM; source also Game Pak ROM). Per unit
@@ -845,7 +857,7 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
     case 0x05: *(u16a *)&g->pal[a & 0x3FE] = v; return;
     case 0x06: { u32 o = vram_off(a) & ~1u; *(u16a *)&g->vram[o] = v; g->vram_dirty[o >> 15] |= 1u << ((o >> 10) & 31); return; }
     case 0x07: *(u16a *)&g->oam[a & 0x3FE] = v; return;
-    default: return;
+    default: if (g->rtc) gba_rtc_write(g, a, v); return;   // ROM: only the cartridge port (clock)
     }
 }
 

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "../../common/odsi_shared.h"
 #include "../../gbacore/gba.h"
@@ -453,6 +454,16 @@ static const char *stop_name(stop_t s)
     }
 }
 
+bool gba_cart_rtc;
+
+// Cartridge clock in play mode: the DSi's clock (s since 2000-01-01).
+static u64 clock_now(void *ctx)
+{
+    (void)ctx;
+    time_t t = time(NULL);
+    return t > 946684800 ? (u64)(t - 946684800) : 0;
+}
+
 static bool run_common(const char *path, u32 max_frames, int save_type, bool play, gba_run_result_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -547,6 +558,14 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     gbav_start(g);
     gbaa_begin(g);
 
+    // Cartridge clock: test runs follow emulated time (same values as the Mac
+    // reference), play uses the DSi clock.
+    static gba_rtc_t rtc_state;
+    g->rtc = NULL;
+    if (gba_cart_rtc) {
+        rtc_state.now = play ? clock_now : NULL;
+        g->rtc = &rtc_state;
+    }
     gba_reset(g);
     // DSi mode: ARM9 at 134 MHz for the run (restored after).
     bool old_clock = isDSiMode() ? setCpuClock(true) : false;

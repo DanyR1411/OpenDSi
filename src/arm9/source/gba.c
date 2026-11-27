@@ -88,6 +88,7 @@ bool gba_analyze(const char *path, gba_result_t *r)
     size_t keep = 0;
     uint32_t t_scan = tm_ms();
     r->save_type = "NONE";
+    int after_save = 0;
     while (buf) {
         tm_fs_busy = true;
         size_t n = fread(buf + keep, 1, 32768, f);
@@ -111,18 +112,22 @@ bool gba_analyze(const char *path, gba_result_t *r)
                 }
             }
         }
+        for (size_t i = 0; !r->rtc && i + 8 <= len; i++)
+            if (buf[i] == 'S' && !memcmp(buf + i, "SIIRTC_V", 8))
+                r->rtc = true;
         off += n;
         keep = len < 16 ? len : 16;
         memmove(buf, buf + len - keep, keep);
         crash_main_beat++;   // long loop: keep the watchdog quiet
-        if (r->save_found)
+        // The clock library's tag sits next to the save tag: one more block.
+        if (r->save_found && (r->rtc || after_save++))
             break;
     }
     free(buf);
     fclose(f);
     r->scan_ms = tm_ms() - t_scan;
-    TRAPLOG("GBA_SAVE", "type=%s tag=%s tag_off=%08lx bytes=%lu scan_ms=%lu",
-            r->save_type, r->save_found ? r->save_tag : "none",
+    TRAPLOG("GBA_SAVE", "rtc=%d type=%s tag=%s tag_off=%08lx bytes=%lu scan_ms=%lu",
+            r->rtc, r->save_type, r->save_found ? r->save_tag : "none",
             (unsigned long)r->save_tag_off, (unsigned long)r->save_bytes,
             (unsigned long)r->scan_ms);
 

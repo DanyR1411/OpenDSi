@@ -24,6 +24,7 @@ typedef int32_t s32;
 typedef int16_t s16;
 typedef int8_t s8;
 typedef uint64_t u64;
+typedef int64_t s64;
 
 // CPU modes
 enum { M_USR = 0x10, M_FIQ = 0x11, M_IRQ = 0x12, M_SVC = 0x13, M_ABT = 0x17,
@@ -45,6 +46,19 @@ typedef enum {
     STOP_BAD_PC,          // execution left valid memory
     STOP_HALT_FOREVER,    // halted with no IRQ source enabled
 } stop_t;
+
+// Cartridge real-time clock (gba_rtc.c). Lives outside gba_t (DTCM is full):
+// the frontend gives the core a pointer for games with a clock (SIIRTC_V...).
+typedef struct gba_rtc {
+    u8 data, dir, ctrl, chip_sio;      // port registers; SIO as driven by the RTC
+    u8 state, bit, shift, cmd, idx, len, status;
+    bool cs, sck, have_orig;
+    u8 buf[7];
+    u8 orig[6];                        // ROM bytes under the port registers
+    s64 offset;                        // game clock - time source (s)
+    u64 (*now)(void *ctx);             // seconds since 2000-01-01; NULL: fixed start + emulated time
+    void *ctx;
+} gba_rtc_t;
 
 typedef struct gba_s {
     // --- CPU ---
@@ -169,6 +183,7 @@ typedef struct gba_s {
     // I/O write, a DMA end, or the event itself (gba_event_dist).
     u64 ev_abs;
     u8 ev_ok;
+    gba_rtc_t *rtc;        // NULL: no cartridge clock
 } gba_t;
 
 #define XL_HOT 12
@@ -212,6 +227,13 @@ void gba_set_mode(gba_t *g, u32 mode);
 
 // gba_bios.c
 bool gba_hle_swi(gba_t *g, u32 num);       // false = unknown SWI
+void gba_soft_reset(gba_t *g, u32 entry);    // SWI 0x00 SoftReset: CPU state, jump to entry
+// Cartridge clock (g->rtc != NULL).
+void gba_rtc_reset(gba_t *g);                // from gba_reset
+void gba_rtc_write(gba_t *g, u32 a, u16 v);  // port write (0x080000C4-C9)
+void gba_rtc_patch(gba_t *g, u8 *page0);     // port values into a (re)loaded ROM page 0
+u8 *gba_rom_page0(gba_t *g);                 // ROM page 0 (loads it)
+u8 *gba_rom_page0_loaded(gba_t *g);          // ROM page 0 if in memory, else NULL
 void gba_bios_init(gba_t *g);
 
 // Aligned word/halfword access to byte arrays (no strict-aliasing fault).

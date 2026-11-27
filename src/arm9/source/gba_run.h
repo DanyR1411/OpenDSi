@@ -26,6 +26,7 @@ bool gba_run_probe(const char *path, uint32_t max_frames, int save_type, gba_run
 bool gba_play(const char *path, int save_type, uint32_t max_frames, gba_run_result_t *out);  // max 0xFFFFFFFF = endless
 extern const char *gba_key_script;   // DEV: scripted buttons
 extern bool gba_no_save;
+extern bool gba_cart_rtc;           // from the analysis: the game has a cartridge clock
 extern bool gba_memhash;
 extern uint32_t gba_mh_lo, gba_mh_hi;
 extern uint32_t gba_iwdump;

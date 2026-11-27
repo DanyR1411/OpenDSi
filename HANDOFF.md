@@ -114,6 +114,13 @@ exact, FireRed bench exact.
 - Install new builds with `src/tools/safe_install.sh <new> <known-good>`
   (keeps /OpenDSi_prev.nds; recovery: hold A+B at power-on).
 
+## Priorities by measurement (2026-11-27 afternoon; TEST_LOG "What the
+## Lazarus bench actually spends time on")
+1. Sound mixer loop = 71.5 % of all instructions.
+2. Dips = register-access loops: timer-3 busy-wait (needs an exact timer-wait
+   skip), a ~270x/frame IME/IE/IF/TM2 routine (needs I/O without exits).
+3. Native resume after breaks (in test), linking, the rest of the plan.
+
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM
   blocks with the SMC range check), fewer stub calls.

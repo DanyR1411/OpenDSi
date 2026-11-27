@@ -553,3 +553,13 @@ melonDS does not emulate the console restart itself, so the restart step is unte
 ### Interpreter use over the whole Lazarus bench (melonDS, IPROF, exact bf3c8c5c)
 26.5 M of 806 M instructions interpreted (3.3 %, ~2,200 per frame). After an event or I/O access (cause "break"): 13.2 M; after a native exit: 10.3 M (hottest exits 0x030059xx mixer 2.6 M, 0x03007dxx 2.2 M); other: 3.0 M. I/O accesses: 1.19 M reads, 2.53 M writes (every one leaves native code). pc sampler: run_arm + run_thumb ~14 % of DSi time, so an interpreted instruction costs several native ones.
 Conclusion: the "careful mode" for declined blocks is not the best next step. Candidate: re-enter native code right after an I/O instruction / sync (today only after a taken branch).
+
+### What the Lazarus bench actually spends time on (2026-11-27 afternoon, exact Mac counts, hash bf3c8c5c)
+Frames 1900-12000: the IWRAM sound-mixer loop 0x030058c0-0x0300593f is **71.5 % of all executed instructions** (ARM IWRAM 77 %, Thumb ROM 22 %). Earlier "about half" was too low.
+Slow stretches are I/O-heavy loops, not loading (SD <= 0.2 s per 6 s window), DMA or BIOS work:
+| frames | CPU register reads/writes per frame | cause |
+|---|---|---|
+| 1900-12000 average | 93 / 95 | |
+| 1920-1980 (9.7 fps on DSi) | 9,959 / 76 | busy-wait on TM3CNT_L at 0x08011d1c (`ldrh; cmp #31; bls`); spin skip rejects it because the read value changes |
+| 10560-10740 (10 fps) | 816 / 3,221 | routine 0x0800cc28 (~270 calls/frame) writes IME, IE, IF, TM2 |
+Priorities: (1) faster mixer loop (optimised loop translation or a hand-written exact equivalent); (2) timer-wait skip (exact: counter value is computable) and register access without leaving native code; (3) native resume after breaks, linking.

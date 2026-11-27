@@ -33,7 +33,7 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xlnoldfp;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xlnoldfp, gba_xltseg1;
 #else
 #define gba_xlnolink 0
 #define gba_xlnodyn 0
@@ -41,6 +41,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlmtab 0
 #define gba_xlnoldf 0
 #define gba_xlnoldfp 0
+#define gba_xltseg1 0
 #define gba_xlramchain 0
 #endif
 
@@ -120,7 +121,7 @@ static u32 aused;
 static u32 ring_lo, evict_pos;
 static ablock_t *atab;
 static const gba_t *tg;                 // core during translation (ROM literals, timing tables)
-static u32 *stub_ld[2][4], *stub_st[2][4], *rstub[2], *rstub_ld[2], *tseg_stub;   // [prefetch variant]
+static u32 *stub_ld[2][4], *stub_st[2][4], *rstub[2], *rstub_ld[2], *tseg_stub, *tseg_k, *tseg_a;   // [prefetch variant]
 static u32 *stub_ldf[4][4];             // fast load front-ends: [guess IW, EW, ROM, ROM in prefetch code][amask], NULL: none
 #ifdef ODSI_DEV
 extern u32 gba_xlverify;
@@ -881,6 +882,18 @@ static void tseg(u32 add)
         return;
     }
     if (!K && !add) return;
+    if (tseg_k && !add) {                        // use credit only: short helper
+        E(0xE3A0B000 | K);                       // mov r11, #K
+        E(bl_abs(tseg_k));
+        T_CZERO = false;
+        return;
+    }
+    if (tseg_a && !K && add < 256) {             // add credit only: short helper
+        E(0xE3A0B000 | add);                     // mov r11, #add
+        E(bl_abs(tseg_a));
+        T_CZERO = false;
+        return;
+    }
     if (tseg_stub && add < 256) {                // 2-3 words: helper in ITCM (code density: I-cache)
         E(0xE3A0B000 | K);                       // mov r11, #K
         if (add) E(0xE38BBC00 | add);            // orr r11, r11, #add << 8
@@ -1767,6 +1780,31 @@ static void emit_stubs(void)
     E(0xE5CC0000 | OFF_PFC);            // strb r0, [r12, #pf_c]
     E(0xE8BD0003);                      // ldmfd sp!, {r0, r1}
     E(0xE1A0F00E);                      // mov pc, lr
+    tseg_k = tseg_a = NULL;
+    if (!gba_xltseg1) {
+        // use credit only, in: r11 = K. s = min(c, K): c -= s, x -= s.
+        tseg_k = cb + cn;
+        E(0xE52D0004);                  // str r0, [sp, #-4]!
+        E(0xE5DC0000 | OFF_PFC);        // ldrb r0, [r12, #pf_c]
+        E(0xE06BB000);                  // rsb r11, r11, r0          (c - K)
+        E(0xE1CBBFCB);                  // bic r11, r11, r11, asr #31 (new c = max(c - K, 0))
+        E(0xE040000B);                  // sub r0, r0, r11           (s)
+        E(0xE5CCB000 | OFF_PFC);        // strb r11, [r12, #pf_c]
+        E(0xE04AA800);                  // sub r10, r10, r0, lsl #16
+        E(0xE49D0004);                  // ldr r0, [sp], #4
+        E(0xE1A0F00E);                  // mov pc, lr
+        // add credit only, in: r11 = add. c = min(c + add, cap).
+        tseg_a = cb + cn;
+        E(0xE52D0004);                  // str r0, [sp, #-4]!
+        E(0xE5DC0000 | OFF_PFC);        // ldrb r0, [r12, #pf_c]
+        E(0xE080000B);                  // add r0, r0, r11
+        E(0xE240B000 | tg->pf_cap0);    // sub r11, r0, #cap
+        E(0xE00BBFCB);                  // and r11, r11, r11, asr #31
+        E(0xE28B0000 | tg->pf_cap0);    // add r0, r11, #cap
+        E(0xE5CC0000 | OFF_PFC);        // strb r0, [r12, #pf_c]
+        E(0xE49D0004);                  // ldr r0, [sp], #4
+        E(0xE1A0F00E);                  // mov pc, lr
+    }
     for (int pf = 0; pf < 2; pf++) {
         for (int i = 0; i < 3; i++) {
             stub_ld[pf][am[i]] = cb + cn; emit_stub(true, am[i], pf);
@@ -1778,6 +1816,7 @@ static void emit_stubs(void)
     memset(stub_ldf, 0, sizeof(stub_ldf));
     if (gba_xlnoldf) return;
     for (u32 reg = 0; reg < 3; reg++) {
+        if (reg == 1) continue;                              // EWRAM guesses: rare (pc samples), ITCM space
         if (reg == 2 && (tg->rom_size & 0xFFFF)) continue;
         for (int i = 0; i < 3; i++) { stub_ldf[reg][am[i]] = cb + cn; emit_ldf(reg, am[i], stub_ld[0][am[i]], false); }
     }

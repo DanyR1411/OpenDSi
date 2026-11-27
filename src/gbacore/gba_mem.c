@@ -568,6 +568,14 @@ static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl,
     return true;
 }
 
+// Bulk copy/fill for the BIOS (CpuSet/CpuFastSet), ascending: false if a
+// region is not plain (the caller uses the bus then).
+bool gba_copy_plain(gba_t *g, u32 s, u32 d, u32 count, bool word, bool fixed_src)
+{
+    if (!count) return true;
+    return dma_fast(g, &s, &d, count, word, fixed_src ? 2 : 0, 0);
+}
+
 static inline bool rom_addr(u32 a) { return (a >> 24) >= 0x08 && (a >> 24) <= 0x0D; }
 
 // BIOS read protection: from outside the BIOS a read returns the last

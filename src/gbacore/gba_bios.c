@@ -30,6 +30,10 @@ static void cpu_set(gba_t *g, u32 src, u32 dst, u32 ctl, bool fast)
     bool fill = ctl & (1 << 24);
     bool word = fast || (ctl & (1 << 26));
     if (fast) count = (count + 7) & ~7u;
+    if (gba_copy_plain(g, word ? src & ~3u : src & ~1u, word ? dst & ~3u : dst & ~1u, count, word, fill)) {
+        GBA_CYC(g, count * 2);                                  // bulk: same result as the loops below
+        return;
+    }
     if (word) {
         src &= ~3u; dst &= ~3u;
         u32 v = gba_read32(g, src);

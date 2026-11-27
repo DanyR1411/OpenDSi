@@ -328,6 +328,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlramchain;
         gba_xlramchain = 1;
     }
+    else if (!strcmp(line, "XLNODYN")) {                 // A/B: no inline cache at dynamic exits
+        extern u32 gba_xlnodyn;
+        gba_xlnodyn = 1;
+    }
     else if (!strcmp(line, "XLNOLINK")) {
         extern u32 gba_xlnolink;
         gba_xlnolink = 1;

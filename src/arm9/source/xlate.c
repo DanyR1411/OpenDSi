@@ -33,9 +33,10 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlnolink, gba_xlnotime, gba_xlramchain;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn;
 #else
 #define gba_xlnolink 0
+#define gba_xlnodyn 0
 #define gba_xlramchain 0
 #endif
 
@@ -867,6 +868,31 @@ static void exit_link(u32 t)
     E(0xE58CE000 | OFF_XLSLOT);                  // str lr, [r12, #xl_slot]
     ldr_const(0xE, 15, (u32)(uintptr_t)tx_exit); // ldr pc, [pc, #slot]
 }
+// Dynamic exit (BX, POP {pc}; r11 = Thumb target, bit 0 clear) with a
+// one-entry inline cache: word X3 = cached target pc (1: none), X12 = its
+// linked entry (tx_exit: none). Hit: as a static link (the linked entry does
+// the budget check). Miss: xl_slot = X11, normal exit; the dispatcher fills
+// both words (an 'ldr pc, [pc, #-4]' slot = dynamic). No flags changed.
+static void exit_dyn(void)
+{
+    if (!T_LINK || gba_xlnodyn) { E(epi_branch(0xE)); return; }
+    E(0xE59FE004);                               // X0  ldr lr, [pc, #4]      (X3)
+    E(0xE04BE00E);                               // X1  sub lr, r11, lr
+    E(0xEA000000);                               // X2  b X4
+    E(1);                                        // X3  cached pc
+    E(0xE16FEF1E);                               // X4  clz lr, lr
+    E(0xE1A0E2AE);                               // X5  lsr lr, lr, #5        (1: hit)
+    E(0xE08FF10E);                               // X6  add pc, pc, lr, lsl #2
+    E(0xE1A00000);                               // X7  nop
+    E(0xEA000003);                               // X8  b X13                 (miss)
+    E(0xE1A0E00F);                               // X9  mov lr, pc            (X11)
+    E(0xE58CE000 | OFF_XLSLOT);                  // X10 str lr, [r12, #xl_slot]
+    E(0xE51FF004);                               // X11 ldr pc, [pc, #-4]     (X12)
+    E((u32)(uintptr_t)tx_exit);                  // X12 linked entry
+    E(0xE24FE010);                               // X13 sub lr, pc, #16       (X11)
+    E(0xE58CE000 | OFF_XLSLOT);                  // X14 str lr, [r12, #xl_slot]
+    E(epi_branch(0xE));                          // X15
+}
 static void exit_branch(u32 cond, u32 t)
 {
     trefill(cond, t);
@@ -1130,7 +1156,7 @@ static bool emit_multi(const rec_t *rc)
         flush();
         E(0xE49DB004);                                           // ldr r11, [sp], #4
         trefill_dyn();
-        E(epi_branch(0xE));
+        exit_dyn();
         return true;
     }
     return false;
@@ -1507,7 +1533,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
             if (h == SA) { E(0xE49DB004); E(0xE3CBB001); }      // ldr r11, [sp], #4 ; bic r11, r11, #1
             else E(0xE3C0B001 | (h << 16));     // bic r11, h, #1
             trefill_dyn();
-            E(epi_branch(0xE));
+            exit_dyn();
             fall = false;
             continue;
         }
@@ -1866,7 +1892,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #ifdef XL_PROF
     u32 ta = cpuGetTiming();
 #endif
-    u32 *link_slot = NULL;
+    u32 *link_slot = NULL, *link_pcw = NULL;
     for (int chain = 0; chain < 64; chain++) {
         u32 r = pc >> 24;
         if (r < 2 || r == 4 || r > 0xD || (r >= 5 && r <= 7)) break;
@@ -1912,10 +1938,14 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             && !gba_xlverify
 #endif
            ) {                                                       // link the previous exit to this block
-            *link_slot = (u32)(uintptr_t)b->lent;
-            slot_list[nslots++] = link_slot;
+            if (!link_pcw || t) {                                   // dynamic slot: Thumb targets only
+                bool fresh = *link_slot == (u32)(uintptr_t)tx_exit;   // not in the list yet
+                *link_slot = (u32)(uintptr_t)b->lent;
+                if (link_pcw) *link_pcw = pc;
+                if (fresh) slot_list[nslots++] = link_slot;
+            }
         }
-        link_slot = NULL;
+        link_slot = NULL; link_pcw = NULL;
         g->xl_slot = 0;
         g->phase = GBA_PH_NATIVE;
         g->pf_live = b->pflive;
@@ -1944,7 +1974,8 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #endif
         if (g->xl_slot) {                                             // left through a link slot: its literal
             u32 ins = *(const u32 *)(uintptr_t)g->xl_slot;            // ldr pc, [pc, #off]
-            link_slot = (u32 *)(uintptr_t)(g->xl_slot + 8 + (ins & 0xFFF));
+            if (ins & (1u << 23)) link_slot = (u32 *)(uintptr_t)(g->xl_slot + 8 + (ins & 0xFFF));
+            else { link_slot = (u32 *)(uintptr_t)(g->xl_slot + 4); link_pcw = (u32 *)(uintptr_t)(g->xl_slot - 32); }   // exit_dyn
         }
         u32 v = g->jit_dyn_n, n = v & 0xFFFF;
 #ifdef ODSI_DEV

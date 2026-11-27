@@ -925,7 +925,7 @@ static void tpost(u32 n, bool data)
 
 // MUL internal cycles m (1..4) from the multiplier operand, + static extra,
 // at run time; Game Pak code with prefetch: credit += them. cond: as the op.
-static void tmul(u32 cond, u32 hs, bool sgn, u32 extra)
+static void tmul(u32 cond, u32 hs, bool sgn, u32 extra, bool always)
 {
     u32 c = cond << 28;
     if (!T_PF && !gba_xlmtab) {
@@ -937,7 +937,8 @@ static void tmul(u32 cond, u32 hs, bool sgn, u32 extra)
         } else E(c | 0x0380B0FF | (hs << 16));      // orr r11, hs, #0xFF
         E(c | 0x016FBF1B);                          // clz r11, r11
         E(c | 0x020BB018);                          // and r11, r11, #0x18
-        E(c | 0x028AA000 | (0x8 << 8) | (4 + extra)); // add r10, r10, #(4+extra) << 16
+        if (always) px += 4 + extra;                // unconditional: static part in the pending count
+        else E(c | 0x028AA800 | (4 + extra));       // add r10, r10, #(4+extra) << 16
         E(c | 0x004AA68B);                          // sub r10, r10, r11, lsl #13
         return;
     }
@@ -1011,7 +1012,7 @@ static void emit_mul(const rec_t *rc)
     u32 ic = wrap ? 0xE : cond;
     if (wrap) { skip = cn; E(0); }
     // m cycles first: tmul uses r11/lr, where unmapped operands are loaded below
-    tmul(ic, mapped(rs) ? hmap[rs] : (ldr_g(SA, rs * 4), SA), true, rc->extra);
+    tmul(ic, mapped(rs) ? hmap[rs] : (ldr_g(SA, rs * 4), SA), true, rc->extra, cond == 0xE);
     u32 used = 0, cr[2] = { 0xFF, 0xFF }, ch[2] = { 0, 0 };
     u32 hm = src_reg(rm, rc->pcv, &used, cr, ch);
     u32 hs = src_reg(rs, rc->pcv, &used, cr, ch);
@@ -1032,7 +1033,7 @@ static void emit_mull(const rec_t *rc)
     bool wrap = cond != 0xE && !simple;
     u32 ic = wrap ? 0xE : cond;
     if (wrap) { skip = cn; E(0); }
-    tmul(ic, mapped(rs) ? hmap[rs] : (ldr_g(SA, rs * 4), SA), op & (1 << 22), rc->extra);   // before the operand loads
+    tmul(ic, mapped(rs) ? hmap[rs] : (ldr_g(SA, rs * 4), SA), op & (1 << 22), rc->extra, cond == 0xE);   // before the operand loads
     u32 used = 0, cr[2] = { 0xFF, 0xFF }, ch[2] = { 0, 0 };
     u32 hm = src_reg(rm, rc->pcv, &used, cr, ch);
     u32 hs = src_reg(rs, rc->pcv, &used, cr, ch);

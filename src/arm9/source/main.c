@@ -356,6 +356,10 @@ static void autorun_one(const char *line)
         extern u32 gba_romslots;
         gba_romslots = (u32)atoi(line + 9);
     }
+    else if (!strcmp(line, "XLSTUBMAIN")) {              // test: memory stubs in main RAM (ITCM-full fallback)
+        extern u32 gba_xlstubmain;
+        gba_xlstubmain = 1;
+    }
     else if (!strcmp(line, "XLNOFE2")) {                 // A/B: no RAM front-ends (prefetch loads/stores, IWRAM stores)
         extern u32 gba_xlnofe2;
         gba_xlnofe2 = 1;

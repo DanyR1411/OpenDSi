@@ -33,7 +33,7 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain;
 #else
 #define gba_xlnolink 0
 #define gba_xlnodyn 0
@@ -42,6 +42,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnoldf 0
 #define gba_xltseg1 0
 #define gba_xlnofe2 0
+#define gba_xlstubmain 0
 #define gba_xlramchain 0
 #endif
 
@@ -1822,9 +1823,10 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
 static void emit_stubs_body(void);
 static void emit_stubs(void)
 {
-    e_cap = 2048;                       // all stubs in one emission
+    u32 cap = e_cap;
+    if (e_cap < 4096) e_cap = 4096;     // all stubs in one emission
     emit_stubs_body();
-    e_cap = 1100;
+    e_cap = cap;
 }
 static void emit_stubs_body(void)
 {
@@ -1910,6 +1912,8 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     if (xg) memset(xg->xl_hot, 0, sizeof(xg->xl_hot));
     itcm_used = itcm_stub_end;                               // ITCM blocks go too
     cb = arena; cn = 0; nlit = 0; ovf = false; climit = A_ARENA_WORDS;
+    u32 cap = e_cap;
+    e_cap = 4096;                                            // stubs (maybe) + shared entry/exit, one emission
     if (!itcm_stub_end) emit_stubs();                        // stubs in the main arena
     // Shared Thumb entry: r0 = g, r1 = block. Loads the fixed mapping.
     tx_entry = cb + cn;
@@ -1933,6 +1937,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     str_g(0xE, 0, OFF_NZCV);
     E(0xE1A0000B);                      // mov r0, r11
     E(0xE8BD8FF0);                      // pop {r4-r11, pc}
+    e_cap = cap;
     aused = cn;
     ring_lo = aused;
     evict_pos = RING_END;
@@ -2323,6 +2328,7 @@ __attribute__((long_call, noinline)) static void stubs_rebuild(gba_t *g)
     if (!itcm_base) return;                                  // stubs in the arena: arena_reset emits them
     cb = itcm_base; cn = 0; nlit = 0; ovf = false; climit = itcm_words - 8;
     emit_stubs();
+    if (gba_xlstubmain) ovf = true;                          // test: the stubs-in-main-RAM fallback
     itcm_stub_end = ovf ? 0 : cn;
     drain_wb();
     jita_stub_lo = ovf ? 0 : (u32)(uintptr_t)itcm_base; jita_stub_hi = ovf ? 0 : (u32)(uintptr_t)(itcm_base + cn);

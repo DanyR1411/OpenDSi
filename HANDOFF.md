@@ -109,6 +109,13 @@ approximate "fast mode". The user wants it to feel like magic; modern hacks
 Merge rule: a release build >= 55 fps on the Lazarus bench, all references
 exact, FireRed bench exact.
 
+## Open: .nds self chain-load
+- melonDS DSi mode: `RUN /OpenDSi.nds` jumps (NDS_JUMP) but the new instance
+  never logs BOOT (also with the 27f9d8a morning build). Worked on the DSi
+  with 0.2.x. Re-test on hardware; it matters for the loader itself.
+- Install new builds with `src/tools/safe_install.sh <new> <known-good>`
+  (keeps /OpenDSi_prev.nds; recovery: hold A+B at power-on).
+
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM
   blocks with the SMC range check), fewer stub calls.

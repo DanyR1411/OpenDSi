@@ -481,3 +481,16 @@ Findings:
 - Inflated worst-case bounds (WS1/WS2 regions, worst refill on every branch) put a budget check every 2-4 instructions in the mixer loop.
 - Tier-2 inline accesses: guesses were right (15.2 M hits, 156 misses), but code got bigger and slower: translated code runs from main RAM through the 8 KB I-cache, the stubs from ITCM. On the DSi, code density matters more than instruction count.
 - Upper bound for removing all dynamic prefetch-credit code: +10 % (measurement build, inexact).
+
+### Night 2026-11-26/27 (Lazarus bench, DSi, all exact)
+| change | Lazarus fps |
+|---|---|
+| eviction fix (linked entry) + credit helper (e7a4d2e) | 42.0-42.2 |
+| 2-way table MRU bit (no swaps) + DMA bulk path (plain regions) | 43.2 |
+| BIOS CpuSet/CpuFastSet bulk path | 43.7 |
+| Thumb exits to a loop head before the block start (ROM) | 44.4 |
+| 4-word source compare, tm_ms without 64-bit division, inline block hash, fwin_fill + dma_run in ITCM, dynamic-exit inline cache | not measured yet (DSi offline; exact in melonDS DSi mode) |
+
+DEV pc sampler (Lazarus, 51 k samples): ITCM 54 %, translated code 24 %, main-RAM C 22 %.
+Top: xlate_enter 5 %, get_block 5 % (RAM source check), run_arm 7 % (main RAM), slow bus read/write 8 %, gba_tick/event_dist/sync 5 %.
+Interpreted entries (IPROF, 600 frames): BIOS IRQ code 239 k (about 400 per frame), game IRQ handler 18 k.

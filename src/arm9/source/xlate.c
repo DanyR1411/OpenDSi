@@ -582,6 +582,7 @@ static bool rom_word(const gba_t *g, u32 a, u32 *out)
 
 // Short backward Thumb loop: counter or store inside = real work (run it
 // natively); else a polling loop (leave it to the interpreter's spin skip).
+static int src_pre;                     // valid halfwords before src[0] (ROM blocks)
 static bool tloop_has_counter(const u16 *src, int from, int to)
 {
     for (int i = from; i < to; i++) {
@@ -707,8 +708,8 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
         if (c >= 0xE) return K_NO;
         u32 t = pc + 4 + (u32)((s32)(int8_t)(op & 0xFF) << 1);
         if (t < pc && pc - t <= 32) {                         // polling loop: spin skip
-            int from = t >= base ? (int)((t - base) / 2) : -1;
-            if (from < 0 || !tloop_has_counter(src, from, i)) return K_NO;
+            int from = (int)((s32)(t - base) / 2);                // < 0: loop head before the block (exit)
+            if (from < -src_pre || !tloop_has_counter(src, from, i)) return K_NO;
         }
         a = (c << 28) | 0x0A000000; k = K_B; r->aux = t;
         break;
@@ -716,8 +717,8 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
     case 0x1C: {                                              // B
         u32 t = pc + 4 + (u32)(((s32)(op << 21)) >> 20);
         if (t < pc && pc - t <= 32) {
-            int from = t >= base ? (int)((t - base) / 2) : -1;
-            if (from < 0 || !tloop_has_counter(src, from, i)) return K_NO;
+            int from = (int)((s32)(t - base) / 2);
+            if (from < -src_pre || !tloop_has_counter(src, from, i)) return K_NO;
         }
         a = 0xEA000000; k = K_B; r->aux = t;
         break;
@@ -1175,7 +1176,9 @@ static void emit_arm_multi(const rec_t *rc)
 // --------------------------------------------------------- translate ----
 static u8 target[AMAX];
 static s8 rec_at[2 * AMAX + 2];        // record index by (pc - start) / unit, -1 = none
-static u16 tsrc[AMAX + 1];
+#define XL_PRE 16                       // halfwords kept before a ROM block start (loop check)
+static u16 tsrc_buf[XL_PRE + AMAX + 1];
+static u16 *const tsrc = tsrc_buf + XL_PRE;
 
 static const void *src_ptr(const gba_t *g, u32 pc, u32 *maxb)
 {
@@ -1251,21 +1254,25 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     bool thumb = key & 1;
     u32 start = key & ~1u;
     u32 unit = thumb ? 2 : 4;
-    if ((thumb && XM(2)) || (!thumb && XM(1))) { b->bad = 1; return true; }
+    if ((thumb && XM(2)) || (!thumb && XM(1))) { b->bad = 2; return true; }
     bool rom = (start >> 24) >= 8;
     const void *src;
     u32 nunits;
     b->code = NULL;
     tg = g;
     if (rom) {
-        if (!thumb) { b->bad = 1; return true; }             // ARM in ROM: rare (0.1 %)
+        if (!thumb) { b->bad = 3; return true; }             // ARM in ROM: rare (0.1 %)
         nunits = (u32)rom_thumb(g, start, tsrc, AMAX + 1);
         if (!nunits) return true;                            // page not loaded: try later
         src = tsrc;
+        src_pre = 0;                                         // code before the start: loop checks of exits
+        while (src_pre < XL_PRE && ((start - 2 * (u32)(src_pre + 1)) >> 24) == (start >> 24) &&
+               rom_thumb(g, start - 2 * (u32)(src_pre + 1), &tsrc[-(src_pre + 1)], 1) == 1) src_pre++;
     } else {
         u32 maxb;
         src = src_ptr(g, start, &maxb);
-        if (!src || (start & (unit - 1))) { b->bad = 1; return true; }
+        src_pre = 0;
+        if (!src || (start & (unit - 1))) { b->bad = 4; return true; }
         nunits = maxb / unit;
         if (nunits > AMAX + 1) nunits = AMAX + 1;
     }
@@ -1280,7 +1287,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         nr = scan(g, start, thumb, rom, src, nunits, true);
     } else {
         nr = scan(g, start, thumb, rom, src, nunits, false);
-        if (!nr) { b->bad = 1; return true; }
+        if (!nr) { b->bad = 5; return true; }
         u8 use[16] = { 0 };
         for (int i = 0; i < nr; i++) count_uses(&rec[i], use);
         memset(hmap, NOMAP, sizeof(hmap));
@@ -1294,12 +1301,12 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         u32 last = rec[nr - 1].pc + unit * rec[nr - 1].n;
         nr = scan(g, start, thumb, rom, src, (last - start) / unit, true);
     }
-    if (!nr) { b->bad = 1; return true; }
+    if (!nr) { b->bad = 6; return true; }
     u32 end = rec[nr - 1].pc + unit * rec[nr - 1].n;
     {   // timing context (gba_timing.h): code region costs
         u32 creg = (start >> 24) & 15;
         bool cart = creg >= 8 && creg <= 13;
-        if (cart && creg > 9) { b->bad = 1; return true; }        // Game Pak code outside WS0: interpreter
+        if (cart && creg > 9) { b->bad = 7; return true; }        // Game Pak code outside WS0: interpreter
         T_THUMB = thumb;
         T_PF = cart && g->pf_en;
 #ifdef ODSI_DEV
@@ -1336,7 +1343,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         const rec_t *lr_ = &rec[nr - 1];
         bool chains = lr_->kind == K_BX || lr_->kind == K_BL || (lr_->kind == K_POP && ((lr_->op >> 24) & 1)) ||
                       (lr_->kind == K_B && (lr_->op >> 28) == 0xE);
-        if (!loop && (!XL_THUMB_STRAIGHT || (nr < XL_THUMB_MIN && !(chains && rom)))) { b->bad = 1; return true; }
+        if (!loop && (!XL_THUMB_STRAIGHT || (nr < XL_THUMB_MIN && !(chains && rom)))) { b->bad = 8; return true; }
     }
 #ifdef ODSI_DEV
     u32 tp1 = cpuGetTiming();
@@ -1697,7 +1704,7 @@ u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc);
 static u32 xv_bad;
 // DEV: why a hook did not run native code, per key (small open table).
 #define XW_N 512
-static struct { u32 key, decl, none, bad; } xw[XW_N];
+static struct { u32 key, decl, none, bad; u8 why; } xw[XW_N];
 static void xw_note(u32 key, int kind)
 {
     u32 h = (key * 2654435761u) >> 23;
@@ -1705,7 +1712,7 @@ static void xw_note(u32 key, int kind)
         u32 i = (h + k) & (XW_N - 1);
         if (xw[i].key == key || !xw[i].key) {
             xw[i].key = key;
-            if (kind == 0) xw[i].decl++; else if (kind == 1) xw[i].none++; else xw[i].bad++;
+            if (kind == 0) xw[i].decl++; else if (kind == 1) xw[i].none++; else { xw[i].bad++; xw[i].why = (u8)(kind - 2); }
             return;
         }
     }
@@ -1716,7 +1723,7 @@ void jita_why_log(void)
         u32 best = 0, bi = 0;
         for (u32 i = 0; i < XW_N; i++) { u32 v = xw[i].decl + xw[i].none + xw[i].bad; if (v > best) { best = v; bi = i; } }
         if (!best) break;
-        TRAPLOG("XL_WHY", "key=%08lx declined=%lu no_block=%lu bad=%lu", (unsigned long)xw[bi].key,
+        TRAPLOG("XL_WHY", "key=%08lx why=%u declined=%lu no_block=%lu bad=%lu", (unsigned long)xw[bi].key, xw[bi].why,
                 (unsigned long)xw[bi].decl, (unsigned long)xw[bi].none, (unsigned long)xw[bi].bad);
         xw[bi].decl = xw[bi].none = xw[bi].bad = 0;
     }
@@ -1863,7 +1870,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         ablock_t *b = get_block(g, pc | t, chain == 0);
         if (jita_stats.flushes != ev0) link_slot = NULL;           // code was evicted: the slot may be gone
 #ifdef ODSI_DEV
-        if (!b) { ablock_t *e = afind(pc | t); xw_note(pc | t, (e && e->bad) ? 2 : 1); }
+        if (!b) { ablock_t *e = afind(pc | t); xw_note(pc | t, (e && e->bad) ? 2 + e->bad : 1); }
 #endif
         if (chain == 0) {                                        // filter state for the hook
             u8 *c = &g->xl_hot[xl_slot(key)];

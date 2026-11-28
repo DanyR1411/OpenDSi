@@ -623,3 +623,45 @@ TM2/TM3 control writes without IRQ/cascade handled natively (stop: the timer adv
 | BIOS math | 322/615 | 615/615 | ArcTan/ArcTan2 with full 32-bit inputs and wrapping arithmetic, BIOS register side values r1/r2/r3; Div 0x80000000/-1 |
 Not done: Timer count-up / Timer IRQ / Timing need the real BIOS's cycle counts in its IRQ/IntrWait code (clean-room BIOS: not matchable exactly); little game impact.
 iotest.gba reference now 0d8a8a4a (its Thumb part writes bytes to OBJ VRAM, which hardware ignores).
+
+### Night 2026-11-27/28: where the DSi time goes (Mac models + DSi profile of the best run, nom4a 45.9 fps)
+| check | result |
+|---|---|
+| D-cache model (probe GBA_CACHESIM, 4 KB 4-way, GBA data accesses only) | 500 read + 177 write misses per frame (~2 % of a frame at 93 cycles per miss): not the bottleneck |
+| I-cache model of translated code (8 KB, expansion from xld dumps) | 1,400-2,000 misses per frame, Thumb code run once per frame (~5 %); 32 KB barely helps (compulsory misses) |
+| I/O registers per frame (Lazarus bench, Mac) | ~30 reads, ~85 writes (IME 28, IE 15, IF 8, TM2 28 writes) |
+| syncs / full next-event computations per frame (Mac) | 271 / 302: each sound refill DMA wrote 4 FIFO words, each with a sync + full computation (8 per refill) |
+| DSi pc profile (46,893 samples) | translated code 28 %, stubs 14 %, run_arm 6 %, get_block 4.8 %, xlate_enter 4.6 %, event_dist_full 4.2 %, gba_tick 1.9 % |
+| interpreted instructions (melonDS IPROF, current build) | 14.7 M (was 26.5 M): after mixer-block exits 4.66 M, after breaks 3.90 M |
+| DSi run counters | 632,836 declined native entries (53 per frame): the first segment did not fit before the event, the interpreter ran to it |
+
+Changes from this (melonDS checks running; Mac references, SYNCALL and EVCHECK identical on 12 ROMs):
+- Next-event cache: FIFO writes inside a sound DMA with nothing pending skip the sync (it would do nothing); a repeating VBlank/HBlank DMA no longer invalidates the cache; after an HBlank event only the HBlank part is recomputed. Mac: full computations 302 -> 60 per frame, syncs 271 -> 160. event_dist_full moved to main RAM (ITCM -1 KB). DEV A/B: EVNOSPLIT.
+- Careful copies: a declined block is run from a second translation with a budget check before every instruction (exact stop at the event) instead of interpreting up to it. DEV A/B: XLNOCAREFUL.
+- Mixer fast path m4a_core2: when the samples keep every MUL at m = 1 (r0 and r0 + r1 sign-extended bytes, position < 2^23, step < 0x3F800000; invariant under the loop) the pass costs are constants: ~16 host instructions per sample without a step, ~28 with one (translated: ~45 / ~70 + two stub calls). DEV XLM4A (mixer on), M4AV1 (old assembly).
+
+### melonDS speed A/B, 2026-11-28 morning (Lazarus bench 12000 frames, all exact 36a19c0d)
+melonDS as a speed proxy: on the 5 DSi A/B builds of 2026-11-27 night it ranks 4 of 5 pairs the same; phase profile matches the DSi (native 47/49 %, interp 21/20 %, sync 10/9 %); melonDS fps is ~1.72 x DSi.
+| build / switch | melonDS fps |
+|---|---|
+| m4a_dev XLNOM4A (DSi 45.9) | 78.9 |
+| wg_dev XLM4A, careful copies of whole blocks | 50.7 (-38 %: careful copies flooded the arena) |
+| same, XLNOCAREFUL | 81.5 |
+| same, careful on, EVNOSPLIT | 48.0 (split/FIFO change: +5.6 %) |
+| same, careful on, XLNOWG | 50.1 (page marks: +1.2 %) |
+| same, careful on, M4AV1 | 50.0 (m4a_core2 vs old asm: +1.4 %) |
+| cn32_dev XLM4A, careful copies limited to 32 instructions | **86.2** |
+| same binary, XLNOCAREFUL | 83.0 |
+| inl_dev XLM4A XLNOCAREFUL XLTSEGINL (inline credit updates) | 85.0 (+2.4 % over 83.0; I-cache cost not modelled by melonDS) |
+| v4_dev (careful 32 default, mixer fast path off) | 89.6 |
+| v4_dev XLM4A | 84.9 (fast path slower: see below) |
+| v4_dev XLCAREFULN 16 / 64 | 87.1 / 51.8 (64: 1288 flushes) |
+| v4_dev XLSEG 64 | 89.3 |
+| v4_dev XLNOCAREFUL | 84.8 |
+| v4_dev XLTSEGINL | 91.9 |
+| v4_dev XLTSEGINL XLM4A | 87.0 |
+| v4_rel | **92.5** (FireRed bench: 114.3) |
+
+v4 exactness (melonDS, v4_dev/v4_rel): games XLWGCHECK XLM4A, default games, ROMSLOTS, XLVERIFY (SECS 600), timing, coverage, release games, both benches: all EXACT, wg_bad=0. SYNCALL Unbound 900: no result at SECS 150 (timeout); rerun at SECS 900: EXACT.
+
+Why XLM4A was slower (pc samples, v4b_inl_m4a): gba_m4a_at compared its 108-byte copy of the loop with libc memcmp, one byte per step, on every call: 14 % of all samples (bucket 0x02032c00: memcmp and the IRQ-enable point after it). Fix: word compare (v5).

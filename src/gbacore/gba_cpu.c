@@ -284,8 +284,8 @@ static inline void wr32(gba_t *g, u32 a, u32 v)
     u32 ua = a;                         // unaligned: save bus byte lane
     a &= ~3u;
     switch (a >> 24) {
-    case 0x02: *(u32a *)&g->ewram[a & 0x3FFFC] = v; return;
-    case 0x03: *(u32a *)&g->iwram[a & 0x7FFC] = v; return;
+    case 0x02: *(u32a *)&g->ewram[a & 0x3FFFC] = v; gba_rmark(a); return;
+    case 0x03: *(u32a *)&g->iwram[a & 0x7FFC] = v; gba_rmark(a); return;
     }
     gba_write32(g, ua, v);
 }
@@ -297,8 +297,8 @@ static inline void wr16(gba_t *g, u32 a, u32 v)
     u32 ua = a;                         // unaligned: save bus byte lane
     a &= ~1u;
     switch (a >> 24) {
-    case 0x02: *(u16a *)&g->ewram[a & 0x3FFFE] = (u16)v; return;
-    case 0x03: *(u16a *)&g->iwram[a & 0x7FFE] = (u16)v; return;
+    case 0x02: *(u16a *)&g->ewram[a & 0x3FFFE] = (u16)v; gba_rmark(a); return;
+    case 0x03: *(u16a *)&g->iwram[a & 0x7FFE] = (u16)v; gba_rmark(a); return;
     }
     gba_write16(g, ua, (u16)v);
 }
@@ -308,8 +308,8 @@ static inline void wr8(gba_t *g, u32 a, u32 v)
     CSIM(a, 1);
     g->mem_writes++;
     switch (a >> 24) {
-    case 0x02: g->ewram[a & 0x3FFFF] = (u8)v; return;
-    case 0x03: g->iwram[a & 0x7FFF] = (u8)v; return;
+    case 0x02: g->ewram[a & 0x3FFFF] = (u8)v; gba_rmark(a); return;
+    case 0x03: g->iwram[a & 0x7FFF] = (u8)v; gba_rmark(a); return;
     }
     gba_write8(g, a, (u8)v);
 }
@@ -1224,6 +1224,9 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                     if (__builtin_expect(wo_ >= fw.lim, 0)) goto thumb_head;
                     op = *(const u16a *)(fw.base + wo_);
                 }
+#ifdef GBA_CACHESIM
+                { void gba_icsim(u32 pc, int thumb); gba_icsim(pc, 1); }
+#endif
                 next = pc + 2;
                 goto *thumb_tab[op >> 8];
         T_b1:

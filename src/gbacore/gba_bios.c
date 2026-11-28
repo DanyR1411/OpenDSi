@@ -23,7 +23,7 @@ void gba_bios_init(gba_t *g)
     memcpy(&g->bios[0x128], irq_stub, sizeof(irq_stub));
 }
 
-#define BIOS_IF(g) (*(u16 *)&(g)->iwram[0x7FF8])
+#define BIOS_IF(g) (*(u16 *)&(g)->iwram[0x7FF8])     // writers mark page 0x7F00 (gba_rmark)
 
 // ------------------------------------------------------------- helpers ---
 static void cpu_set(gba_t *g, u32 src, u32 dst, u32 ctl, bool fast)
@@ -279,13 +279,14 @@ bool gba_hle_swi(gba_t *g, u32 n)
     case 0x00: {                                            // SoftReset
         u8 ram = g->iwram[0x7FFA];                          // return flag, read before the clear
         memset(g->iwram + 0x7E00, 0, 0x200);
+        gba_rmark_host(g->ewram, g->iwram + 0x7E00, 0x200);
         gba_soft_reset(g, ram ? 0x02000000 : 0x08000000);
         return true;
     }
     case 0x01: {                                            // RegisterRamReset
         u32 f = r[0];
-        if (f & 0x01) memset(g->ewram, 0, GBA_EWRAM_SIZE);
-        if (f & 0x02) memset(g->iwram, 0, GBA_IWRAM_SIZE - 0x200);
+        if (f & 0x01) { memset(g->ewram, 0, GBA_EWRAM_SIZE); gba_rmark_host(g->ewram, g->ewram, GBA_EWRAM_SIZE); }
+        if (f & 0x02) { memset(g->iwram, 0, GBA_IWRAM_SIZE - 0x200); gba_rmark_host(g->ewram, g->iwram, GBA_IWRAM_SIZE - 0x200); }
         if (f & 0x04) memset(g->pal, 0, sizeof(g->pal));
         if (f & 0x08) { memset(g->vram, 0, GBA_VRAM_SIZE); g->vram_dirty[0] = g->vram_dirty[1] = g->vram_dirty[2] = ~0u; }
         if (f & 0x10) memset(g->oam, 0, sizeof(g->oam));
@@ -300,12 +301,12 @@ bool gba_hle_swi(gba_t *g, u32 n)
         if (!g->intrwait_active) {
             g->intrwait_active = true;
             IO16(g, 0x208) = 1;                             // BIOS sets IME
-            if (r[0]) BIOS_IF(g) &= ~flags;
+            if (r[0]) { BIOS_IF(g) &= ~flags; gba_rmark(0x03007FF8); }
             g->halted = true;
             return true;
         }
         if (BIOS_IF(g) & flags) {
-            BIOS_IF(g) &= ~flags;
+            BIOS_IF(g) &= ~flags; gba_rmark(0x03007FF8);
             g->intrwait_active = false;
             return true;
         }

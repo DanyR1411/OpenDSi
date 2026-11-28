@@ -265,6 +265,21 @@ int gba_save_type_from_tag(const char *tag);   // "FLASH1M_V..." etc. -> GBA_SAV
 // The large memories are separate buffers, so the core struct (registers,
 // I/O, palette, OAM, page table) is small enough for DTCM on the DS.
 bool gba_mem_alloc(gba_t *g);
+// Written-page marks for translated RAM code (one byte per 256 bytes of EWRAM,
+// then IWRAM, which follows EWRAM in one allocation): 0 = written since the
+// translator last looked. Every write to EWRAM/IWRAM clears its page's byte.
+#define GBA_RPAGES ((GBA_EWRAM_SIZE + GBA_IWRAM_SIZE) >> 8)
+extern u8 *gba_rdirty;
+static inline void gba_rmark(u32 a)            // a: GBA address in region 2 or 3
+{
+    gba_rdirty[(a >> 24) == 2 ? (a & 0x3FFFF) >> 8 : (GBA_EWRAM_SIZE >> 8) + ((a & 0x7FFF) >> 8)] = 0;
+}
+static inline void gba_rmark_host(const u8 *ewram, const u8 *h, u32 bytes)   // host span inside EWRAM/IWRAM
+{
+    if (!bytes) return;
+    u32 o = (u32)(h - ewram);
+    for (u32 p = o >> 8; p <= (o + bytes - 1) >> 8; p++) gba_rdirty[p] = 0;
+}
 void gba_mem_free(gba_t *g);
 
 // Add the pending instruction count to cycles and instructions (1 cycle

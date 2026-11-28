@@ -161,6 +161,9 @@ static u32 m4a_exec(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_ou
 
     // A pass starts only while cycles < lim (then it ends below avail), which
     // also keeps instructions below left (instructions <= cycles).
+    // The output words this call can store (both halves): written-page marks
+    // (conservative: the whole span).
+    gba_rmark_host(g->ewram, g->iwram + boff, span);
     u32 lim = avail > worst ? avail - worst : 0;
     if (left <= 64) return pc;
     if (lim > left - 64) lim = left - 64;

@@ -382,6 +382,40 @@ static void autorun_one(const char *line)
         extern u32 gba_m4a_c;
         gba_m4a_c = 1;
     }
+    else if (!strcmp(line, "EVNOSPLIT")) {               // A/B: old next-event cache (no HBlank split, FIFO writes sync)
+        extern u32 gba_ev_nosplit;
+        gba_ev_nosplit = 1;
+    }
+    else if (!strcmp(line, "XLTSEGINL")) {               // A/B: prefetch-credit updates inline (no helper call)
+        extern u32 gba_xltseginl;
+        gba_xltseginl = 1;
+    }
+    else if (!strcmp(line, "XLNOWG")) {                  // A/B: RAM blocks compare their source at every entry (old)
+        extern u32 gba_xlnowg;
+        gba_xlnowg = 1;
+    }
+    else if (!strcmp(line, "XLWGCHECK")) {               // test: compare anyway; count blocks the page marks call unchanged but are not
+        extern u32 gba_xlwgcheck;
+        gba_xlwgcheck = 1;
+    }
+    else if (!strncmp(line, "XLSEG ", 6)) {              // A/B: worst-case cycles between budget checks (default 128)
+        extern u32 gba_xlseg;
+        u32 v = (u32)atoi(line + 6);
+        if (v >= 16 && v <= 128) gba_xlseg = v;
+    }
+    else if (!strncmp(line, "XLCAREFULN ", 11)) {        // A/B: careful copy length in instructions (default 32)
+        extern u32 gba_xlcarefuln;
+        u32 v = (u32)atoi(line + 11);
+        if (v >= 2 && v <= 255) gba_xlcarefuln = v;
+    }
+    else if (!strcmp(line, "XLCAREFUL")) {               // A/B: careful copies of declined blocks (off by default: slower)
+        extern u32 gba_xlcareful;
+        gba_xlcareful = 1;
+    }
+    else if (!strcmp(line, "XLNOCAREFUL")) {             // A/B: no careful copies (declined blocks interpreted to the event)
+        extern u32 gba_xlnocareful;
+        gba_xlnocareful = 1;
+    }
     else if (!strcmp(line, "M4AV1")) {                   // A/B: the native mixer without its m = 1 fast path
         extern u32 gba_m4a_v1;
         gba_m4a_v1 = 1;

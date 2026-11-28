@@ -167,6 +167,25 @@ exact, FireRed bench exact.
 - Not matchable clean-room: Timer count-up/IRQ and Timing suites depend on the
   real BIOS's IRQ/IntrWait cycle counts.
 
+## Night 2026-11-27/28 (DSi offline; Mac models + melonDS)
+- Where DSi time goes (TEST_LOG "where the DSi time goes"): not cache misses
+  (D-cache ~2 %, I-cache ~5 %); fixed costs of transitions (syncs, declined
+  entries + interpreter to the event, RAM source compares) and the mixer.
+- melonDS is a usable SPEED PROXY: on 5 known DSi A/B builds it ranks 4 of 5
+  pairs the same (melonDS fps ~1.72 x DSi). Bench: emu_games.sh with
+  KEYS A@1900/40*253:4, lazarus:12000, GBA_RUN_END fps_x10.
+- New (A/B switches, DEV): m4a_core2 mixer fast path (XLM4A on, M4AV1 old
+  asm; exact, 704 k checks 0 bad); careful copies of declined blocks
+  (XLNOCAREFUL); next-event cache split + no sync for FIFO writes in a sound
+  DMA (EVNOSPLIT; Mac: full computations 302 -> 60 per frame); written-page
+  marks for RAM code (XLNOWG; XLWGCHECK compares anyway and logs wg_bad);
+  inline credit updates (XLTSEGINL, off).
+- Bug found and fixed: the careful lookup can evict the original block
+  (stale pointer, call to address 0): re-check b after it.
+- DSi queue (scratchpad dsi_queue3.sh): waits for the DSi, pulls the hang
+  logs, then runs the lines of scratchpad/verified.txt (written when melonDS
+  passes; plan in verified_plan.txt, NWRAM BENCH3 last: it maps WRAM-B).
+
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM
   blocks with the SMC range check), fewer stub calls.

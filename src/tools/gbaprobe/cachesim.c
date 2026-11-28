@@ -7,7 +7,7 @@
 #include <string.h>
 typedef unsigned int u32;
 int gba_csim_on;
-unsigned long long gba_csim_evfull, gba_csim_sync;
+unsigned long long gba_csim_evfull, gba_csim_sync, gba_csim_kind[8];
 #define NCFG 6
 static const struct { const char *name; u32 kb, ways; u32 skip_iwram, skip_ewram; } cfg[NCFG] = {
     { "4k_4way", 4, 4, 0, 0 }, { "8k_4way", 8, 4, 0, 0 }, { "16k_4way", 16, 4, 0, 0 },
@@ -38,7 +38,8 @@ void gba_cachesim(u32 a, int w)
 }
 void gba_cachesim_report(u32 frames)
 {
-    printf("EVSTAT syncs/frame=%llu event_dist_full/frame=%llu (whole run)\n", gba_csim_sync / frames, gba_csim_evfull / frames);
+    printf("EVSTAT syncs/frame=%llu event_dist_full/frame=%llu (whole run) at_hblank_start=%llu at_line_start=%llu other_event=%llu other_sync=%llu\n", gba_csim_sync / frames, gba_csim_evfull / frames,
+           gba_csim_kind[0] / frames, gba_csim_kind[1] / frames, gba_csim_kind[2] / frames, gba_csim_kind[3] / frames);
     for (int w = 0; w < 2; w++) {
         printf("IOHIST %s per 100 frames:", w ? "writes" : "reads");
         for (int i = 0; i < 0x200; i++) if (iohist[w][i] * 100 / frames) printf(" %03x:%llu", i * 2, iohist[w][i] * 100 / frames);

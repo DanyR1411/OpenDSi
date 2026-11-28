@@ -33,8 +33,14 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
+u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl_wg_bad;
 u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall, gba_xloldchk, gba_xlnoio, gba_xlnom4a, gba_xlm4a, gba_xlnomulpair, gba_xlnotirq;
 #else
+#define gba_xlcareful 0
+#define gba_xltseginl 0
+#define gba_xlnocareful 0
+#define gba_xlnowg 0
+#define gba_xlwgcheck 0
 #define gba_xlnolink 0
 #define gba_xlnodyn 0
 #define gba_xlnoloopw 0
@@ -96,6 +102,25 @@ _Static_assert(offsetof(gba_t, rom_size) < 4096 && offsetof(gba_t, iwram) < 4096
 #endif
 #define XL_THUMB_MIN 8                  // ... if at least this many instructions
 #define CAP 30000                      // cycles per run (16-bit counts)
+#define XL_CAREFUL_N 32                 // careful copy: at most this many instructions (melonDS: 32 = +5.8 %, whole blocks = -38 %)
+#ifdef ODSI_DEV
+u32 gba_xlcarefuln = XL_CAREFUL_N;      // DEV XLCAREFULN n
+#else
+#define gba_xlcarefuln XL_CAREFUL_N
+#endif
+#define XL_CAREFUL 0x10000000u          // key flag: the careful copy of a block (GBA code is below 0x0E000000)
+static bool xl_careful;                 // xtranslate: emit a check point at every record
+// Written-page generations (gba.h gba_rdirty): a RAM block keeps the
+// generation of each of its pages (up to 3, words after its source copy); it
+// is unchanged while no page was written since (no source compare needed).
+static u32 rpgen[GBA_RPAGES];
+static bool rm_ok;                      // translated stores mark pages (stubs emitted with marks)
+static inline u32 rpage(u32 a) { return (a >> 24) == 2 ? (a & 0x3FFFF) >> 8 : (GBA_EWRAM_SIZE >> 8) + ((a & 0x7FFF) >> 8); }
+static inline u32 rpage_gen(u32 p)
+{
+    if (!gba_rdirty[p]) { gba_rdirty[p] = 1; rpgen[p]++; }
+    return rpgen[p];
+}
 
 typedef struct {
     u32 key;                           // pc | 1 for Thumb; 0 = empty
@@ -106,6 +131,7 @@ typedef struct {
     u8 bad, store, itcm;               // itcm: 1 = in ITCM, 2 = no room
     u8 fixed;                          // Thumb: fixed mapping, entered via tx_entry
     u8 pflive;                         // Game Pak code with prefetch: stubs keep the credit
+    u8 careful;                        // careful copy (key | XL_CAREFUL): a budget check before every instruction
     u32 *lent;                         // linked entry (budget check for the first segment), NULL: not linkable
     u8 mru;                            // set[0] only: way used last
     u16 nwords;                        // arena words (code, literals, source copy): FIFO eviction
@@ -114,7 +140,7 @@ typedef struct {
 #endif
 } ablock_t;
 
-typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; u32 coll, evicted; u64 decl_cyc; u32 decl0; u32 io_hit, io_miss; u64 m4a; } jita_stats_t;
+typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; u32 coll, evicted; u64 decl_cyc; u32 decl0; u32 io_hit, io_miss; u64 m4a; u32 careful; } jita_stats_t;
 jita_stats_t jita_stats;
 
 static u32 *arena;
@@ -355,6 +381,23 @@ static void stub_time(u32 D, bool pf, bool cart)
     E(0xE5CC0000 | OFF_PFC);                              // strb r0, [r12, #pf_c]
 }
 
+// Written-page mark in a store stub: gba_rdirty[(host - EWRAM) >> 8] = 0,
+// as strb r12, [r12, rX] with rX = lit + (host >> 8) (r12 = g, whose low
+// byte is 0; EWRAM is 256-aligned). lit: a word just before the stub entry.
+static u32 rm_lit_at;
+static void rm_lit(void)
+{
+    rm_lit_at = cn;
+    E((u32)(uintptr_t)gba_rdirty - (u32)(uintptr_t)tg - ((u32)(uintptr_t)tg->ewram >> 8));
+}
+static void emit_mark(u32 x, u32 h)
+{
+    if (!rm_ok) return;
+    E(0xE51F0000 | (x << 12) | ((cn + 2 - rm_lit_at) * 4));    // ldr rX, [pc, #-off]  (lit)
+    E(0xE0800420 | (x << 16) | (x << 12) | h);                  // add rX, rX, rH, lsr #8
+    E(0xE7CCC000 | x);                                          // strb r12, [r12, rX]
+}
+
 static void emit_stub(bool load, u32 amask, bool pf)
 {
     u32 fx[8]; int nf = 0;              // miss branches (cond in top bits)
@@ -413,6 +456,7 @@ static void emit_stub(bool load, u32 amask, bool pf)
     E(0xE080B72B);                      // add r11, r0, r11, lsr #14
     stub_time((amask == 3 ? 6 : 3) + I, pf, false);
     u32 hit = cn;
+    if (!load) emit_mark(0, 11);        // written-page mark (r0 is free here)
 #ifdef ODSI_DEV
     if (!load && xv_journal) {          // XLVERIFY: journal the store (host address, old value, width)
         E(0xE52D1004);                  // str r1, [sp, #-4]!
@@ -559,6 +603,7 @@ static void emit_fe(u32 reg, u32 amask, bool load, bool pf, const u32 *full)
         E(0xE2810000 | tg->pf_cap0);    // add r0, r1, #cap       (min(c + D, cap))
         E(0xE5CC0000 | OFF_PFC);        // strb r0, [r12, #pf_c]
     }
+    if (!load) emit_mark(0, 11);        // written-page mark
     E(0xE8BD0003);                      // ldmfd sp!, {r0, r1}
     E(0xE28EF004);                      // add pc, lr, #4
     cb[bfb] = b_word(0xE, bfb, cn);
@@ -639,6 +684,13 @@ static void emit_rstub(bool load, bool pf)
     E(0xE1A0B70B);                      // mov r11, r11, lsl #14
     E(0xE080B72B);                      // add r11, r0, r11, lsr #14
     u32 hit = cn;
+    if (!load && rm_ok) {               // written-page marks: first and last byte of the range
+        emit_mark(0, 11);
+        E(0xE59E1000);                  // ldr r1, [lr]   (bytes)
+        E(0xE08B1001);                  // add r1, r11, r1
+        E(0xE2411001);                  // sub r1, r1, #1
+        emit_mark(0, 1);
+    }
     cb[biwt] = b_word(0xE, biwt, tim);
     cb[bewt] = b_word(0xE, bewt, ewt);
     cb[btoew] = b_word(0x1, btoew, ewbase);
@@ -1106,6 +1158,26 @@ static void tseg(u32 add)
         return;
     }
     if (!K && !add) return;
+    if (gba_xltseginl && !add) {                 // A/B: use credit only, inline (flag-free)
+        E(0xE5DCB000 | OFF_PFC);                 // ldrb r11, [r12, #pf_c]
+        E(0xE24BE000 | K);                       // sub lr, r11, #K
+        E(0xE1CEEFCE);                           // bic lr, lr, lr, asr #31   (c' = max(c - K, 0))
+        E(0xE5CCE000 | OFF_PFC);                 // strb lr, [r12, #pf_c]
+        E(0xE04BB00E);                           // sub r11, r11, lr          (s)
+        E(0xE04AA80B);                           // sub r10, r10, r11, lsl #16
+        T_CZERO = false;
+        return;
+    }
+    if (gba_xltseginl && !K && add < 256) {      // A/B: add credit only, inline
+        E(0xE5DCB000 | OFF_PFC);                 // ldrb r11, [r12, #pf_c]
+        E(0xE28BB000 | add);                     // add r11, r11, #add
+        E(0xE24BE000 | T_CAP);                   // sub lr, r11, #cap
+        E(0xE00EEFCE);                           // and lr, lr, lr, asr #31
+        E(0xE28EB000 | T_CAP);                   // add r11, lr, #cap
+        E(0xE5CCB000 | OFF_PFC);                 // strb r11, [r12, #pf_c]
+        T_CZERO = false;
+        return;
+    }
     if (tseg_k && !add) {                        // use credit only: short helper
         E(0xE3A0B000 | K);                       // mov r11, #K
         E(bl_abs(tseg_k));
@@ -1598,7 +1670,12 @@ static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src
     return nr;
 }
 
-#define XL_SEG 128                      // worst-case cycles between budget checks
+#define XL_SEG 128                      // worst-case cycles between budget checks (max)
+#ifdef ODSI_DEV
+u32 gba_xlseg = XL_SEG;                 // DEV XLSEG n: A/B (smaller: fewer declined entries near events, more checks)
+#else
+#define gba_xlseg XL_SEG
+#endif
 // Upper bound of one record's cycles (worst region, no prefetch savings).
 static u32 rec_w(const rec_t *rc)
 {
@@ -1649,6 +1726,9 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         nunits = maxb / unit;
         if (nunits > AMAX + 1) nunits = AMAX + 1;
     }
+    // A careful copy only has to reach the event, which is inside the first
+    // segment of the normal block: a short prefix (less arena, less eviction).
+    if (xl_careful && nunits > gba_xlcarefuln) nunits = gba_xlcarefuln;
 #ifdef ODSI_DEV
     u32 tp0 = cpuGetTiming();
 #endif
@@ -1775,7 +1855,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         for (int i = 0; i < nr; i++) {
             u32 w = rec_w(&rec[i]);
             bool label = target[i] && (back_t[i] || src_min[i] < last || gba_xlsegall);
-            bool cp = i == 0 || label || run + w > XL_SEG;
+            bool cp = i == 0 || label || run + w > gba_xlseg || xl_careful;
             seg_cp[i] = cp;
             if (cp) { if (i) seg_b[last] = (u16)run; last = i; run = 0; }
             run += w;
@@ -2015,6 +2095,8 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
         const u32 *s = (const u32 *)((uintptr_t)src & ~(uintptr_t)3);
         nsrc = (end - start + (start & 2) + 3) / 4;
         for (u32 i = 0; i < nsrc; i++) E(s[i]);
+        u32 p0 = rpage(start), p1 = rpage(end - 1);
+        for (u32 k = 0; k < 3; k++) E(p0 + k <= p1 ? rpage_gen(p0 + k) : 0);   // page generations
     }
     if (ovf || maxc >= CAP) return false;
 #ifdef ODSI_DEV
@@ -2063,6 +2145,12 @@ static void emit_stubs(void)
 {
     u32 cap = e_cap;
     if (e_cap < 4096) e_cap = 4096;     // all stubs in one emission
+#ifdef XLB_HOST
+    rm_ok = false;                      // host harness: 64-bit pointers
+#else
+    // Marks need g's low byte 0 (the stored value) and a 256-aligned EWRAM.
+    rm_ok = gba_rdirty && !((u32)(uintptr_t)tg & 0xFF) && !((u32)(uintptr_t)tg->ewram & 0xFF);
+#endif
     emit_stubs_body();
     e_cap = cap;
 }
@@ -2120,9 +2208,9 @@ static void emit_stubs_body(void)
     for (int pf = 0; pf < 2; pf++) {
         for (int i = 0; i < 3; i++) {
             stub_ld[pf][am[i]] = cb + cn; emit_stub(true, am[i], pf);
-            stub_st[pf][am[i]] = cb + cn; emit_stub(false, am[i], pf);
+            rm_lit(); stub_st[pf][am[i]] = cb + cn; emit_stub(false, am[i], pf);
         }
-        rstub[pf] = cb + cn; emit_rstub(false, pf);
+        rm_lit(); rstub[pf] = cb + cn; emit_rstub(false, pf);
         rstub_ld[pf] = cb + cn; emit_rstub(true, pf);
     }
     memset(stub_ldf, 0, sizeof(stub_ldf));
@@ -2134,11 +2222,11 @@ static void emit_stubs_body(void)
     }
     memset(stub_ldp, 0, sizeof(stub_ldp)); memset(stub_stp, 0, sizeof(stub_stp)); memset(stub_st0, 0, sizeof(stub_st0));
     if (gba_xlnofe2) return;
-    for (int i = 0; i < 3; i++) { stub_st0[am[i]] = cb + cn; emit_fe(0, am[i], false, false, stub_st[0][am[i]]); }
+    for (int i = 0; i < 3; i++) { rm_lit(); stub_st0[am[i]] = cb + cn; emit_fe(0, am[i], false, false, stub_st[0][am[i]]); }
     for (u32 reg = 0; reg < 2; reg++)
         for (int i = 0; i < 3; i++) {
             stub_ldp[reg][am[i]] = cb + cn; emit_fe(reg, am[i], true, true, stub_ld[1][am[i]]);
-            stub_stp[reg][am[i]] = cb + cn; emit_fe(reg, am[i], false, true, stub_st[1][am[i]]);
+            rm_lit(); stub_stp[reg][am[i]] = cb + cn; emit_fe(reg, am[i], false, true, stub_st[1][am[i]]);
         }
 }
 
@@ -2309,15 +2397,26 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 #ifdef ODSI_DEV
         jita_stats.checks++;
 #endif
-        u32 maxb;
-        const u32 *src = (const u32 *)((uintptr_t)src_ptr(g, key & ~1u, &maxb) & ~(uintptr_t)3);
-        const u32 *cp = b->src;
+        u32 maxb, pc0 = key & ~(1u | XL_CAREFUL);
         u32 nw = (b->nsrc + ((key & 2) ? 2 : 0) + 3) / 4, d = 0;
+        u32 *gw = b->src + nw, p0 = rpage(pc0), np = rpage(pc0 + b->nsrc - 1) - p0 + 1;
+        bool wg = rm_ok && !gba_xlnowg && np <= 3, same = wg;
+        if (wg)
+            for (u32 k = 0; k < np; k++) if (rpage_gen(p0 + k) != gw[k]) same = false;
+        if (same && !gba_xlwgcheck) return b;                    // no page written since: unchanged
+        const u32 *src = (const u32 *)((uintptr_t)src_ptr(g, pc0, &maxb) & ~(uintptr_t)3);
+        const u32 *cp = b->src;
         u32 i = 0;
         for (; i + 4 <= nw; i += 4)                              // 4 words per step (ldm pairs)
             d |= (src[i] ^ cp[i]) | (src[i + 1] ^ cp[i + 1]) | (src[i + 2] ^ cp[i + 2]) | (src[i + 3] ^ cp[i + 3]);
         for (; i < nw; i++) d |= src[i] ^ cp[i];
-        if (!d) return b;
+#ifdef ODSI_DEV
+        if (same && d) xl_wg_bad++;                              // XLWGCHECK: a write path without a mark
+#endif
+        if (!d) {
+            if (wg) for (u32 k = 0; k < np; k++) gw[k] = rpgen[p0 + k];   // checked now: current generations
+            return b;
+        }
         jita_stats.retrans++;                                    // code changed: translate again
     }
 #ifdef ODSI_DEV
@@ -2325,7 +2424,8 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 #endif
     ensure_room();
     g->phase = GBA_PH_TRANSL;
-    bool ok = xtranslate(g, key, b, false);
+    xl_careful = (key & XL_CAREFUL) != 0;
+    bool ok = xtranslate(g, key & ~XL_CAREFUL, b, false);
     g->phase = GBA_PH_XL;
 #ifdef ODSI_DEV
     u32 cold = cpuGetTiming() - t0;
@@ -2335,8 +2435,10 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
         arena_reset();
         b = aset(key);
         b->key = key; b->hits = XL_HOT;
-        if (!xtranslate(g, key, b, false)) { b->bad = 1; b->code = NULL; }
+        if (!xtranslate(g, key & ~XL_CAREFUL, b, false)) { b->bad = 1; b->code = NULL; }
     }
+    xl_careful = false;
+    if (b->code && (key & XL_CAREFUL)) { b->careful = 1; b->lent = NULL; }   // never a link target
     return b->code ? b : NULL;
 }
 
@@ -2408,6 +2510,20 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         u32 lim = avail - used - 1;
         if (left - tn - 1 < lim) lim = left - tn - 1;
         if (lim > CAP) lim = CAP;
+        if (b->maxc > lim && !gba_xlnocareful && !b->careful && (pc >> 24) >= 2) {
+            // Too close to the next event for the first segment: the same
+            // code with a budget check before every instruction, which stops
+            // exactly where the interpreter would (instead of interpreting
+            // up to the event).
+            u32 ev1 = jita_stats.flushes;
+            ablock_t *c = get_block(g, (pc | t) | XL_CAREFUL, false);
+            if (jita_stats.flushes != ev1) link_slot = NULL;    // code was evicted
+            if (c && c->maxc <= lim) { b = c; link_slot = NULL; jita_stats.careful++; }
+            else if (!b->code || b->key != (pc | t)) {             // b itself was evicted or replaced by that lookup
+                jita_stats.declined++;
+                break;
+            }
+        }
         if (b->maxc > lim) {
             jita_stats.declined++;
 #ifdef ODSI_DEV
@@ -2576,6 +2692,22 @@ void jita_log(void)
     }
     TRAPLOG("GBA_JITA_IO", "hit=%lu miss=%lu", (unsigned long)jita_stats.io_hit, (unsigned long)jita_stats.io_miss);
     TRAPLOG("GBA_JITA_M4A", "instructions_k=%lu", (unsigned long)(jita_stats.m4a / 1000));
+    TRAPLOG("GBA_JITA_CAREFUL", "runs=%lu", (unsigned long)jita_stats.careful);
+#ifdef ODSI_DEV
+    TRAPLOG("GBA_JITA_WG", "rm_ok=%d wg_bad=%lu", rm_ok, (unsigned long)xl_wg_bad);
+    {   // stub entry addresses (map GBA_PCS_FINE buckets to stubs)
+        char line[200]; int o = 0;
+#define SP(nm, p) o += snprintf(line + o, sizeof(line) - o, " %s=%lx", nm, (unsigned long)(uintptr_t)(p) & 0xFFFF)
+        SP("tseg", tseg_stub); SP("tk", tseg_k); SP("ta", tseg_a);
+        SP("ld0_1", stub_ld[0][1]); SP("ld1_1", stub_ld[1][1]); SP("ld1_3", stub_ld[1][3]); SP("ld1_0", stub_ld[1][0]);
+        SP("st1_1", stub_st[1][1]); SP("st1_3", stub_st[1][3]); SP("r1", rstub[1]); SP("rl1", rstub_ld[1]);
+        TRAPLOG("GBA_STUBMAP", "%s", line); o = 0;
+        SP("ldf0_0", stub_ldf[0][0]); SP("ldf2_0", stub_ldf[2][0]); SP("ldp0_3", stub_ldp[0][3]); SP("ldp1_3", stub_ldp[1][3]);
+        SP("stp0_3", stub_stp[0][3]); SP("st0_3", stub_st0[3]); SP("txin", tx_entry); SP("txout", tx_exit);
+        TRAPLOG("GBA_STUBMAP", "%s", line);
+#undef SP
+    }
+#endif
 }
 #endif
 

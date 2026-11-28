@@ -54,8 +54,30 @@ static char status_text[64] = "off";
 // (not paused for a game, not quiet): restart the console. A wedged Wi-Fi
 // stack otherwise needs a power cycle by hand (2026-11-27 night: 4 h lost).
 static uint32_t alive_ms;
-uint32_t net_wd_ms = 5 * 60 * 1000;     // DEV: NETWD s (0 = off)
+uint32_t net_wd_ms = 3 * 60 * 1000;     // DEV: NETWD s (0 = off). A rejoin after a run takes ~10 s
 static void net_alive(void) { alive_ms = tm_ms(); }
+
+// Restart the console; does not return. systemReboot() only sends a FIFO
+// request to ARM7 and returns: ask 3 times 5 s apart (main beat kept), then
+// stop the main beat: the ARM9 hang path and the ARM7 watchdog (I2C restart,
+// ODSI_WD7_S) restart the console. Unlaunch then starts boot.nds.
+static void net_reboot(void)
+{
+    BOOTLOG("NET", "state=reboot_send");
+    tm_flush();
+    systemReboot();
+    for (int i = 0; i < 3; i++) {
+        for (uint32_t t = tm_ms(); tm_ms() - t < 5000;) {
+            crash_main_beat++;
+            swiWaitForVBlank();
+        }
+        BOOTLOG("NET", "state=reboot_retry try=%d", i + 1);
+        tm_flush();
+        systemReboot();
+    }
+    while (1)
+        swiWaitForVBlank();
+}
 static net_run_cb_t run_cb;
 
 const char *net_status(void) { return status_text; }
@@ -340,19 +362,12 @@ static void handle_line(char *line)
         // reply was lost when the close came at once).
         for (uint32_t t = tm_ms(); tm_ms() - t < 300;)
             cothread_yield_irq(IRQ_VBLANK);
-        net_shutdown();
-        systemReboot();
-        // systemReboot() only sends a FIFO request to ARM7 and returns.
-        // If no reboot comes in 5 s, ask again, then stop the main beat so
-        // the watchdog escalation reboots.
-        for (int i = 0; i < 3; i++) {
-            for (uint32_t t = tm_ms(); tm_ms() - t < 5000;)
-                swiWaitForVBlank();
-            BOOTLOG("NET", "state=reboot_retry try=%d", i + 1);
-            systemReboot();
-        }
-        while (1)
-            swiWaitForVBlank();
+        // No net_shutdown() here (it stays for jumps to a new .nds, where the
+        // radio stays on): this is a hard reset (I2C), and the DSi hung once
+        // between reboot_request and the shutdown line (2026-11-27 21:07,
+        // 22 h until a power cycle): Wifi_DisableWifi/Wifi_Deinit need ARM7.
+        // No socket close either: the Mac closes its end after the reply.
+        net_reboot();
     } else if (!strcmp(line, "BYE")) {
         sendf("OK bye");
         net_close();
@@ -572,6 +587,8 @@ static void net_reinit(void)
         cothread_yield_irq(IRQ_VBLANK);
 }
 
+static bool quiet;                      // see net_set_quiet
+
 // Never give up: wait (5 s, 10 s, ... max 60 s), then scan again.
 static int assoc_fails;
 static uint32_t retry_at;
@@ -579,8 +596,10 @@ static void net_retry(const char *why)
 {
     assoc_fails++;
     uint32_t wait = 5000u * (assoc_fails < 12 ? assoc_fails : 12);
-    BOOTLOG("NET", "state=retry reason=%s try=%d wait_ms=%lu", why, assoc_fails,
-            (unsigned long)wait);
+    // wd_s / dead_s: the network watchdog state (DSi 2026-11-28: two rejoin
+    // loops of hours without a watchdog restart; this shows why next time).
+    BOOTLOG("NET", "state=retry reason=%s try=%d wait_ms=%lu wd_s=%lu dead_s=%lu quiet=%d", why, assoc_fails,
+            (unsigned long)wait, (unsigned long)(net_wd_ms / 1000), (unsigned long)((tm_ms() - alive_ms) / 1000), (int)quiet);
     snprintf(status_text, sizeof(status_text), "%s, retry %d", why, assoc_fails);
     // No Wifi_DisconnectAP(): after it, scans see 0 APs and joins fail (measured).
     retry_at = tm_ms() + wait;
@@ -589,7 +608,6 @@ static void net_retry(const char *why)
 
 // Quiet mode: no new Wi-Fi join while long SD work runs. Measured on DSi
 // (2026-11-25, twice): a join or rejoin during SD reads stopped ARM7.
-static bool quiet;
 void net_set_quiet(bool on)
 {
     quiet = on;
@@ -602,10 +620,7 @@ void net_poll(void)
     if (st == NS_LINKED) net_alive();
     if (net_wd_ms && st != NS_OFF && (st != NS_FAILED || init_failed) && !quiet && tm_ms() - alive_ms > net_wd_ms) {
         BOOTLOG("NET", "state=net_watchdog action=reboot dead_ms=%lu last_state=%d", (unsigned long)(tm_ms() - alive_ms), (int)st);
-        tm_flush();
-        net_wd_ms = 0;
-        systemReboot();                 // ARM7 restarts the console; Unlaunch starts boot.nds
-        return;
+        net_reboot();                   // does not return
     }
     switch (st) {
     case NS_RETRY:

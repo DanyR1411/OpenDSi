@@ -670,4 +670,46 @@ Why XLM4A was slower (pc samples, v4b_inl_m4a): gba_m4a_at compared its 108-byte
 | v6_rel (XLM4A + XLTSEGINL default) | **102.0** (FireRed bench 121.7) |
 | v7_dev / v7_rel (mixer code compare once per call) | 100.2 / **103.5** |
 
+### DSi, 2026-11-28 evening (Lazarus bench 12000 frames / FireRed bench 8600, all EXACT)
+| build / switch | avg fps | median | p10 | full 60 |
+|---|---|---|---|---|
+| v4_rel (careful 32) | **49.5** | 52.2 | 42.6 | 28 % |
+| v6_rel (+ XLM4A + XLTSEGINL default) | 47.4 | 50.0 | 41.5 | 24 % |
+| v6_dev | 44.9 | 48.0 | 39.5 | 22 % |
+| v6_dev XLNOM4A | 45.2 | 48.6 | 39.9 | 23 % |
+| v6_dev XLNOTSEGINL | 46.2 | 49.1 | 40.4 | 23 % |
+| FireRed v6_rel | 61.4 | 68.5 | 50.8 | 54 % |
+| v6_dev XLNOCAREFUL | 45.2 | 48.0 | 40.2 | 22 % |
+
+DSi pc samples (v6_dev XLNOM4A): ITCM 34 %, arena 36 %, main-RAM C 30 %. Hot main-RAM C per call pays I-cache misses: event_dist_full 2.3 %, gba_xl_io 1.8 %, io_write16 1.2 %, jit_resume 1.0 %, gba_set_mode 0.9 %, gba_obs_dist 0.5 %, dma_time 0.4 %; run_arm (ARM interpreter, 9.6 KB) 4.1 %. Translated blocks never go to ITCM (no xtranslate(..., true) caller), so the release build has ~3 KB of ITCM free after the stubs: v9 puts event_dist_full, jit_resume, gba_set_mode, gba_obs_dist, dma_time there (GBA_HOTREL: release only; DEV ITCM is full).
+
+melonDS got these two wrong: it showed XLM4A +7 % and XLTSEGINL +2.6 %; on the DSi they are -0.7 % and -2.9 %. melonDS does not model the cost of main-RAM code (I-cache misses: m4a_exec is 3.5 KB of main-RAM C) and code size. Rule: changes that add code or move work into main-RAM C need a DSi A/B; melonDS is only a guide for changes that remove work. Both defaults back to off (v8).
+
 v6 exactness (melonDS): both benches, games XLWGCHECK (wg_bad=0), timing, release games, coverage, ROMSLOTS 24, XLVERIFY 300 (0 mismatches), SYNCALL: all EXACT. v7: Lazarus bench, M4AVERIFY (0 bad), games XLWGCHECK: EXACT. Mac probe with the changed gba_m4a.c: Lazarus 600 9d79d50d with and without M4A.
+
+### DSi stops without a crash (2026-11-27/28): causes
+| stop | log evidence | cause |
+|---|---|---|
+| 27 Nov 11:16-19:22 (build ab_ev4) | run ends; cached rejoin `cannot_connect`, then `assoc_timeout last=Searching` every 60 s (409 tries) | the AP moved channel during the run (the router changes channel often: 1, 3, 4, 11 seen in the boot logs); the rejoin uses the cached AP record (old channel). That build was made 1 h before the network watchdog (b8909db). |
+| 27 Nov 21:07 - 28 Nov 19:10 | `state=reboot_request`, no `state=shutdown` line | hang in the REBOOT command, in net_shutdown (Wifi_DisableWifi/Wifi_Deinit need ARM7) |
+| 28 Nov 19:53 (v6_dev XLNOTSEGINL XLNOM4A) | logs still on the DSi | not known yet |
+Fixes (v10): REBOOT does no Wi-Fi shutdown before the hard (I2C) reset (the jump to a new .nds keeps it); one reboot function for REBOOT and the network watchdog: `reboot_send`, 3 retries 5 s apart (`reboot_retry`), then the main beat stops (ARM9 hang path, ARM7 watchdog). Network watchdog 3 min (was 5; a rejoin after a run takes ~10 s). Retry lines log `wd_s`, `dead_s`, `quiet`. Bench scripts read the run from TRAP.OLD if a restart came after it. A cold boot scans all channels, so the watchdog restart also cures the channel move.
+| check (melonDS) | result |
+|---|---|
+| host unreachable, no GBA run, NETWD 120 (v6_dev) | fires at dead_ms=120001 |
+| host unreachable, after a Lazarus 600-frame run with WIFIOFF ON, NETWD 120 (v6_dev) | fires 120003 ms after the resume |
+| same, v10_dev | fires 120009 ms after the resume; retry lines show wd_s=120 dead_s=0/26/108 quiet |
+| REBOOT over the link (v10_dev) | "OK reboot" reaches the Mac; reboot_request, 300 ms, reboot_send (no Wi-Fi shutdown). melonDS stops at the reset request, so the retries are DSi-only |
+
+### Where Lazarus spends its instructions and misses (Mac core, bench frames 1900-12000)
+| measure | value |
+|---|---|
+| ARM in IWRAM 0x030058c0-0x0300593f (MP2K mixer per-sample loop) | 71.5 % of all GBA instructions (other ARM IWRAM 5.5 %, Thumb ROM 21.7 %) |
+| per frame: syncs / events (EVSTAT) | 190 / 58 |
+| per frame: dma_run / IRQ entries / halts / breaks | 48.5 / 2.0 / 29.8 / 171 |
+| translated-code I-cache misses (ICSIM model, 8 KB) | 2505 per frame (~10 % of a DSi frame at ~93 cycles) |
+| GBA data D-cache misses (CSIM 4 KB) | 867 per frame; 263 with IWRAM+EWRAM in fast memory |
+
+DSi samples with the native mixer on (v6_dev, 47.9 k samples): m4a_exec (main-RAM C wrapper) 2117, gba_m4a_at (108-byte compare) 539, m4a_core2 + m4a_core ~1180; the translated mixer it replaces (stubs + arena) ~5855. The mixing is ~5x faster native; the wrapper (~59 calls per frame, ~2000 cycles each: I-cache misses) ate the gain.
+
+v11 (build `M4AFAST=1`): lean wrapper gba_m4a_fast (only the m4a_core2 case; any other case runs the translated loop, exact too), m4a_core2, m4a_head and m4a_try in the release ITCM; the loop identity from the written-page generations of its two IWRAM pages (the 108-byte compare only after a write there; XLWGCHECK counts a missed mark). Room: run_thumb at -O2 in M4AFAST builds (5036 B instead of 8028 B; ITCM C ends 0x010068f8, stubs fit). DEV: XLM4A uses the lean path (main RAM), M4AOLD the old wrapper.

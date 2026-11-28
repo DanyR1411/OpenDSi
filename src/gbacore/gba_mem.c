@@ -88,8 +88,8 @@ u32 gba_dma_slow;                       // A/B: 1 = no contiguous DMA path (per-
 // wait states, xI = 2 (4 if both are Game Pak); a Game Pak read that crosses
 // a 128 KB boundary is N again. The CPU stands still: the time is ticked, its
 // next opcode fetch is N, and Game Pak traffic empties the prefetch buffer.
-// Main RAM: once per DMA.
-__attribute__((noinline)) static void dma_time(gba_t *g, u32 s, u32 d, u32 count, bool word, int sctl)
+// Once per DMA: ITCM in release (GBA_HOTREL).
+GBA_HOTREL static void dma_time(gba_t *g, u32 s, u32 d, u32 count, bool word, int sctl)
 {
     u32 sr = (s >> 24) & 15, dr = (d >> 24) & 15;
     u32 sn = word ? g->tn32[sr] : g->tn16[sr], ss = word ? g->ts32[sr] : g->ts16[sr];
@@ -346,7 +346,7 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
 // Distance to the next change the CPU could observe by reading I/O (HBlank,
 // line end, any timer overflow). Used by the spin skip: a polling loop must
 // not jump over such a change.
-GBA_WARM u32 gba_obs_dist(gba_t *g)
+GBA_HOTREL u32 gba_obs_dist(gba_t *g)
 {
     u16 stat = IO16(g, 0x004);
     u32 d;
@@ -399,7 +399,7 @@ GBA_HOT static inline u32 hb_dist(const gba_t *g, u16 stat)
     return CYC_LINE - g->line_cycle + CYC_LINE * (LINES - 1 - g->vcount) + CYC_HDRAW;   // line 0
 }
 
-GBA_WARM GBA_SMALL static u32 event_dist_full(gba_t *g, u32 *other)   // ~60 calls per frame: main RAM
+GBA_HOTREL GBA_SMALL static u32 event_dist_full(gba_t *g, u32 *other)   // ~60 calls per frame: ITCM in release
 {
     u16 stat = IO16(g, 0x004);
     *other = 0;                                         // 0: no split (the caller recomputes in full)

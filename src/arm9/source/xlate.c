@@ -33,11 +33,11 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlcareful, gba_xltseginl = 1, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl_wg_bad;
-u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall, gba_xloldchk, gba_xlnoio, gba_xlnom4a, gba_xlm4a = 1, gba_xlnomulpair, gba_xlnotirq;
+u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl_wg_bad;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall, gba_xloldchk, gba_xlnoio, gba_xlnom4a, gba_xlm4a, gba_xlnomulpair, gba_xlnotirq;
 #else
 #define gba_xlcareful 0
-#define gba_xltseginl 1
+#define gba_xltseginl 0
 #define gba_xlnocareful 0
 #define gba_xlnowg 0
 #define gba_xlwgcheck 0
@@ -53,7 +53,11 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xloldchk 0
 #define gba_xlnoio 0
 #define gba_xlnom4a 0
-#define gba_xlm4a 1
+#ifdef ODSI_M4AFAST
+#define gba_xlm4a 1                     // v11 A/B build (M4AFAST=1): the lean mixer path in ITCM
+#else
+#define gba_xlm4a 0
+#endif
 #define gba_xlnomulpair 0
 #define gba_xlnotirq 0
 #define gba_xlramchain 0
@@ -172,6 +176,60 @@ static bool xv_journal;                 // stubs emitted with the XLVERIFY store
 extern char __itcm_end[];
 static u32 *itcm_base, itcm_words, itcm_used, itcm_stub_end;
 static u32 climit;                                       // words available at cb
+
+// Hot-code tier in DSi NWRAM (WRAM-B, 256 KB at 0x03100000, cached): a block
+// that keeps being entered is translated again there (same code). Main-RAM
+// code costs ~93 cycles per I-cache line fill; the Mac cache model gives ~2500
+// line misses per Lazarus frame. Off unless TIER=1 (release) or DEV XLTIER.
+// The tier is reset with the arena; ring eviction never touches it.
+#ifdef ODSI_TIER
+#define gba_xltier 1
+#elif defined(ODSI_DEV)
+u32 gba_xltier;
+#else
+#define gba_xltier 0
+#endif
+static u32 *tier_base, tier_words, tier_used;
+#define TIER_HITS 24                    // entries after translation before the move
+#ifndef XLB_HOST
+#include <nds/nwram.h>
+#define XMBK(n) (*(vu32 *)(0x04004040 + 4 * ((n) - 1)))
+__attribute__((target("arm"), noinline)) static void tier_mpu(void)
+{
+    // MPU region 3 (0x03000000, 8 MB) cachable for code and data (write-through);
+    // the ARM9 uses nothing else there (shared WRAM belongs to the ARM7).
+    int old = enterCriticalSection();
+    DC_FlushAll();
+    u32 c2, c2i;
+    asm volatile("mrc p15,0,%0,c2,c0,0" : "=r"(c2));
+    asm volatile("mrc p15,0,%0,c2,c0,1" : "=r"(c2i));
+    c2 |= 8; c2i |= 8;
+    asm volatile("mcr p15,0,%0,c2,c0,0" :: "r"(c2));
+    asm volatile("mcr p15,0,%0,c2,c0,1" :: "r"(c2i));
+    IC_InvalidateAll();
+    DC_InvalidateAll();
+    leaveCriticalSection(old);
+}
+static bool tier_init(void)
+{
+    if (tier_base) return true;
+    if (!isDSiMode() || !nwramIsAvailable()) return false;
+    for (int i = 0; i < 8; i++) {                       // never take a slot the ARM7 owns
+        u32 b = (XMBK(2 + i / 4) >> (8 * (i & 3))) & 0xFF;
+        if ((b & 0x80) && (b & 3) == 1) { TRAPLOG("GBA_TIER", "off=arm7_slot slot=%d mbk=%02lx", i, (unsigned long)b); return false; }
+    }
+    for (int i = 0; i < 8; i++)
+        if (nwramMapWramBSlot(i, NWRAM_B_SLOT_MASTER_ARM9, i, true) != 0) { TRAPLOG("GBA_TIER", "off=map slot=%d", i); return false; }
+    nwramSetBlockMapping(NWRAM_BLOCK_B, 0x03100000, 0x40000, NWRAM_BLOCK_IMAGE_SIZE_256K);
+    vu32 *nw = (vu32 *)0x03100000;
+    nw[0] = 0x12345678; nw[0xFFFF] = 0x9ABCDEF0;
+    if (nw[0] != 0x12345678 || nw[0xFFFF] != 0x9ABCDEF0) { TRAPLOG("GBA_TIER", "off=rw"); return false; }
+    tier_mpu();
+    tier_base = (u32 *)0x03100000; tier_words = 0x10000; tier_used = 0;
+    TRAPLOG("GBA_TIER", "on=1 base=03100000 words=%lu", (unsigned long)tier_words);
+    return true;
+}
+#endif
 
 // Drain the write buffer (code written to ITCM: not cached, but buffered).
 __attribute__((target("arm"), noinline)) static void drain_wb(void)
@@ -347,12 +405,31 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
     return (u64)d << 32 | (u32)(uintptr_t)&xl_sink;
 }
 
+#ifdef ODSI_DEV
+// DEV: which accesses leave native code (key: bit 31 store, bits 30-28 size,
+// bits 27-24 region, low bits the I/O offset). Small open table.
+static struct { u32 key, n; } iom[128];
+static __attribute__((noinline)) void iom_note(u32 a, const u32 *site)
+{
+    u32 insn = site[1];
+    if ((insn & 0xFFFFF000) == 0xE59CE000) insn = site[2];
+    u32 st = !((insn >> 20) & 1);
+    u32 sz = (insn & 0x0C000000) == 0x04000000 ? ((insn >> 22) & 1 ? 1 : 4) : ((insn & 0xF0) == 0xD0 ? 1 : 2);
+    u32 key = st << 31 | sz << 28 | (a & 0x0F000000) | ((a >> 24) == 4 ? (a & 0x3FF) : 0);
+    u32 h = (key * 2654435761u) >> 25;
+    for (u32 k = 0; k < 16; k++) {
+        u32 i = (h + k) & 127;
+        if (iom[i].key == key || !iom[i].n) { iom[i].key = key; iom[i].n++; return; }
+    }
+}
+#endif
+
 u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site);
 __attribute__((used, noinline)) u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site)
 {
     u64 r = xl_io_do(g, a, saved, site);
 #ifdef ODSI_DEV
-    if (r) jita_stats.io_hit++; else jita_stats.io_miss++;
+    if (r) jita_stats.io_hit++; else { jita_stats.io_miss++; iom_note(a, site); }
 #endif
     return r;
 }
@@ -1642,12 +1719,34 @@ static int rom_thumb(const gba_t *g, u32 pc, u16 *out, int max)
 // Records for the block: number of records (0 = first not translatable).
 // Is a one of the two entry points of the native mixer loop (gba_m4a.c)?
 // 0: no, 1: a is the outer head O, 2: a is L (O + 8).
-static __attribute__((noinline)) int m4a_head(const gba_t *g, u32 a)
+// The loop found last (outer head) and the generations of its two IWRAM
+// pages then: no page written since = the same code, no 108-byte compare
+// (v6 DSi samples: gba_m4a_at 1.1 %). jita_init forgets it.
+static u32 m4a_o, m4a_gen0, m4a_gen1;
+#ifdef ODSI_DEV
+u32 gba_m4aold;                         // DEV M4AOLD: the old wrapper m4a_exec (C loop after the assembly)
+#endif
+__attribute__((optimize("Os"))) GBA_M4AFAST static int m4a_head(const gba_t *g, u32 a)
 {
-    // On by default since the gba_m4a_at fix (memcmp one byte per step was
-    // 14 % of all time; melonDS Lazarus bench 89.6 -> 96.0). DEV XLNOM4A: off.
+    // v6 (on by default): DSi slower (DEV 44.9 on vs 45.2 off): the main-RAM
+    // wrapper cost more than the mixing. v11: lean path in the release ITCM
+    // (build M4AFAST=1); DEV XLM4A turns it on (main RAM there).
     if (!gba_xlm4a || gba_xlnom4a) return 0;
-    return gba_m4a_at(g, a) ? 1 : gba_m4a_at(g, a - 8) ? 2 : 0;
+    u32 o = a == m4a_o ? a : a - 8 == m4a_o ? a - 8 : 0;
+    if (o && rm_ok && !gba_xlnowg) {
+        bool same = rpage_gen(rpage(o)) == m4a_gen0 && rpage_gen(rpage(o + 107)) == m4a_gen1;
+#ifdef ODSI_DEV
+        if (same && gba_xlwgcheck && !gba_m4a_at(g, o)) { xl_wg_bad++; same = false; }   // a write path without a mark
+#endif
+        if (same) return o == a ? 1 : 2;
+    }
+    int at = gba_m4a_at(g, a) ? 1 : gba_m4a_at(g, a - 8) ? 2 : 0;
+    if (at && rm_ok) {
+        m4a_o = at == 1 ? a : a - 8;
+        m4a_gen0 = rpage_gen(rpage(m4a_o));
+        m4a_gen1 = rpage_gen(rpage(m4a_o + 107));
+    } else if (!at && o) m4a_o = 0;
+    return at;
 }
 
 static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src, u32 nunits, bool map)
@@ -1829,7 +1928,7 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     // 8 words of slack: after an overflow, fix-ups still patch cb[cn] (one
     // word past the last one written). At the end of ITCM that is no memory
     // (data abort, found with melonDS + GDB).
-    if (to_itcm) { cb = itcm_base + itcm_used; climit = itcm_used + 8 < itcm_words ? itcm_words - itcm_used - 8 : 0; }
+    if (to_itcm) { cb = tier_base + tier_used; climit = tier_used + 8 < tier_words ? tier_words - tier_used - 8 : 0; }   // the NWRAM tier
     else { cb = arena + aused; climit = evict_pos - aused - 8; }   // 8 words slack: live code behind evict_pos
     cn = 0; nlit = 0; ovf = false; nmiss = 0; nfwd = 0; pn = px = 0;
     // Budget segments: a check point at the block start, at labels that need
@@ -2123,9 +2222,10 @@ __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, a
     b->fixed = thumb;
     b->hits = 0;
     jita_stats.blocks++;
-    if (to_itcm) {
-        itcm_used += cn;
-        drain_wb();
+    if (to_itcm) {                                           // the NWRAM tier (cached, like the arena)
+        tier_used += cn;
+        DC_FlushRange(cb, cn * 4);
+        IC_InvalidateRange(cb, code_words * 4);
     } else {
         aused += cn;
         jita_stats.words = aused;
@@ -2238,7 +2338,8 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     aused = 0;
     memset(atab, 0, sizeof(ablock_t) << A_HASH_BITS);
     if (xg) memset(xg->xl_hot, 0, sizeof(xg->xl_hot));
-    itcm_used = itcm_stub_end;                               // ITCM blocks go too
+    itcm_used = itcm_stub_end;
+    tier_used = 0;                                           // tier blocks go too
     cb = arena; cn = 0; nlit = 0; ovf = false; climit = A_ARENA_WORDS;
     u32 cap = e_cap;
     e_cap = 4096;                                            // stubs (maybe) + shared entry/exit, one emission
@@ -2364,6 +2465,32 @@ static void ensure_room(void)
     }
 }
 
+#ifdef ODSI_DEV
+static u32 smc_full, smc_words, smc_nowg;                        // DEV: full source compares in get_block
+#endif
+// Translate a hot ring block again into the NWRAM tier (same code). Failure
+// or no room: the ring copy stays (itcm = 2: no more tries). Links to and in
+// the old copy are undone (they link again to the new one).
+__attribute__((long_call, noinline)) static void tier_move(gba_t *g, u32 key, ablock_t *b)
+{
+    if (tier_words - tier_used < BLOCK_MAX_WORDS) { b->itcm = 2; return; }
+    ablock_t old = *b;
+    const u32 *olo = old.lent ? old.lent : old.code;
+    xl_careful = (key & XL_CAREFUL) != 0;
+    u8 ph = g->phase;
+    g->phase = GBA_PH_TRANSL;
+    bool ok = xtranslate(g, key & ~XL_CAREFUL, b, true);
+    g->phase = ph;
+    xl_careful = false;
+    if (!ok || !b->code) { *b = old; b->itcm = 2; return; }
+    if (old.careful) { b->careful = 1; b->lent = NULL; }   // never a link target
+    b->mru = old.mru;                                        // set[0]: the way-use bit
+    b->key = old.key;
+    slots_evict(olo, olo + old.nwords);
+#ifdef ODSI_DEV
+    jita_stats.itcm++;
+#endif
+}
 // Block for key (pc | thumb), translated when hot; NULL if none can run.
 __attribute__((section(".itcm.text.jita"), target("arm"), noinline))
 static ablock_t *get_block(gba_t *g, u32 key, bool hot)
@@ -2395,6 +2522,7 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
     if (!b->code) {
         if (b->bad || (!hot && ++b->hits < XL_HOT)) return NULL;
     } else {
+        if (gba_xltier && tier_base && !b->itcm && ++b->hits >= TIER_HITS) tier_move(g, key, b);
         if (!b->nsrc) return b;                                  // ROM: never changes
 #ifdef ODSI_DEV
         jita_stats.checks++;
@@ -2406,6 +2534,9 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
         if (wg)
             for (u32 k = 0; k < np; k++) if (rpage_gen(p0 + k) != gw[k]) same = false;
         if (same && !gba_xlwgcheck) return b;                    // no page written since: unchanged
+#ifdef ODSI_DEV
+        smc_full++; smc_words += nw; if (!wg) smc_nowg++;        // full source compare (cost: nw words, both copies)
+#endif
         const u32 *src = (const u32 *)((uintptr_t)src_ptr(g, pc0, &maxb) & ~(uintptr_t)3);
         const u32 *cp = b->src;
         u32 i = 0;
@@ -2450,7 +2581,10 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 // The sound mixer loop (gba_m4a.c): run natively while a whole pass fits.
 // false: not that loop, or too close to the next event (then the translated
 // block: it stops exactly at the event). Main RAM (ITCM is full).
-static __attribute__((long_call, noinline)) bool m4a_try(gba_t *g, u32 *pc, u32 key, int chain, u32 *tn, u32 *tx, u32 avail, u32 left)
+#ifdef ODSI_DEV
+extern u32 gba_m4a_verify, gba_m4a_c;
+#endif
+__attribute__((optimize("Os"))) GBA_M4AFAST static bool m4a_try(gba_t *g, u32 *pc, u32 key, int chain, u32 *tn, u32 *tx, u32 avail, u32 left)
 {
     u32 used = *tn + *tx;
     if (avail <= used + 1 || left <= *tn + 1) return false;
@@ -2459,7 +2593,12 @@ static __attribute__((long_call, noinline)) bool m4a_try(gba_t *g, u32 *pc, u32 
 #ifdef ODSI_DEV
     if (gba_xlverify) return false;
 #endif
-    u32 hn, hx, npc = gba_m4a_run_at(g, *pc, at, avail - used, left - *tn, &hn, &hx);
+    u32 hn, hx, npc;
+#ifdef ODSI_DEV
+    if (gba_m4aold || gba_m4a_verify || gba_m4a_c) npc = gba_m4a_run_at(g, *pc, at, avail - used, left - *tn, &hn, &hx);
+    else
+#endif
+    npc = gba_m4a_fast(g, *pc, at, avail - used, left - *tn, &hn, &hx);
     if (!hn) return false;
     if (chain == 0) g->xl_hot[xl_slot(key)] = (u8)(xl_tag(key) << 4 | XL_RUN);
     *tn += hn;
@@ -2489,7 +2628,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
     for (int chain = 0; chain < 64; chain++) {
         u32 r = pc >> 24;
         if (r < 2 || r == 4 || r > 0xD || (r >= 5 && r <= 7)) break;
-        if (__builtin_expect(r == 3 && !t, 0) && m4a_try(g, &pc, key, chain, &tn, &tx, avail, left)) {
+        if (__builtin_expect(gba_xlm4a && r == 3 && !t, 0) && m4a_try(g, &pc, key, chain, &tn, &tx, avail, left)) {
             link_slot = NULL;
             continue;
         }
@@ -2695,7 +2834,18 @@ void jita_log(void)
         exit_n[b] = 0;
     }
     TRAPLOG("GBA_JITA_IO", "hit=%lu miss=%lu", (unsigned long)jita_stats.io_hit, (unsigned long)jita_stats.io_miss);
+    for (int k = 0; k < 16; k++) {                    // top I/O misses (exits from native code)
+        int b = -1;
+        for (int i = 0; i < 128; i++) if (iom[i].n && (b < 0 || iom[i].n > iom[b].n)) b = i;
+        if (b < 0) break;
+        u32 key = iom[b].key;
+        TRAPLOG("GBA_JITA_IOMISS", "%s%lu addr=%08lx n=%lu", key >> 31 ? "st" : "ld", (unsigned long)((key >> 28) & 7),
+                (unsigned long)(key & 0x0F0003FF), (unsigned long)iom[b].n);
+        iom[b].n = 0;
+    }
     TRAPLOG("GBA_JITA_M4A", "instructions_k=%lu", (unsigned long)(jita_stats.m4a / 1000));
+    TRAPLOG("GBA_JITA_SMC", "full=%lu words=%lu no_marks=%lu", (unsigned long)smc_full, (unsigned long)smc_words, (unsigned long)smc_nowg);
+    if (tier_base) TRAPLOG("GBA_TIER", "used_words=%lu moved=%lu", (unsigned long)tier_used, (unsigned long)jita_stats.itcm);
     TRAPLOG("GBA_JITA_CAREFUL", "runs=%lu", (unsigned long)jita_stats.careful);
 #ifdef ODSI_DEV
     TRAPLOG("GBA_JITA_WG", "rm_ok=%d wg_bad=%lu", rm_ok, (unsigned long)xl_wg_bad);
@@ -2747,6 +2897,10 @@ bool jita_init(gba_t *g)
     g->xl_io = (u32)(uintptr_t)odsi_xl_io;
 #endif
     memset(exit_pc, 0, sizeof(exit_pc)); memset(exit_n, 0, sizeof(exit_n));
+    m4a_o = 0;                                                // a new run: no known mixer loop
+#ifndef XLB_HOST
+    if (gba_xltier) tier_init();
+#endif
     if (!arena) arena = aligned_alloc(32, A_ARENA_WORDS * 4);
     if (!atab) atab = calloc(1u << A_HASH_BITS, sizeof(ablock_t));
     if (!arena || !atab) return false;

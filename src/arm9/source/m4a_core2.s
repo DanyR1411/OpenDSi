@@ -15,7 +15,11 @@
 @ ROM address 0 for this page, r10 = budget left (limit - counts; counts =
 @ instructions | cycles << 16), r11 = GBA r4 (step), r12 lr = scratch.
     .syntax unified
+#ifdef ODSI_DEV
     .section .text.m4a_core2, "ax", %progbits
+#else
+    .section .itcm.text.m4a_core2, "ax", %progbits   @ release: ITCM (as gba_m4a_fast, GBA_M4AFAST)
+#endif
     .arm
 
     .equ F_COUNT, 12*4          @ GBA r2

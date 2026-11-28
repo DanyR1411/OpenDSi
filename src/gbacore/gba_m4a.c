@@ -361,6 +361,92 @@ static u32 m4a_check(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_o
 }
 #endif
 
+#ifdef ARM9
+// Lean fast path (release: ITCM): only the m4a_core2 case of m4a_exec, same
+// code and results. When a condition fails, or after m4a_core2 stops at L,
+// nothing more runs here: the caller runs the translated loop (exact too).
+// The caller has checked the code at pc (at: 1 = outer head O, 2 = L).
+// On the DSi the main-RAM wrapper m4a_exec cost more than the mixing
+// (DSi pc samples, v6_dev: m4a_exec 4.4 %, m4a_core2 ~2.5 %).
+#if defined(ARM9) && defined(__NDS__)
+__attribute__((optimize("Os")))     // ITCM: size first (the stubs share the tail)
+#endif
+GBA_M4AFAST u32 gba_m4a_fast(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n_out, u32 *x_out)
+{
+    *n_out = 0;
+    *x_out = 0;
+    bool at_o = at == 1;
+    u32 o = at_o ? pc : pc - 8;
+    u32 r0 = g->r[0], r1 = g->r[1], r3 = g->r[3], r4 = g->r[4], r5 = g->r[5], r8 = g->r[8], r9 = g->r[9];
+    if ((r3 >> 25) != 4 || (s32)r0 != (s8)r0 || (s32)(r0 + r1) != (s8)(r0 + r1) || r9 >= 0x00800000u
+        || r4 >= 0x3F800000u || (r3 & 0xFFFF) >= 0x10000 - 4096 || left <= 64)
+        return pc;
+    u32 buf = r5 & 0x3FFFFFFF, boff = buf & 0x7FFF, code = o & 0x7FFF;
+    u32 span = (r8 & ~3u) + 0x634 + 4;
+    if ((buf >> 24) != 3 || (buf & 3) || (at_o && r5 != buf) || (s32)r8 <= 0 || r8 > 0x4000 || boff + span > 0x8000
+        || (boff < code + M4A_WORDS * 4 && code < boff + span))
+        return pc;
+    u32 po = r3 & 0x01FF0000;                           // page_for, inline (no main-RAM call)
+    const u8 *page = po + 0x10000 > g->rom_size ? NULL : g->rom ? g->rom + po : g->rom_pages[po >> 16];
+    if (!page) return pc;
+    u32 f = g->ts32[3], refill = g->tn32[3] + g->ts32[3];
+    u32 ldr = f + g->tn32[3] + 1, str = f + g->tn32[3], ldrsb = f + g->tn16[8] + 1;
+    u32 worst = 32 * f + 12 + 2 * ldrsb + 2 * str + 2 * ldr + 3 * refill;
+    u32 lim = avail > worst ? avail - worst : 0;
+    if (lim > left - 64) lim = left - 64;
+    if (lim > 0x7000) lim = 0x7000;
+    u32 cnt = 0;
+    u32 r6 = g->r[6], r7 = g->r[7];
+    if (at_o) {
+        if (lim <= 2 * ldr) return pc;
+        cnt = CNT(2, 2 * ldr);
+    }
+    const u32 lim_cnt = lim << 16;
+    if (cnt >= lim_cnt) return pc;
+    gba_rmark_host(g->ewram, g->iwram + boff, span);
+    if (at_o) {
+        r6 = *(const u32 *)&g->iwram[boff & 0x7FFC];
+        r7 = *(const u32 *)&g->iwram[(boff + 0x630) & 0x7FFC];
+    }
+    const u32 pass_beq = CNT(0, refill), pass_end = CNT(3, 3 * f + refill);
+    const u32 pass_one = CNT(8, 3 * f + 3 * f + ldrsb + f), pass_two = CNT(8, 3 * f + 2 * f + ldrsb + ldrsb + f);
+    const u32 pass_n = CNT(2, 2 * f), pass_back = CNT(0, refill);
+    const u32 pass_out = CNT(4, 2 * str + 2 * f), pass_o = CNT(2, refill + 2 * ldr);
+    const u32 pa = CNT(11, 11 * f + 3);                 // mul .. beq, MULs at m = 1
+    m4a2_t s = {
+        r0, r1, r3, r9, r6, r7, r5, g->r[10], g->r[11], (u32)(uintptr_t)page - (r3 & 0xFFFF0000u), lim_cnt - cnt, r4,
+        g->r[2], r8, g->r[12], g->r[14], (u32)(uintptr_t)g->iwram,
+        pa + pass_beq + pass_n + pass_back, pa + pass_one + pass_n + pass_back, pa + pass_two + pass_n + pass_back,
+        pa + pass_end, pass_out + pass_o - pass_back, pass_out - pass_back, 0, (r3 | 0xFFFFu) + 1,
+    };
+    u32 rc = m4a_core2(&s);
+    u32 ncnt = lim_cnt - s.rem;
+    bool moved = ncnt != cnt;
+    u32 exit_pc = o + 8;
+    int fk = FL_ENTRY;
+    bool after_load = at_o;
+    if (rc == 1) { fk = FL_END; exit_pc = o - END_OFF; after_load = false; }
+    else if (rc == 2) { fk = FL_OUTER; exit_pc = o + M4A_WORDS * 4; after_load = false; }
+    else if (moved) { fk = (s.dst >> 30) ? FL_LOOP : FL_OUTER; after_load = !(s.dst >> 30); }
+    else if (!at_o) return pc;                          // nothing ran (marks: conservative, harmless)
+    u32 n = ncnt & 0xFFFF, c = ncnt >> 16;
+    if (!n) return pc;
+    g->mem_writes += 2 * s.iters;
+    g->r[0] = s.r0; g->r[1] = s.r1; g->r[2] = s.count; g->r[3] = s.ptr; g->r[5] = s.dst;
+    g->r[6] = s.accr; g->r[7] = s.accl; g->r[8] = s.outer; g->r[9] = s.pos; g->r[12] = s.ip; g->r[14] = s.lr;
+    u32 flags = g->nzcv;
+    if (fk == FL_LOOP) flags = add_flags(s.dst - 0x40000000u, 0x40000000u);
+    else if (fk == FL_OUTER) flags = sub_flags(s.outer + 4, 4);
+    else if (fk == FL_END) flags = sub_flags(s.count + s.lr, s.lr);
+    g->nzcv = (g->nzcv & 0x0FFFFFFFu) | (flags & 0xF0000000u);
+    if (s.ptr != r3) g->pf_c = 0;                       // cartridge data: prefetch buffer lost
+    g->t_nseq = after_load;                             // fetch after a data access: N
+    *n_out = n;
+    *x_out = c - n;
+    return exit_pc;
+}
+#endif
+
 // pc already checked by the caller (at: 1 = outer head O, 2 = L): no second
 // compare of the loop code.
 u32 gba_m4a_run_at(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n_out, u32 *x_out)

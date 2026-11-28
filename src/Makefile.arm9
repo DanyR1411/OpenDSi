@@ -127,6 +127,12 @@ endif
 ifeq ($(IPROF),1)
 DEFINES		+= -DODSI_IPROF
 endif
+ifeq ($(M4AFAST),1)
+DEFINES		+= -DODSI_M4AFAST
+endif
+ifeq ($(TIER),1)
+DEFINES		+= -DODSI_TIER
+endif
 ifeq ($(XLPROF),1)
 DEFINES		+= -DXL_PROF
 endif

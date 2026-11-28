@@ -12,7 +12,19 @@
 #if defined(ARM9) && defined(__NDS__)
 #define GBA_HOT __attribute__((section(".itcm.text.gba"), target("arm"), noinline))
 #define GBA_WARM __attribute__((target("arm"), noinline))   // was hot, now rare: main RAM (ITCM space)
+// GBA_HOTREL: ITCM in the release build only. The release ITCM has ~3 KB free
+// after the stubs (the DEV tools fill it). Main-RAM code called a few times
+// per line costs ~93 cycles per I-cache line on the DSi (DSi pc samples,
+// 2026-11-28: event_dist_full 2.3 %, jit_resume, gba_set_mode ~0.9 % each).
+#ifdef ODSI_DEV
+#define GBA_HOTREL GBA_WARM
 #else
+#define GBA_HOTREL __attribute__((section(".itcm.text.gbarel"), target("arm"), noinline))
+#endif
+#define GBA_M4AFAST GBA_HOTREL      // the lean mixer path (gba_m4a_fast) and m4a_core2.s follow it
+#else
+#define GBA_HOTREL
+#define GBA_M4AFAST
 #define GBA_HOT
 #define GBA_WARM
 #endif
@@ -236,7 +248,8 @@ void gba_timer_advance(gba_t *g, int n, u32 cyc);   // one timer only (no IRQ, n
 // gba_m4a.c: the sound engine's mixer loop, run natively.
 bool gba_m4a_at(const gba_t *g, u32 o);      // the loop's outer head is at IWRAM o
 u32 gba_m4a_run(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *x);
-u32 gba_m4a_run_at(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n, u32 *x);   // at: 1 = O, 2 = L (checked)
+u32 gba_m4a_run_at(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n, u32 *x);
+u32 gba_m4a_fast(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n, u32 *x);   // ARM9: lean path, *n = 0 when not run   // at: 1 = O, 2 = L (checked)
 // Cartridge clock (g->rtc != NULL).
 void gba_rtc_reset(gba_t *g);                // from gba_reset
 void gba_eeprom_reset(void);                 // from gba_reset (save type EEPROM)

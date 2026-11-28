@@ -198,6 +198,27 @@ exact, FireRed bench exact.
 - DSi queue: v6 gate (scratchpad v6gate.sh) writes verified.txt from
   verified_plan6.txt when v6 phase 1 passes on melonDS; else the v4 plan.
   Fallback at 15:40: v4 plan if no verified.txt.
+- DSi evening (TEST_LOG "DSi, 2026-11-28 evening"): v4_rel 49.5 is the best
+  DSi build; v6 (XLM4A + XLTSEGINL on) 47.4: melonDS misjudged both (main-RAM
+  code cost). v8 = defaults back off. v9_rel = GBA_HOTREL: 5 hot main-RAM C
+  functions into the free release ITCM (stubs end 0x01007f5c, still ITCM).
+- DSi job runner: scratchpad dsi_daemon2.sh: when the DSi answers, it saves
+  the stopped session's logs (device_logs/hang_*), then runs each line of
+  dsi_jobs.txt once ("label nds autorun;lines"; fr_* = FireRed); line "STOP"
+  ends it. BENCH3 (NWRAM code speed, may hang) not queued yet: run it last.
+- DSi stops (TEST_LOG "DSi stops without a crash"): AP channel moves during a
+  run (cached rejoin fails; a cold boot scans all channels) and a hang inside
+  REBOOT's Wi-Fi shutdown. v10 = v9 + fixes: REBOOT without Wi-Fi shutdown,
+  reboot retries then ARM7 watchdog, network watchdog 3 min, wd_s/dead_s in
+  retry lines. v4w_rel = v4 (8cc82ce) + the same net.c (scratchpad worktree
+  v4w; it needs third_party/dswifi_ipv4/lib, gitignored, copied in).
+- The mixer loop is 71.5 % of all Lazarus GBA instructions (Mac PROFILE). The
+  native mixer lost on the DSi only through its main-RAM wrapper. v11_rel
+  (`make M4AFAST=1`): lean wrapper + m4a_core2 + head checks in ITCM, page
+  marks instead of the 108-byte compare, run_thumb -O2 for room.
+- Next DSi session (dsi_jobs.txt): v10_rel / v4w_rel / v11_rel pairs, BENCH3
+  (NWRAM speed: the Mac cache model says code misses cost ~10 % of a frame),
+  a v10_dev profile run (fine buckets, I/O exit histogram), FireRed v11/v10.
 - Next targets (v5 profile): mixer C wrapper m4a_exec + checks ~7.6 % (I-cache:
   3.5 KB main-RAM code per call, ~70 calls/frame); stubs 12 % (ROM byte
   loads ldf2_0 when the mixer is translated); xlate_enter 7 %; interpreter

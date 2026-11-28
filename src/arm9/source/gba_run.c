@@ -678,14 +678,15 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
         TRAPLOG("GBA_PCS_ITCM", "%s", line);
         extern u32 gbav_pc_mr[256];
         o = 0; line[0] = 0;
-        for (int i = 0; i < 256; i++)
-            if (gbav_pc_mr[i] * 50 > gbav_pc_main && o < (int)sizeof(line) - 24)
+        for (int i = 0; i < 256; i++) {                  // all buckets >= 0.25 % (several lines)
+            if (gbav_pc_mr[i] * 400 > gbav_pc_main)
                 o += snprintf(line + o, sizeof(line) - o, "%05x:%lu ", i << 10, (unsigned long)gbav_pc_mr[i]);
-        TRAPLOG("GBA_PCS_MAIN", "%s", line);
+            if (o > (int)sizeof(line) - 24 || (i == 255 && o)) { TRAPLOG("GBA_PCS_MAIN", "%s", line); o = 0; line[0] = 0; }
+        }
         extern u32 gbav_pc_fine[512];
         o = 0; line[0] = 0;
         for (int i = 0; i < 512; i++) {
-            if (gbav_pc_fine[i] * 400 > it) o += snprintf(line + o, sizeof(line) - o, "%04x:%lu ", i << 6, (unsigned long)gbav_pc_fine[i]);
+            if (gbav_pc_fine[i] * 4000 > it) o += snprintf(line + o, sizeof(line) - o, "%04x:%lu ", i << 6, (unsigned long)gbav_pc_fine[i]);
             if (o > (int)sizeof(line) - 24 || (i == 511 && o)) { TRAPLOG("GBA_PCS_FINE", "%s", line); o = 0; line[0] = 0; }
         }
     }
@@ -699,11 +700,12 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     out->stop_pc = g->stop_pc;
     out->page_misses = r.misses;
     snprintf(out->reason, sizeof(out->reason), "%s", r.user_stop ? "user_stop" : stop_name(g->stop));
+    extern u32 jita_stub_hi;
     TRAPLOG("GBA_RUN_END", "stop=%s pc=%08lx opcode=%08lx thumb=%lu text=\"%s\" frames=%lu "
             "instructions=%llu spin_skipped=%llu real_ms=%lu fps_x10=%lu mips_x10=%lu page_misses=%lu "
             "miss_ms=%lu render_ms=%lu poll_ms=%lu frame_cb_ms=%lu forced_blank_frames=%lu "
             "halt_ms=%lu halts=%lu sync_ms=%lu events=%lu state_crc=%08lx cycles=%llu "
-            "xl=%d",
+            "xl=%d itcm_stubs_end=%08lx",
             out->reason, (unsigned long)g->stop_pc, (unsigned long)g->stop_opcode,
             (unsigned long)((g->cpsr >> 5) & 1), g->stop_text, (unsigned long)g->frames,
             (unsigned long long)g->instructions, (unsigned long long)g->spin_skipped,
@@ -715,7 +717,7 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
             (unsigned long)(g->prof_halt / (BUS_CLOCK / 1000)), (unsigned long)g->prof_halts,
             (unsigned long)(g->prof_sync / (BUS_CLOCK / 1000)), (unsigned long)g->prof_events,
             (unsigned long)state_crc(g), (unsigned long long)g->cycles,
-            gba_jita_on);
+            gba_jita_on, (unsigned long)jita_stub_hi);   // 0: stubs in main RAM (slow)
 
     fclose(r.f);
     if (r.g)

@@ -186,6 +186,15 @@ void bench3_run(void)
     time_loads("main", md, 1 << 18);
     time_loads("main_hit", md, 2048);
     if (!nwramIsAvailable()) { TRAPLOG("BENCH3", "no_nwram=1"); free(mc); free(md); return; }
+    // An ARM7 crash cannot be fixed remotely: no remap if the ARM7 owns any
+    // enabled WRAM-B slot (MBK2/MBK3 byte: bit 7 enable, bits 0-1 master, 1 = ARM7).
+    for (int i = 0; i < 8; i++) {
+        u32 b = (MBK(2 + i / 4) >> (8 * (i & 3))) & 0xFF;
+        if ((b & 0x80) && (b & 3) == 1) {
+            TRAPLOG("BENCH3", "skip=arm7_owns_wram_b slot=%d mbk=%02lx", i, (unsigned long)b);
+            free(mc); free(md); return;
+        }
+    }
     // WRAM-B (8 x 32 KB) to the ARM9 at 0x03100000 (256 KB).
     int bad = 0;
     for (int i = 0; i < 8; i++) bad |= nwramMapWramBSlot(i, NWRAM_B_SLOT_MASTER_ARM9, i, true) != 0;

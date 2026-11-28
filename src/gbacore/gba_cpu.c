@@ -35,7 +35,7 @@ static int bank_of(u32 mode)
     }
 }
 
-GBA_WARM void gba_set_mode(gba_t *g, u32 mode)
+GBA_HOTREL void gba_set_mode(gba_t *g, u32 mode)
 {
     g->brk = 1;
     u32 old = g->cpsr & 0x1F;
@@ -986,6 +986,14 @@ u64 gba_iprof_cls[4];                                         // interpreted: 0 
 #define IPCAUSE(v) do { } while (0)
 #endif
 #define TCYC(n) do { u32 tc_ = (n); GBA_CYC(g, tc_); bud -= (s32)tc_; } while (0)   // n once (timing calls)
+// M4AFAST builds: the lean mixer path needs ~2.5 KB of ITCM; run_thumb at a
+// smaller optimisation level gives it (Thumb interpreter: ~1.8 % of DSi time).
+#if defined(ODSI_M4AFAST) && !defined(ODSI_DEV) && defined(ARM9)
+#ifndef ODSI_RT_OPT
+#define ODSI_RT_OPT "O2"
+#endif
+__attribute__((optimize(ODSI_RT_OPT)))
+#endif
 GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
 {
     u32 pc = st->pc, left = st->left, valid_block = st->valid_block;
@@ -1408,8 +1416,8 @@ u32 gba_jit_noresume;                   // A/B: 1 = native code only after a tak
 // block entry (no pending refill, no N flag); not with stale pipeline opcodes
 // (pipe_n) or between the two halves of a Thumb BL. Same budget rule as the
 // taken-branch hook. Returns the instructions run (*pc: where it stopped).
-// Main RAM: once per break, not per instruction (ITCM is full).
-__attribute__((noinline)) static u32 jit_resume(gba_t *g, u32 *pc, bool thumb, u32 left)
+// Once per break: ITCM in release (GBA_HOTREL), main RAM in DEV.
+GBA_HOTREL static u32 jit_resume(gba_t *g, u32 *pc, bool thumb, u32 left)
 {
     u32 a = *pc, key = thumb ? a | 1 : a;
     if (gba_jit_noresume || g->pipe_n || g->t_nseq || g->tick_pending >= g->next_event) return 0;

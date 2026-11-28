@@ -386,11 +386,11 @@ static void autorun_one(const char *line)
         extern u32 gba_ev_nosplit;
         gba_ev_nosplit = 1;
     }
-    else if (!strcmp(line, "XLTSEGINL")) {               // prefetch-credit updates inline (default)
+    else if (!strcmp(line, "XLTSEGINL")) {               // A/B: prefetch-credit updates inline (off: DSi -2.9 %, I-cache)
         extern u32 gba_xltseginl;
         gba_xltseginl = 1;
     }
-    else if (!strcmp(line, "XLNOTSEGINL")) {             // A/B: prefetch-credit updates through the helper calls (old)
+    else if (!strcmp(line, "XLNOTSEGINL")) {             // prefetch-credit updates through the helper calls (default)
         extern u32 gba_xltseginl;
         gba_xltseginl = 0;
     }
@@ -436,9 +436,17 @@ static void autorun_one(const char *line)
         extern u32 gba_xlnomulpair;
         gba_xlnomulpair = 1;
     }
-    else if (!strcmp(line, "XLM4A")) {                   // the native sound mixer loop (default)
+    else if (!strcmp(line, "XLM4A")) {                   // A/B: the native sound mixer loop (off by default: no DSi gain)
         extern u32 gba_xlm4a;
         gba_xlm4a = 1;
+    }
+    else if (!strcmp(line, "XLTIER")) {                  // A/B: hot blocks move to a DSi NWRAM code tier (WRAM-B)
+        extern u32 gba_xltier;
+        gba_xltier = 1;
+    }
+    else if (!strcmp(line, "M4AOLD")) {                  // A/B: with XLM4A, the old wrapper m4a_exec (not gba_m4a_fast)
+        extern u32 gba_m4aold;
+        gba_m4aold = 1;
     }
     else if (!strcmp(line, "XLNOM4A")) {                 // A/B: the sound mixer loop translated, not native
         extern u32 gba_xlnom4a;

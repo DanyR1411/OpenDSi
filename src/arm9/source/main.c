@@ -386,9 +386,13 @@ static void autorun_one(const char *line)
         extern u32 gba_ev_nosplit;
         gba_ev_nosplit = 1;
     }
-    else if (!strcmp(line, "XLTSEGINL")) {               // A/B: prefetch-credit updates inline (no helper call)
+    else if (!strcmp(line, "XLTSEGINL")) {               // prefetch-credit updates inline (default)
         extern u32 gba_xltseginl;
         gba_xltseginl = 1;
+    }
+    else if (!strcmp(line, "XLNOTSEGINL")) {             // A/B: prefetch-credit updates through the helper calls (old)
+        extern u32 gba_xltseginl;
+        gba_xltseginl = 0;
     }
     else if (!strcmp(line, "XLNOWG")) {                  // A/B: RAM blocks compare their source at every entry (old)
         extern u32 gba_xlnowg;
@@ -432,7 +436,7 @@ static void autorun_one(const char *line)
         extern u32 gba_xlnomulpair;
         gba_xlnomulpair = 1;
     }
-    else if (!strcmp(line, "XLM4A")) {                   // A/B: the native sound mixer loop (off by default)
+    else if (!strcmp(line, "XLM4A")) {                   // the native sound mixer loop (default)
         extern u32 gba_xlm4a;
         gba_xlm4a = 1;
     }

@@ -236,6 +236,7 @@ void gba_timer_advance(gba_t *g, int n, u32 cyc);   // one timer only (no IRQ, n
 // gba_m4a.c: the sound engine's mixer loop, run natively.
 bool gba_m4a_at(const gba_t *g, u32 o);      // the loop's outer head is at IWRAM o
 u32 gba_m4a_run(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *x);
+u32 gba_m4a_run_at(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n, u32 *x);   // at: 1 = O, 2 = L (checked)
 // Cartridge clock (g->rtc != NULL).
 void gba_rtc_reset(gba_t *g);                // from gba_reset
 void gba_eeprom_reset(void);                 // from gba_reset (save type EEPROM)

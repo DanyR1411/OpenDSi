@@ -665,3 +665,9 @@ melonDS as a speed proxy: on the 5 DSi A/B builds of 2026-11-27 night it ranks 4
 v4 exactness (melonDS, v4_dev/v4_rel): games XLWGCHECK XLM4A, default games, ROMSLOTS, XLVERIFY (SECS 600), timing, coverage, release games, both benches: all EXACT, wg_bad=0. SYNCALL Unbound 900: no result at SECS 150 (timeout); rerun at SECS 900: EXACT.
 
 Why XLM4A was slower (pc samples, v4b_inl_m4a): gba_m4a_at compared its 108-byte copy of the loop with libc memcmp, one byte per step, on every call: 14 % of all samples (bucket 0x02032c00: memcmp and the IRQ-enable point after it). Fix: word compare (v5).
+| v5_dev XLM4A (memcmp fix) | **96.0** (+7 % over the mixer translated) |
+| v5_dev XLM4A XLTSEGINL | 98.8 |
+| v6_rel (XLM4A + XLTSEGINL default) | **102.0** (FireRed bench 121.7) |
+| v7_dev / v7_rel (mixer code compare once per call) | 100.2 / **103.5** |
+
+v6 exactness (melonDS): both benches, games XLWGCHECK (wg_bad=0), timing, release games, coverage, ROMSLOTS 24, XLVERIFY 300 (0 mismatches), SYNCALL: all EXACT. v7: Lazarus bench, M4AVERIFY (0 bad), games XLWGCHECK: EXACT. Mac probe with the changed gba_m4a.c: Lazarus 600 9d79d50d with and without M4A.

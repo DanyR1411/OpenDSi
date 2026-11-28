@@ -33,11 +33,11 @@
 #include "telemetry.h"
 #ifdef ODSI_DEV
 extern u32 gba_xldump;
-u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl_wg_bad;
-u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall, gba_xloldchk, gba_xlnoio, gba_xlnom4a, gba_xlm4a, gba_xlnomulpair, gba_xlnotirq;
+u32 gba_xlcareful, gba_xltseginl = 1, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl_wg_bad;
+u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall, gba_xloldchk, gba_xlnoio, gba_xlnom4a, gba_xlm4a = 1, gba_xlnomulpair, gba_xlnotirq;
 #else
 #define gba_xlcareful 0
-#define gba_xltseginl 0
+#define gba_xltseginl 1
 #define gba_xlnocareful 0
 #define gba_xlnowg 0
 #define gba_xlwgcheck 0
@@ -53,7 +53,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xloldchk 0
 #define gba_xlnoio 0
 #define gba_xlnom4a 0
-#define gba_xlm4a 0
+#define gba_xlm4a 1
 #define gba_xlnomulpair 0
 #define gba_xlnotirq 0
 #define gba_xlramchain 0
@@ -1641,11 +1641,13 @@ static int rom_thumb(const gba_t *g, u32 pc, u16 *out, int max)
 
 // Records for the block: number of records (0 = first not translatable).
 // Is a one of the two entry points of the native mixer loop (gba_m4a.c)?
-static __attribute__((noinline)) bool m4a_head(const gba_t *g, u32 a)
+// 0: no, 1: a is the outer head O, 2: a is L (O + 8).
+static __attribute__((noinline)) int m4a_head(const gba_t *g, u32 a)
 {
-    // Off by default: on the DSi it was slower than the translated loop
-    // (Lazarus bench 44.3 vs 45.9 fps, TEST_LOG). DEV XLM4A turns it on.
-    return gba_xlm4a && !gba_xlnom4a && (gba_m4a_at(g, a) || gba_m4a_at(g, a - 8));
+    // On by default since the gba_m4a_at fix (memcmp one byte per step was
+    // 14 % of all time; melonDS Lazarus bench 89.6 -> 96.0). DEV XLNOM4A: off.
+    if (!gba_xlm4a || gba_xlnom4a) return 0;
+    return gba_m4a_at(g, a) ? 1 : gba_m4a_at(g, a - 8) ? 2 : 0;
 }
 
 static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src, u32 nunits, bool map)
@@ -2451,11 +2453,13 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 static __attribute__((long_call, noinline)) bool m4a_try(gba_t *g, u32 *pc, u32 key, int chain, u32 *tn, u32 *tx, u32 avail, u32 left)
 {
     u32 used = *tn + *tx;
-    if (!m4a_head(g, *pc) || avail <= used + 1 || left <= *tn + 1) return false;
+    if (avail <= used + 1 || left <= *tn + 1) return false;
+    int at = m4a_head(g, *pc);
+    if (!at) return false;
 #ifdef ODSI_DEV
     if (gba_xlverify) return false;
 #endif
-    u32 hn, hx, npc = gba_m4a_run(g, *pc, avail - used, left - *tn, &hn, &hx);
+    u32 hn, hx, npc = gba_m4a_run_at(g, *pc, at, avail - used, left - *tn, &hn, &hx);
     if (!hn) return false;
     if (chain == 0) g->xl_hot[xl_slot(key)] = (u8)(xl_tag(key) << 4 | XL_RUN);
     *tn += hn;

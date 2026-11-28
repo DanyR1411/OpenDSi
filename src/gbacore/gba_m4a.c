@@ -49,7 +49,11 @@ bool gba_m4a_at(const gba_t *g, u32 o)
     if (off + M4A_WORDS * 4 > 0x8000 || off < END_OFF) return false;
     const u32 *p = (const u32 *)&g->iwram[off];
     if (p[0] != 0xE5956000u) return false;              // ldr r6,[r5]
-    if (m4a_seen && !memcmp(p, m4a_copy, sizeof(m4a_copy))) return true;
+    if (m4a_seen) {                                     // word compare (libc memcmp: one byte per step)
+        u32 d = 0;
+        for (int i = 0; i < M4A_WORDS; i++) d |= p[i] ^ m4a_copy[i];
+        if (!d) return true;
+    }
     if (crc32_words(p, M4A_WORDS) != M4A_CRC) return false;
     memcpy(m4a_copy, p, sizeof(m4a_copy));
     m4a_seen = true;
@@ -122,14 +126,16 @@ u32 gba_m4a_c, gba_m4a_verify, gba_m4a_v1;   // DEV: C only / compare assembly w
 #ifdef ARM9
 __attribute__((target("arm"), noinline))
 #endif
-static u32 m4a_exec(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_out, bool use_asm)
+// at: 1 = pc is the outer head O, 2 = pc is L (both checked by the caller),
+// 0 = not checked yet.
+static u32 m4a_exec(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_out, bool use_asm, int at)
 {
     (void)use_asm;
     *n_out = 0;
     *x_out = 0;
-    bool at_o = gba_m4a_at(g, pc);
+    bool at_o = at ? at == 1 : gba_m4a_at(g, pc);
     u32 o = at_o ? pc : pc - 8;
-    if (!at_o && !gba_m4a_at(g, o)) return pc;
+    if (!at && !at_o && !gba_m4a_at(g, o)) return pc;
 
     // Costs (code in IWRAM: no prefetch, N = S). cnt counts instructions in
     // bits 0-15 and cycles in bits 16-31.
@@ -331,17 +337,17 @@ static u32 m4a_check(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_o
 {
     u32 r5 = g->r[5] & 0x3FFFFFFF, off = r5 & 0x7FFC, len = (g->r[8] & ~3u) + 0x638;
     if ((r5 >> 24) != 3 || g->r[8] > 0x4000 || off + len > 0x8000)
-        return m4a_exec(g, pc, avail, left, n_out, x_out, false);
+        return m4a_exec(g, pc, avail, left, n_out, x_out, false, 0);
     u32 reg0[16], nz0 = g->nzcv, mw0 = g->mem_writes; u8 pf0 = g->pf_c, ns0 = g->t_nseq;
     memcpy(reg0, g->r, sizeof(reg0));
     memcpy(vbuf0, g->iwram + off, len);
-    u32 an, ax, apc = m4a_exec(g, pc, avail, left, &an, &ax, true);
+    u32 an, ax, apc = m4a_exec(g, pc, avail, left, &an, &ax, true, 0);
     u32 reg1[16], nz1 = g->nzcv, mw1 = g->mem_writes; u8 pf1 = g->pf_c, ns1 = g->t_nseq;
     memcpy(reg1, g->r, sizeof(reg1));
     memcpy(vbuf1, g->iwram + off, len);
     memcpy(g->r, reg0, sizeof(reg0)); g->nzcv = nz0; g->mem_writes = mw0; g->pf_c = pf0; g->t_nseq = ns0;
     memcpy(g->iwram + off, vbuf0, len);
-    u32 npc = m4a_exec(g, pc, avail, left, n_out, x_out, false);
+    u32 npc = m4a_exec(g, pc, avail, left, n_out, x_out, false, 0);
     m4a_checks++;
     bool bad = npc != apc || *n_out != an || *x_out != ax || g->nzcv != nz1 || g->pf_c != pf1 || g->t_nseq != ns1
                || g->mem_writes != mw1 || memcmp(g->r, reg1, sizeof(reg1)) || memcmp(g->iwram + off, vbuf1, len);
@@ -355,14 +361,28 @@ static u32 m4a_check(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_o
 }
 #endif
 
+// pc already checked by the caller (at: 1 = outer head O, 2 = L): no second
+// compare of the loop code.
+u32 gba_m4a_run_at(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n_out, u32 *x_out)
+{
+#if defined(ARM9) && defined(ODSI_DEV)
+    if (gba_m4a_verify || gba_m4a_c) return gba_m4a_run(g, pc, avail, left, n_out, x_out);
+#endif
+#ifdef ARM9
+    return m4a_exec(g, pc, avail, left, n_out, x_out, true, at);
+#else
+    return m4a_exec(g, pc, avail, left, n_out, x_out, false, at);
+#endif
+}
+
 u32 gba_m4a_run(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_out)
 {
 #if defined(ARM9) && defined(ODSI_DEV)
     if (gba_m4a_verify) return m4a_check(g, pc, avail, left, n_out, x_out);
 #endif
 #ifdef ARM9
-    return m4a_exec(g, pc, avail, left, n_out, x_out, !gba_m4a_c);
+    return m4a_exec(g, pc, avail, left, n_out, x_out, !gba_m4a_c, 0);
 #else
-    return m4a_exec(g, pc, avail, left, n_out, x_out, false);
+    return m4a_exec(g, pc, avail, left, n_out, x_out, false, 0);
 #endif
 }

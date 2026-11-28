@@ -186,6 +186,23 @@ exact, FireRed bench exact.
   logs, then runs the lines of scratchpad/verified.txt (written when melonDS
   passes; plan in verified_plan.txt, NWRAM BENCH3 last: it maps WRAM-B).
 
+## Day 2026-11-28 (DSi power cycle expected after 15:00, once)
+- v4 (commit 8cc82ce): careful copies limited to 32 instructions, on by
+  default. melonDS Lazarus 89.6 dev / 92.5 release, all exact.
+- Big find: gba_m4a_at used libc memcmp (one byte per step) on 108 bytes at
+  every mixer call: 14 % of all samples. Word compare: mixer fast path
+  84.9 -> 96.0. v6 = that fix + XLM4A and XLTSEGINL on by default (DEV
+  switches XLNOM4A / XLNOTSEGINL turn them off): DEV 98.8 (v5 run).
+- v7: the mixer code compare once per call (xlate m4a_head passes O/L to
+  gba_m4a_run_at), not two or three times.
+- DSi queue: v6 gate (scratchpad v6gate.sh) writes verified.txt from
+  verified_plan6.txt when v6 phase 1 passes on melonDS; else the v4 plan.
+  Fallback at 15:40: v4 plan if no verified.txt.
+- Next targets (v5 profile): mixer C wrapper m4a_exec + checks ~7.6 % (I-cache:
+  3.5 KB main-RAM code per call, ~70 calls/frame); stubs 12 % (ROM byte
+  loads ldf2_0 when the mixer is translated); xlate_enter 7 %; interpreter
+  15 % (bx veneers at 03005950/03005757, short Thumb blocks, mrs/msr IRQ code).
+
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM
   blocks with the SMC range check), fewer stub calls.

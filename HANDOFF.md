@@ -253,8 +253,12 @@ shows a gain), rerun the melonDS gate on the default build, commit, merge.
   conditional branch (030056d5 63 k, 0821d939 41 k) are refused (why=8).
 - I/O exits left (266 k): DMA3CNT start, KEYINPUT, BG scroll stores (need the
   video line), DISPCNT loads.
-- 1.42 M of 3.27 M native runs leave through a link slot (unlinked or
-  dynamic exits): check which (exit pc histogram with a real counter).
+- Done in v16: dynamic exits through a shared table (re-links 906 k -> 35 k).
+- Chain targets in a full 2-way set never get a block from chain lookups
+  (080045f9: 26.8 k "no block"): a small pending-key counter could let a
+  warm chain target displace the LRU way.
+- Thumb BX ends via the interpreter's taken-branch path (thumb_done): a
+  native state switch must copy that refill timing exactly (study first).
 
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM

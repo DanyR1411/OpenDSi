@@ -364,12 +364,6 @@ static void autorun_one(const char *line)
         extern u32 gba_romslots;
         gba_romslots = (u32)atoi(line + 9);
     }
-    else if (!strncmp(line, "PCWIN ", 6)) {             // sample the pc only in GBA frames [lo, hi)
-        extern uint32_t gbav_pc_lo, gbav_pc_hi;
-        gbav_pc_lo = (uint32_t)strtoul(line + 6, NULL, 10);
-        const char *sp = strchr(line + 6, ' ');
-        gbav_pc_hi = sp ? (uint32_t)strtoul(sp + 1, NULL, 10) : 0;
-    }
     else if (!strcmp(line, "NOTSKIP")) {                 // A/B: timer delay loops run every pass
         extern u32 gba_spin_notimer;
         gba_spin_notimer = 1;
@@ -578,6 +572,12 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "JITA ON"))
         gba_jita_on = true;
 #endif
+    else if (!strncmp(line, "PCWIN ", 6)) {             // sample the pc only in GBA frames [lo, hi) (release builds too)
+        extern uint32_t gbav_pc_lo, gbav_pc_hi;
+        gbav_pc_lo = (uint32_t)strtoul(line + 6, NULL, 10);
+        const char *sp = strchr(line + 6, ' ');
+        gbav_pc_hi = sp ? (uint32_t)strtoul(sp + 1, NULL, 10) : 0;
+    }
     else if (!strncmp(line, "KEYS ", 5)) {               // scripted buttons (benchmarks; release builds too)
         static char ks[256];
         snprintf(ks, sizeof(ks), "%s", line + 5);

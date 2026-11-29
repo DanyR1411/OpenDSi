@@ -1,4 +1,25 @@
-# OpenDSi handoff (2026-11-29, branch `timing`)
+# OpenDSi handoff (2026-11-30, branch `timing`)
+
+## Latest (2026-11-30): romhack workloads, v45
+- HEAD release = v45 (Thumb `mov/add pc, rm` translated: switch tables).
+  melonDS: all 7 games EXACT, Radical Red 1500 EXACT, FRLG+ 8600 EXACT.
+  DSi offline since 2026-11-29 ~20:40 (needs a power cycle); v45 not yet
+  measured on the DSi. Frozen: device_logs/frozen/v45_{rel,dev}.{nds,elf}.
+- Stress ROM `src/tools/stressrom` (own code): 8 phases x 600 frames
+  (logic, mixer, self-patching mixer, calls, HBlank IRQ, DMA, Flash, all);
+  Mac ref 4800 frames 509f404e. `mkplan.py in out N` = single-workload ROM.
+  Per-phase fps: scratchpad stressphases.py over TRAP.LOG GBA_FRAME lines.
+  Weak phases (melonDS v45): HBlank IRQ 21.9, Flash 12.1 (5x slower than a
+  GBA), calls 13.8 (micro-benchmark; real games switch 8-66 times a frame).
+- Hacks: `src/tools/romhack_patch.py patch base out` (IPS/UPS/BPS, CRC
+  checks). Radical Red 4.1 + FRLG+ from the user's FireRed v1.0 in
+  TEST_ROMS/hacks (gitignored); on the melonDS SD as rred.gba, frlgplus.gba.
+  Bench = frbench keys, 8600 frames: refs Radical Red 223203a2, FRLG+ a2f375fe.
+- melonDS SD image is sized from emu/sd (FolderSync): a new large ROM may
+  not fit -> move old files out (emu/old_sd/) and delete emu/dsi/dsisd.bin*.
+  Use 8.3-safe short names in emu/sd/roms/gba.
+- Known display gap: gba_video.c keeps register state per frame, so per-line
+  effects (HBlank scroll/window effects) are not shown yet.
 
 ## Goal
 Stable 60 fps GBA emulation on a real Nintendo DSi with **exact** results:

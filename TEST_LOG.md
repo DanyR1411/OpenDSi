@@ -853,3 +853,11 @@ v42: saved translations of changing blocks (128-entry table, arena code only; sw
 | Monomyth bench | 12.6 | 20.9 | **35.8** (median 33.4) |
 | Lazarus bench | 64.5 | 64.2 | 63.7 |
 melonDS v42 release: iotest, Unbound 900, Monomyth 900, Lazarus 600, FireRed 300 EXACT. Unbound (v42) phases: interpreter 31 %, native 42 %, dispatcher 16 %; interpreter phase: run_arm 52 %, run_thumb 16 %.
+v43 (A/B): AMAX 128 (blocks up to 128 instructions) made Unbound slower (DEV interpreter 80 %): back to 64. Kept: a translation that overflows the per-block caps (1,100 words, 128 literals, misses) is retried with half the records (before: false, then an arena reset and the block refused).
+Unbound DEV counters (v42, 1,800 frames): 720,605 of 849,151 dispatcher calls ended at "no block"; new DEV histogram XL_NOBLOCK (4,096 keys): 614,968 of them at 03006314, refused with reason 9 (self-modifying). Its code does not change: the block ended with `b 0x3006404` (0x03006354), and the scan went on past an unconditional forward branch because the branch's own target counted as "code may continue", so it took the next word, a counter that changes every frame, as an instruction. Every change was a new source: 8 translations, then the interpreter.
+v44: an unconditional block end stops the scan unless an EARLIER branch jumps past it (conditional forward branches still extend the block; DEV XLNOFWDSTOP = old rule). Unbound 1,800 frames (DEV): interpreter 45 % -> 19 %, dispatcher calls 849 k -> 231 k, "no block" 720 k -> 83 k, EXACT. melonDS release: all 7 games EXACT.
+| DSi (EXACT) | v42 | v44 |
+|---|---|---|
+| Unbound | 36.7 | **41.7** (median 40.0) |
+| Monomyth | 35.8 | 36.0 |
+| Lazarus | 63.7 | **64.7** (median 67.3) |

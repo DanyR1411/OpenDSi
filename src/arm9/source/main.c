@@ -332,6 +332,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlnotime;
         gba_xlnotime = 1;
     }
+    else if (!strcmp(line, "XLNOFWDSTOP")) {             // A/B: old scan rule past unconditional forward branches
+        extern u32 gba_xlnofwdstop;
+        gba_xlnofwdstop = 1;
+    }
     else if (!strcmp(line, "XLNOVAR")) {                 // A/B: no saved translations of changing blocks (old)
         extern u32 gba_xlnovar;
         gba_xlnovar = 1;

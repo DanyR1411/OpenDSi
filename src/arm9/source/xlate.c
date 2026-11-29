@@ -37,6 +37,7 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlnofwdstop;                    // A/B XLNOFWDSTOP: an unconditional forward branch's own target keeps the scan going (old)
 u32 gba_xlnovar;                        // A/B XLNOVAR: no saved translations of changing blocks (old)
 u32 gba_xlsmcnative;                    // A/B XLSMCNATIVE: always translate changed code again (old)
 u32 gba_xlnotkn;                        // A/B XLNOTKN: no per-K credit helpers in the tier (old: mov + bl tseg_k)
@@ -75,6 +76,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnotkn 0
 #define gba_xlsmcnative 0
 #define gba_xlnovar 0
+#define gba_xlnofwdstop 0
 #define gba_xlnomrs 1                  // v35 DSi: MRS native gave 62.8 fps vs 63.0 (IRQ handler not a cost): off
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -116,7 +118,7 @@ _Static_assert(offsetof(gba_t, rom_size) < 4096 && offsetof(gba_t, iwram) < 4096
 #define RC 10                          // counts
 #define RG 12                          // g
 #define NOMAP 0xFF
-#define AMAX 64                        // GBA instructions per block
+#define AMAX 64                        // GBA instructions per block (v43 A/B: 128 made Unbound slower)
 #define A_ARENA_WORDS (512 * 1024)     // 2 MB: timing code + budget checks made blocks bigger (1 MB: 2,345 evictions on Lazarus)
 #define A_HASH_BITS 13                  // 8K blocks (2K: collisions -> 102k retranslations)
 // XL_PROF: per-run timing and exit histogram (costs ~150 cycles per run; off).
@@ -325,15 +327,17 @@ static struct { u32 at, val; } lit[128];
 static int nlit;
 
 static u32 e_cap = 1100;                // words per block (stubs: more, see emit_stubs)
+static bool ovf_cap;                    // the overflow came from the per-block caps (e_cap, literals, misses), not the room
+static int xl_nmax = AMAX;              // records per block now (halved for a retry after a cap overflow)
 static void E(u32 w)
 {
-    if (cn >= climit || cn >= e_cap) { ovf = true; return; }
+    if (cn >= climit || cn >= e_cap) { ovf = true; if (cn < climit) ovf_cap = true; return; }
     cb[cn++] = w;
 }
 
 static void ldr_const(u32 cond, u32 rd, u32 val)
 {
-    if (nlit >= 128) { ovf = true; return; }
+    if (nlit >= 128) { ovf = true; ovf_cap = true; return; }
     lit[nlit].at = cn; lit[nlit].val = val; nlit++;
     E((cond << 28) | 0x059F0000 | (rd << 12));
 }
@@ -1375,7 +1379,7 @@ static void exit_to(u32 cond, u32 pc)   // counts must be flushed
 
 static void add_miss(u32 pc)            // the next word: branch to the miss exit
 {
-    if (nmiss >= 3 * AMAX) { ovf = true; return; }
+    if (nmiss >= 3 * AMAX) { ovf = true; ovf_cap = true; return; }
     miss[nmiss].at = cn; miss[nmiss].pc = pc; miss[nmiss].n = pn; miss[nmiss].x = px; nmiss++;
     E(0);
 }
@@ -1959,7 +1963,7 @@ GBA_NW static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const vo
     int nr = 0;
     u32 maxfwd = start;
     u32 i = 0;
-    while (i < nunits && nr < AMAX) {
+    while (i < nunits && nr < xl_nmax) {
         rec_t *r = &rec[nr];
         int k;
         if (!thumb && !rom && i && m4a_head(g, start + 4 * i)) break;   // the native mixer loop starts here
@@ -1968,10 +1972,17 @@ GBA_NW static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const vo
         if (k == K_NO) break;
         nr++;
         i += r->n;
-        if (k == K_B && r->aux > r->pc && r->aux > maxfwd) maxfwd = r->aux;
         bool term = (k == K_B && (r->op >> 28) == 0xE) || k == K_BL || k == K_BX ||
                     (k == K_POP && ((r->op >> 24) & 1));
-        if (term && maxfwd <= r->pc) break;
+        // Past a block end only to reach code an EARLIER branch jumps to: an
+        // unconditional branch's own target does not count (the words after
+        // it may be data: Unbound's mixer has a counter there that changes
+        // every frame, so its block kept changing and went to the interpreter).
+        if (term && (maxfwd <= r->pc || gba_xlnofwdstop)) {
+            if (k == K_B && r->aux > r->pc && r->aux > maxfwd && gba_xlnofwdstop) maxfwd = r->aux;
+            if (maxfwd <= r->pc) break;
+        }
+        if (k == K_B && r->aux > r->pc && r->aux > maxfwd && !(term && !gba_xlnofwdstop)) maxfwd = r->aux;
     }
     return nr;
 }
@@ -2143,7 +2154,7 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
     // (data abort, found with melonDS + GDB).
     if (to_itcm) { cb = tier_base + tier_used; climit = tier_used + 8 < tier_words ? tier_words - tier_used - 8 : 0; }   // the NWRAM tier
     else { cb = arena + aused; climit = evict_pos - aused - 8; }   // 8 words slack: live code behind evict_pos
-    cn = 0; nlit = 0; ovf = false; nmiss = 0; nfwd = 0; pn = px = 0;
+    cn = 0; nlit = 0; ovf = false; ovf_cap = false; nmiss = 0; nfwd = 0; pn = px = 0;
     // Budget segments: a check point at the block start, at labels that need
     // one and whenever the worst case since the last one would pass XL_SEG
     // cycles. A check exits (before the record, exact) if used + segment
@@ -2425,6 +2436,13 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         u32 p0 = rpage(start), p1 = rpage(end - 1);
         for (u32 k = 0; k < 3; k++) E(p0 + k <= p1 ? rpage_gen(p0 + k) : 0);   // page generations
     }
+    if (ovf && ovf_cap && nr > 16) {             // too big for one block: half the records (else: arena reset, then refused)
+        int keep = xl_nmax;
+        xl_nmax = nr / 2;
+        bool r = xtranslate(g, key, b, to_itcm);
+        xl_nmax = keep;
+        return r;
+    }
     if (ovf || maxc >= CAP) return false;
 #ifdef ODSI_DEV
     static int xld_n;
@@ -2636,6 +2654,16 @@ static inline __attribute__((always_inline)) void xw_note(u32 key, int kind)
         }
     }
 }
+// DEV: chain ends at "no block", by key and reason (0 new/counting, 1 bad, 2 set full).
+static struct { u32 key, n; u8 why; } nbw[4096];
+static void nb_note(u32 key, u8 why)
+{
+    u32 h = (key * 2654435761u) >> 20;
+    for (u32 k = 0; k < 16; k++) {
+        u32 i = (h + k) & 4095;
+        if (nbw[i].key == key || !nbw[i].key) { nbw[i].key = key; nbw[i].n++; nbw[i].why = why; return; }
+    }
+}
 // DEV: which blocks are translated again because their source changed.
 static struct { u32 key, n, words; } rtw[256];
 static void rt_note(u32 key, u32 nw)
@@ -2656,7 +2684,15 @@ void jita_why_log(void)
         rtw[bi].n = 0;
     }
     memset(rtw, 0, sizeof(rtw));
-    for (int t = 0; t < 10; t++) {
+    for (int t2 = 0; t2 < 12; t2++) {
+        u32 best = 0, bi = 0;
+        for (u32 i = 0; i < 4096; i++) if (nbw[i].n > best) { best = nbw[i].n; bi = i; }
+        if (!best) break;
+        TRAPLOG("XL_NOBLOCK", "key=%08lx n=%lu why=%u", (unsigned long)nbw[bi].key, (unsigned long)nbw[bi].n, nbw[bi].why);
+        nbw[bi].n = 0;
+    }
+    memset(nbw, 0, sizeof(nbw));
+    for (int t = 0; t < 30; t++) {
         u32 best = 0, bi = 0;
         for (u32 i = 0; i < XW_N; i++) { u32 v = xw[i].decl + xw[i].none + xw[i].bad; if (v > best) { best = v; bi = i; } }
         if (!best) break;
@@ -3054,7 +3090,12 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
                 *c = (u8)(tg | ((e && e->bad) ? XL_NEVER : 1));   // 1: count again (page not loaded)
             }
         }
-        if (!b) { XE(2); break; }
+        if (!b) {
+#ifdef ODSI_DEV
+            { ablock_t *s = aset(pc | t), *e = afind(pc | t); nb_note(pc | t, e ? e->bad : (s[0].code && s[1].code ? 100 : 0)); }
+#endif
+            XE(2); break;
+        }
         u32 used = tn + tx;
         if (avail < used + 2 || left < tn + 2) { jita_stats.declined++; XE(3); break; }
         u32 lim = avail - used - 1;

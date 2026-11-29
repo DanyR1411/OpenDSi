@@ -792,3 +792,7 @@ Own linker files (src/arm9/ld/odsi_arm9.{mem,ld,specs}: BlocksDS ds_arm9 files +
 | v20 | 57.9 | 60.7 | 49.5 | 57 % | 23.9 s | 17.0 s |
 | **v22** | **60.8** | **63.5** | **51.1** | **66 %** | **18.5 s** | 15.0 s |
 melonDS (v22_rel): iotest and Lazarus 600 EXACT, GBA_NWCODE ok=1.
+v23 (v22 + NWRAM pc buckets) DSi 60.4 fps; v24 (+ PCWIN in release) 60.7, EXACT (code-layout noise ~0.5 fps).
+Release profile, gameplay frames 4,500-10,400 (v24, 18,316 samples): phases native 48 %, dispatcher (xl) 17 %, interpreter 15 %, sync 6 %, halt 4 %, frame 4 %, translation 3 %. Places: ITCM 44 % (stubs 16 %, m4a_core2 5.6 %, run_thumb 3.5 %, get_block 3.4 %, xlate_enter 3.4 %, gba_tick 2.4 %), arena 18 %, tier 12 %, main RAM 16 % (xtranslate + scan 2.2 %, gba_m4a_at 0.7 %, psg_send 0.5 %), NWRAM 10 % (run_arm 4.5 %, gbav_present 2.1 %). Hot main-RAM buckets (whole bench): rpage/rpage_gen (get_block's page checks) 1.6 %, gba_m4a_at + sub_flags 1.9 %, psg_send + gbaa_sample 1.2 %, interpreter helpers (cond_ok, set_nz, rd/wr) ~1.3 %, memcpy 1.1 %, scan/xtranslate ~2 %.
+v25: those to NWRAM (GBA_NW; 34 KB there now), rpage/rpage_gen to the release ITCM (ITCM ends 0x01006928, stubs end 0x01007de4). DSi Lazarus bench **61.4 fps** (median 64.0, p10 51.9, full 60 68 %), EXACT; time lost 17.8 s.
+melonDS gate (v22_rel): all 7 games EXACT, GBA_NWCODE ok=1.

@@ -127,9 +127,16 @@ static bool xl_careful;                 // xtranslate: emit a check point at eve
 // generation of each of its pages (up to 3, words after its source copy); it
 // is unchanged while no page was written since (no source compare needed).
 static u32 rpgen[GBA_RPAGES];
+// Their out-of-line copies (get_block's page checks) were hot in main RAM
+// (DSi release pc samples, 1.6 %): ITCM in release (the DEV ITCM is full).
+#ifdef ODSI_DEV
+#define XL_ITCM_SMALL
+#else
+#define XL_ITCM_SMALL __attribute__((section(".itcm.text.xlsmall")))
+#endif
 static bool rm_ok;                      // translated stores mark pages (stubs emitted with marks)
-static inline u32 rpage(u32 a) { return (a >> 24) == 2 ? (a & 0x3FFFF) >> 8 : (GBA_EWRAM_SIZE >> 8) + ((a & 0x7FFF) >> 8); }
-static inline u32 rpage_gen(u32 p)
+XL_ITCM_SMALL static inline u32 rpage(u32 a) { return (a >> 24) == 2 ? (a & 0x3FFFF) >> 8 : (GBA_EWRAM_SIZE >> 8) + ((a & 0x7FFF) >> 8); }
+XL_ITCM_SMALL static inline u32 rpage_gen(u32 p)
 {
     if (!gba_rdirty[p]) { gba_rdirty[p] = 1; rpgen[p]++; }
     return rpgen[p];
@@ -1867,7 +1874,7 @@ __attribute__((optimize("Os"))) GBA_M4AFAST static int m4a_head(const gba_t *g, 
     return at;
 }
 
-static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src, u32 nunits, bool map)
+GBA_NW static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const void *src, u32 nunits, bool map)
 {
     int nr = 0;
     u32 maxfwd = start;
@@ -1918,7 +1925,7 @@ static u32 rec_w(const rec_t *rc)
     return w;
 }
 
-__attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, ablock_t *b, bool to_itcm)
+GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32 key, ablock_t *b, bool to_itcm)
 {
     bool thumb = key & 1;
     u32 start = key & ~1u;

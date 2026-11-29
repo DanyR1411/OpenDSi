@@ -135,7 +135,7 @@ static void cond_lut_init(void)
         }
 }
 
-static inline u32 cond_ok(u32 cpsr, u32 c) { return (cond_lut[c] >> (cpsr >> 28)) & 1; }
+GBA_NW static inline u32 cond_ok(u32 cpsr, u32 c) { return (cond_lut[c] >> (cpsr >> 28)) & 1; }
 
 __attribute__((unused)) static inline u32 cond_ok_slow(u32 cpsr, u32 c)
 {
@@ -152,7 +152,7 @@ __attribute__((unused)) static inline u32 cond_ok_slow(u32 cpsr, u32 c)
     }
 }
 
-static inline void set_nz(gba_t *g, u32 r)
+GBA_NW static inline void set_nz(gba_t *g, u32 r)
 {
     g->nzcv = (g->nzcv & ~(F_N | F_Z)) | (r & F_N) | (r ? 0 : F_Z);
 }
@@ -230,7 +230,7 @@ void gba_cachesim(u32 a, int w);        // Mac probe only: DSi D-cache model (to
 #define CSIM(a, w) ((void)0)
 #endif
 
-static inline u32 rd32(gba_t *g, u32 pc, u32 a)
+GBA_NW static inline u32 rd32(gba_t *g, u32 pc, u32 a)
 {
     CSIM(a, 0);
     u32 ua = a;                         // unaligned: save bus byte lane
@@ -248,7 +248,7 @@ static inline u32 rd32(gba_t *g, u32 pc, u32 a)
     return gba_read32(g, ua);
 }
 
-static inline u32 rd16(gba_t *g, u32 pc, u32 a)
+GBA_NW static inline u32 rd16(gba_t *g, u32 pc, u32 a)
 {
     CSIM(a, 0);
     u32 ua = a;                         // unaligned: save bus byte lane
@@ -266,7 +266,7 @@ static inline u32 rd16(gba_t *g, u32 pc, u32 a)
     return gba_read16(g, ua);
 }
 
-static inline u32 rd8(gba_t *g, u32 pc, u32 a)
+GBA_NW static inline u32 rd8(gba_t *g, u32 pc, u32 a)
 {
     CSIM(a, 0);
     switch (a >> 24) {
@@ -277,7 +277,7 @@ static inline u32 rd8(gba_t *g, u32 pc, u32 a)
     return gba_read8(g, a);
 }
 
-static inline void wr32(gba_t *g, u32 a, u32 v)
+GBA_NW static inline void wr32(gba_t *g, u32 a, u32 v)
 {
     CSIM(a, 1);
     g->mem_writes++;
@@ -290,7 +290,7 @@ static inline void wr32(gba_t *g, u32 a, u32 v)
     gba_write32(g, ua, v);
 }
 
-static inline void wr16(gba_t *g, u32 a, u32 v)
+GBA_NW static inline void wr16(gba_t *g, u32 a, u32 v)
 {
     CSIM(a, 1);
     g->mem_writes++;
@@ -303,7 +303,7 @@ static inline void wr16(gba_t *g, u32 a, u32 v)
     gba_write16(g, ua, (u16)v);
 }
 
-static inline void wr8(gba_t *g, u32 a, u32 v)
+GBA_NW static inline void wr8(gba_t *g, u32 a, u32 v)
 {
     CSIM(a, 1);
     g->mem_writes++;
@@ -366,7 +366,7 @@ static void stop(gba_t *g, stop_t why, u32 pc, u32 op, const char *text)
     snprintf(g->stop_text, sizeof(g->stop_text), "%s", text);
 }
 
-static bool pc_valid(u32 pc)
+GBA_NW static bool pc_valid(u32 pc)
 {
     u32 r = pc >> 24;
     // Code may run from BIOS, EWRAM, IWRAM, PAL, VRAM, OAM and ROM.

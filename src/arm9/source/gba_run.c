@@ -160,7 +160,7 @@ static u8 *page_miss_body(void *ctx, u32 page)
     return dst;
 }
 
-static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
+GBA_NW static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
 {
     run_t *r = ctx;
     if ((addr & 0x3FF) == 0 && (value & 0xFFFF) != r->last_dispcnt) {
@@ -290,7 +290,7 @@ static void on_trace(void *ctx, int kind, u32 a, u32 b, u32 c)
 
 static void on_frame_body(void *ctx, u32 frame);
 static void on_frame_aux(void *a) { cb_args_t *c = a; on_frame_body(c->ctx, c->arg); }
-static void on_frame(void *ctx, u32 frame)
+GBA_NW static void on_frame(void *ctx, u32 frame)
 {
     if (aux_top && !on_aux) {
         cb_args_t ca = { ctx, frame, NULL };

@@ -188,8 +188,12 @@ static void run_gba_inner(const char *path, bool examine_only, uint32_t frames)
     set_msg("Examine the GBA file. Wait.");
     draw_top();
     gba_result_t g;
+    // Radio off before the analysis reads the SD card: a DSi stop (2026-11-28
+    // 19:53) froze after GBA_ANALYSIS_DONE with the radio still on.
+    if (!examine_only && play_wifi_off) net_pause();
     gba_analyze(path, &g);
     if (examine_only || !g.fixed_ok || !g.complement_ok) {
+        net_resume();
         snprintf(message, sizeof(message),
                  "GBA %.4s %luKB save=%s\nRAM fit=%s\nCore run: not started\n%s",
                  g.code, (unsigned long)(g.size / 1024), g.save_type,

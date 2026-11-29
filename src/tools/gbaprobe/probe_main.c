@@ -229,10 +229,10 @@ static void on_frame(void *ctx, u32 frame)
         p->first_display_frame = frame;
     if (frame <= 5 || frame % 60 == 0)
         printf("FRAME n=%u dispcnt=%04x forced_blank=%d bldcnt=%04x bldy=%02x backdrop=%04x "
-               "vram_hash=%08x pal_hash=%08x pc=%08x ins=%llu\n", frame, dc, fb,
+               "vram_hash=%08x pal_hash=%08x pc=%08x ins=%llu t_epoch=%u waitcnt=%04x\n", frame, dc, fb,
                IO16(g, 0x50), IO16(g, 0x54) & 0x1F, g->pal[0] | g->pal[1] << 8,
                hash(g->vram, GBA_VRAM_SIZE), hash(g->pal, sizeof(g->pal)), g->r[15],
-               (unsigned long long)g->instructions);
+               (unsigned long long)g->instructions, g->t_epoch, IO16(g, 0x204));
 }
 
 static u32 trace_frame = 0xFFFFFFFF, trace_left = 0;

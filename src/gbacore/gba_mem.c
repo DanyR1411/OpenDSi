@@ -668,7 +668,14 @@ static void io_write16(gba_t *g, u32 off, u16 v)
     case 0x006: return;                                             // VCOUNT
     case 0x202: IO16(g, off) = old & ~v; return;                    // IF: ack
     case 0x130: return;
-    case 0x204: IO16(g, off) = v & 0x5FFF; gba_timing_update(g); return;   // WAITCNT
+    case 0x204:                                                     // WAITCNT
+        // The cost tables are a function of the value only: a write of the
+        // same value changes nothing (and keeps the translated code, which
+        // a new t_epoch throws away). The Flash save library writes the
+        // same value twice per sector: 64 times in Lazarus' save.
+        IO16(g, off) = v & 0x5FFF;
+        if ((v & 0x5FFF) != old) gba_timing_update(g);
+        return;
     case 0x0A0: case 0x0A2: snd_push(g, 0, v); return;              // FIFO A
     case 0x0A4: case 0x0A6: snd_push(g, 1, v); return;              // FIFO B
     case 0x082:                                                     // SOUNDCNT_H

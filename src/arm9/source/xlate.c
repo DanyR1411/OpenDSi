@@ -68,11 +68,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xltxarena 0
 #define gba_xlnoiox 0
 #define gba_xlnodt 0
-#ifdef ODSI_M4AFAST
-#define gba_xlnopend 0
-#else
-#define gba_xlnopend 1                  // plain build: its ITCM has ~36 bytes left (the call would push the stubs out)
-#endif
+#define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
 #define XL_CYC_LINE 1232u                // gba_mem.c CYC_LINE
 

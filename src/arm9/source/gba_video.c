@@ -27,8 +27,9 @@ void gba_render(const gba_t *g, u16 *fb, int stride, u16 or_mask);   // gba_ppu.
 static bool bitmap_shown;               // last frame used the bitmap fallback
 static gba_t *prof_g;                   // phase sampling (3 samples per DS frame)
 u32 gbav_phase_hist[16];
-// PC sampler (DEV): interrupted pc from the BIOS IRQ frame {r0-r3, r12, lr}.
-u32 gbav_pc_itcm[64], gbav_pc_arena, gbav_pc_main, gbav_pc_other, gbav_pc_mr[1024], gbav_pc_fine[512];   // mr: 256-byte buckets of 0x02000000-0x0203FFFF
+#define GBAV_MR_N 1536                 // also in gba_run.c
+// PC sampler: interrupted pc from the BIOS IRQ frame {r0-r3, r12, lr}.
+u32 gbav_pc_itcm[64], gbav_pc_arena, gbav_pc_main, gbav_pc_other, gbav_pc_mr[GBAV_MR_N], gbav_pc_fine[512];   // mr: 256-byte buckets of 0x02000000-0x0205FFFF
 u32 gbav_pc_ar[8192 + 1024], gbav_pc_tier;   // arena (2 MB) and NWRAM tier (256 KB) in 256-byte buckets
 u32 gbav_pc_lo, gbav_pc_hi;      // DEV PCWIN lo hi: sample only in GBA frames [lo, hi) (0 0: all)
 extern char __sp_irq[];
@@ -39,7 +40,7 @@ static inline void pc_sample(void)
     if (pc - 0x01000000u < 0x8000u) { gbav_pc_itcm[(pc - 0x01000000u) >> 9]++; gbav_pc_fine[(pc - 0x01000000u) >> 6]++; }
     else if (jita_arena_lo && pc >= (u32)(uintptr_t)jita_arena_lo && pc < (u32)(uintptr_t)jita_arena_hi) { gbav_pc_arena++; gbav_pc_ar[(pc - (u32)(uintptr_t)jita_arena_lo) >> 8]++; }
     else if (pc - 0x03100000u < 0x40000u) { gbav_pc_tier++; gbav_pc_ar[8192 + ((pc - 0x03100000u) >> 8)]++; }
-    else if ((pc >> 24) == 2) { gbav_pc_main++; if (pc - 0x02000000u < 0x40000u) gbav_pc_mr[(pc - 0x02000000u) >> 8]++; }
+    else if ((pc >> 24) == 2) { gbav_pc_main++; if (pc - 0x02000000u < GBAV_MR_N * 256u) gbav_pc_mr[(pc - 0x02000000u) >> 8]++; }
     else gbav_pc_other++;
 }
 static void vcount_irq(void);
@@ -56,7 +57,7 @@ void gbav_start(gba_t *g)
     for (int i = 0; i < 16; i++) gbav_phase_hist[i] = 0;
     for (int i = 0; i < 64; i++) gbav_pc_itcm[i] = 0;
     gbav_pc_arena = gbav_pc_main = gbav_pc_other = 0;
-    for (int i = 0; i < 1024; i++) gbav_pc_mr[i] = 0;
+    for (int i = 0; i < GBAV_MR_N; i++) gbav_pc_mr[i] = 0;
     for (int i = 0; i < 512; i++) gbav_pc_fine[i] = 0;
     for (int i = 0; i < 8192 + 1024; i++) gbav_pc_ar[i] = 0;
     gbav_pc_tier = 0;

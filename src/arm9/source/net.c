@@ -798,6 +798,9 @@ void net_pause(void)
     net_close();
     Wifi_DisableWifi();
     paused = true;
+    // The ARM7 needs a few frames to stop the radio (dswifi9.h: "a frame or
+    // two"). SD access before that is the ARM7 freeze class (TEST_LOG 1k).
+    for (int i = 0; i < 15; i++) { crash_main_beat++; swiWaitForVBlank(); }
     BOOTLOG("NET", "state=paused");
 }
 

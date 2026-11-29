@@ -650,6 +650,9 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
                 (unsigned long)jita_stats.blocks, (unsigned long)jita_stats.recs,
                 (unsigned long)(jita_stats.t_scan / (BUS_CLOCK / 1000)), (unsigned long)(jita_stats.t_emit / (BUS_CLOCK / 1000)),
                 (unsigned long)(jita_stats.t_cache / (BUS_CLOCK / 1000)));
+#endif
+    // Phase and PC samples (3 per DS frame, gba_video.c): release builds too
+    // (the DSi profile of the real code layout; pcmap.py).
     {
         extern u32 gbav_phase_hist[16];
         u32 *h = gbav_phase_hist, tot = 0;
@@ -676,12 +679,12 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
             if (gbav_pc_itcm[i] * 200 > it && o < (int)sizeof(line) - 24)
                 o += snprintf(line + o, sizeof(line) - o, "%03x:%lu ", i << 9, (unsigned long)gbav_pc_itcm[i]);
         TRAPLOG("GBA_PCS_ITCM", "%s", line);
-        extern u32 gbav_pc_mr[1024];
+        extern u32 gbav_pc_mr[1536];        // GBAV_MR_N (gba_video.c)
         o = 0; line[0] = 0;
-        for (int i = 0; i < 1024; i++) {                 // 256-byte buckets >= 0.1 % (several lines; pcmap.py)
+        for (int i = 0; i < 1536; i++) {                 // 256-byte buckets >= 0.1 % (several lines; pcmap.py)
             if (gbav_pc_mr[i] * 1000 > gbav_pc_main)
                 o += snprintf(line + o, sizeof(line) - o, "%05x:%lu ", i << 8, (unsigned long)gbav_pc_mr[i]);
-            if (o > (int)sizeof(line) - 24 || (i == 1023 && o)) { TRAPLOG("GBA_PCS_MR256", "%s", line); o = 0; line[0] = 0; }
+            if (o > (int)sizeof(line) - 24 || (i == 1535 && o)) { TRAPLOG("GBA_PCS_MR256", "%s", line); o = 0; line[0] = 0; }
         }
         extern u32 gbav_pc_fine[512];
         o = 0; line[0] = 0;
@@ -691,10 +694,12 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
         }
     }
     {   // hottest translated code: arena / tier buckets -> the GBA block there at the end of the run
-        extern u32 gbav_pc_ar[8192 + 1024], gbav_pc_tier, gbav_pc_arena;
+        extern u32 gbav_pc_tier, gbav_pc_arena;
+        TRAPLOG("GBA_PCS_NATIVE", "arena=%lu tier=%lu", (unsigned long)gbav_pc_arena, (unsigned long)gbav_pc_tier);
+#ifdef ODSI_DEV
+        extern u32 gbav_pc_ar[8192 + 1024];
         extern u32 jita_block_at(u32 host, u32 *start);
         extern u32 *jita_arena_lo;
-        TRAPLOG("GBA_PCS_NATIVE", "arena=%lu tier=%lu", (unsigned long)gbav_pc_arena, (unsigned long)gbav_pc_tier);
         for (int k = 0; k < 24; k++) {
             u32 best = 0, bi = 0;
             for (u32 i = 0; i < 8192 + 1024; i++) if (gbav_pc_ar[i] > best) { best = gbav_pc_ar[i]; bi = i; }
@@ -705,7 +710,9 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
                     (unsigned long)key, (unsigned long)st);
             gbav_pc_ar[bi] = 0;
         }
+#endif
     }
+#ifdef ODSI_DEV
     if (gba_jita_on) jita_log();
 #endif
     out->frames = g->frames;

@@ -863,3 +863,23 @@ v44: an unconditional block end stops the scan unless an EARLIER branch jumps pa
 | Lazarus | 63.7 | **64.7** (median 67.3) |
 Monomyth DEV counters (v44, 3,000 frames with the bench keys, EXACT bc23b41d): dispatcher 20 %, interpreter 14 %, 73 k declined chain ends; refused: short Thumb RAM blocks 030017e9 / 03001875 (why=8), ARM blocks with MRS/MSR/BX 03001f0c, 030026fc-03002878 (why=5); its self-modifying mixer (0x03001b48-0x03001cc8) uses the variant cache (400 translations again).
 DSi stop 2026-11-29 ~20:40: during the v44 FireRed bench (it rebooted and started the run: AUTORUN KEYS logged, Wi-Fi off; no answer after that). melonDS runs the same FireRed bench with v44 EXACT 7b786801 (118.6 fps): not a v44 fault as far as melonDS shows. Needs a power cycle; scratchpad dsi_rescue.sh saves the logs when it answers.
+
+### Romhack tech stack and the stress ROM (2026-11-29)
+Modern romhacks: binary FireRed hacks (Radical Red, Unbound) insert C code built with modern GCC (CFRU battle engine, DPE); decomp hacks (Lazarus and most new hacks) use pret pokeemerald/pokefirered with pokeemerald-expansion (modern GCC by default since 1.7.0, agbcc possible). Sound: the MP2K (m4a) driver, often with ipatix' HQ mixer (about 0xB00 bytes of ARM code in IWRAM). Measured on the Mac reference, one frame each (instructions, ARM share, Thumb/ARM switches; IRQs: 2 per frame in all):
+| game @frame | instructions | ARM (IWRAM) | ARM from ROM | switches |
+|---|---|---|---|---|
+| Unbound @600 | 45,760 | 67 % | 12 | 42 |
+| Monomyth @600 | 37,061 | 23 % | 0 | 8 |
+| Lazarus @500 | 55,814 | 87 % | 0 | 26 |
+| FireRed @250 | 101,650 | 28 % | 0 | 18 |
+| Seaglass @400 | 38,940 | 73 % | 612 | 66 |
+| Radical Red @5000 (frbench keys) | 41,889 | 54 % | 0 | 16 |
+| FRLG+ @8000 (frbench keys) | 41,045 | 56 % | 6 | 20 |
+Stress ROM (own code, src/tools/stressrom, Thumb C built with modern GCC, ARM IWRAM routines, own Thumb division like agbcc's libgcc): 8 phases of 600 frames (logic: objects, sort, collisions, a bytecode script engine with a switch table; mixer: 8 channels into a buffer, ARM IWRAM; self-patching mixer; Thumb<->ARM calls 3,000 per frame (a micro-benchmark: real games switch 8-66 times); HBlank IRQ with a per-line scroll write (228 IRQs per frame); DMA (HBlank DMA, DMA3, BIOS CpuFastSet); Flash save (one 4 KB sector per pass, byte program, timer-IRQ timeout, Flash read from IWRAM through a pointer, as agb_flash); all). Load on a GBA (reference): logic 90 %, mixer 59 %, self-patching mixer 48 %, calls 67 %, HBlank IRQ 44 %, DMA 2 %, all 76 % of a frame; Flash: a sector takes about 6 frames (normal for a save). mkplan.py makes single-workload ROMs. Mac reference 4,800 frames 509f404e (EVCHECK same; SYNCALL runs the same instructions with the same cycles to the end (traced frames 2699-2701, 4799, 4800), only its final hash differs: it syncs the I/O state later at the stop).
+v45: Thumb `mov pc, rm` / `add pc, rm` (the switch tables of GCC and agbcc: `ldr r3, [r2, r3]; mov pc, r3`) translated as a computed Thumb jump (no interpreter exit; DEV XLNOMOVPC = old).
+| melonDS fps per phase (EXACT) | logic | mixer | smc mixer | calls | HBlank IRQ | DMA | Flash | all |
+|---|---|---|---|---|---|---|---|---|
+| v44 release | 31.9 | 114.0 | 123.1 | 13.8 | 21.9 | 170.8 | 12.0 | 36.3 |
+| v45 release | **50.3** | 113.6 | 122.6 | 13.8 | 21.9 | 172.1 | 12.1 | **45.3** |
+melonDS v45 release: all 7 games EXACT.
+Romhack patcher src/tools/romhack_patch.py (IPS/UPS/BPS, own code, CRC checks): Radical Red 4.1 (UPS, 32 MB, crc fba55dd8) and FRLG+ 1.5.1 (BPS, crc 964763c0) from the user's FireRed v1.0 (dd88761c); cfr.bps needs FireRed v1.1 (84ee4776): not built. Both reach the bedroom with the FireRed bench keys (frbench_keys.txt); Mac references 8,600 frames: Radical Red 223203a2, FRLG+ a2f375fe.

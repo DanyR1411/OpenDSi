@@ -37,6 +37,7 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlnomrs = 1;                    // XLMRS: MRS inside ARM blocks (v35; off: no DSi gain)
 u32 gba_xlnopend;                       // A/B XLNOPEND: chain lookups never displace (old)
 u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall, gba_xloldchk, gba_xlnoio, gba_xlnom4a, gba_xlm4a, gba_xlnomulpair, gba_xlnotirq;
 #else
@@ -68,11 +69,14 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xltxarena 0
 #define gba_xlnoiox 0
 #define gba_xlnodt 0
+#define gba_xlnomrs 1                  // v35 DSi: MRS native gave 62.8 fps vs 63.0 (IRQ handler not a cost): off
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
 #define XL_CYC_LINE 1232u                // gba_mem.c CYC_LINE
 
 #define OFF_NZCV ((u32)offsetof(gba_t, nzcv))
+#define OFF_CPSR ((u32)offsetof(gba_t, cpsr))
+#define OFF_SPSR ((u32)offsetof(gba_t, spsr))
 #define OFF_DN ((u32)offsetof(gba_t, jit_dyn_n))
 #define OFF_DL ((u32)offsetof(gba_t, jit_dyn_lim))
 #define OFF_PAGES ((u32)offsetof(gba_t, rom_pages))
@@ -929,7 +933,7 @@ static void emit_rstub(bool load, bool pf)
 }
 
 // ------------------------------------------------------------ records ---
-enum { K_NO, K_DP, K_MUL, K_MULL, K_LDST, K_HALF, K_B, K_BL, K_CONST, K_PUSH, K_POP, K_LDM, K_STM, K_AMULTI, K_BX };
+enum { K_NO, K_DP, K_MUL, K_MULL, K_LDST, K_HALF, K_B, K_BL, K_CONST, K_PUSH, K_POP, K_LDM, K_STM, K_AMULTI, K_BX, K_MRS };
 
 typedef struct {
     u32 pc;                             // GBA pc of the (first) instruction
@@ -968,6 +972,10 @@ static int classify(u32 op, bool map)
     u32 cond = op >> 28;
     if (cond == 0xF) return K_NO;
     u32 rn = (op >> 16) & 15, rd = (op >> 12) & 15, rs = (op >> 8) & 15, rm = op & 15;
+    // MRS rd, CPSR / SPSR (unconditional): the IRQ handler (Lazarus 03001944,
+    // 03001a38, 03001a64) was interpreted from each MRS on. MSR changes the
+    // mode (banked registers): it stays an exit (K_NO below).
+    if ((op & 0x0FBF0FFF) == 0x010F0000) return (cond == 0xE && rd != 15 && !gba_xlnomrs) ? K_MRS : K_NO;
     if (is_dp(op)) {
         u32 opc = (op >> 21) & 15;
         bool test = opc >= 8 && opc <= 11, I = op & (1 << 25), regsh = !I && (op & 0x10);
@@ -1047,6 +1055,7 @@ static void count_uses(const rec_t *r, u8 *use)
     case K_HALF: use[rn]++; use[rd]++; if (!(op & (1 << 22))) use[rm]++; break;
     case K_BL: use[14]++; break;
     case K_CONST: use[r->rd]++; break;
+    case K_MRS: use[rd]++; break;
     case K_AMULTI:
         use[rn] += 2;
         for (int i = 0; i < 15; i++) if (op & (1u << i)) use[i]++;
@@ -2220,6 +2229,19 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         fall = true;
         bool data = false;
         switch (rc->kind) {
+        case K_MRS: {                   // 1S, flags kept. CPSR: NZCV from the host flags (the guest's in a block)
+            u32 rd = (op >> 12) & 15, h = mapped(rd) ? hmap[rd] : SA;
+            if (op & (1 << 22)) ldr_g(h, OFF_SPSR);
+            else {
+                E(0xE10FE000);                              // mrs lr, cpsr
+                E(0xE20EE20F);                              // and lr, lr, #0xF0000000
+                ldr_g(h, OFF_CPSR);                         // ldr h, [r12, #cpsr]
+                E(0xE3C0020F | (h << 16) | (h << 12));      // bic h, h, #0xF0000000
+                E(0xE180000E | (h << 16) | (h << 12));      // orr h, h, lr
+            }
+            if (h == SA) str_g(0xE, SA, rd * 4);
+            break;
+        }
         case K_DP:
             emit_dp(rc);
             if (rc->extra && cond == 0xE) tseg(rc->extra);   // shift by register: internal cycle (Thumb only in T_PF)

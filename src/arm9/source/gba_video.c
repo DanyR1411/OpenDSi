@@ -32,7 +32,8 @@ u32 gbav_phase_hist[16];
 u32 gbav_pc_itcm[64], gbav_pc_arena, gbav_pc_main, gbav_pc_other, gbav_pc_mr[GBAV_MR_N], gbav_pc_fine[512];   // mr: 256-byte buckets of 0x02000000-0x0205FFFF
 u32 gbav_pc_ar[8192 + 1792], gbav_pc_tier;   // arena (2 MB) and NWRAM tier (up to 448 KB) in 256-byte buckets
 u32 gbav_pc_nw[256];             // NWRAM code (nwcode.c, 0x03700000-0x0370FFFF) in 256-byte buckets
-u32 gbav_pc_lo, gbav_pc_hi;      // DEV PCWIN lo hi: sample only in GBA frames [lo, hi) (0 0: all)
+u32 gbav_pc_lo, gbav_pc_hi;      // PCWIN lo hi: sample only in GBA frames [lo, hi) (0 0: all)
+u32 gbav_pc_phase;               // PCPHASE n: pc samples only in phase n - 1 (GBA_PH_*; 0: all)
 extern char __sp_irq[];
 extern u32 *jita_arena_lo, *jita_arena_hi;
 extern u32 jita_tier_lo, jita_tier_hi;   // xlate.c (0 when the tier is off)
@@ -117,7 +118,7 @@ static u32 vcount_n, vcount_bad;
 static void vcount_irq(void)
 {
     vcount_n++;
-    if (prof_g && (!gbav_pc_hi || prof_g->frames - gbav_pc_lo < gbav_pc_hi - gbav_pc_lo)) { gbav_phase_hist[prof_g->phase & 15]++; pc_sample(); }
+    if (prof_g && (!gbav_pc_hi || prof_g->frames - gbav_pc_lo < gbav_pc_hi - gbav_pc_lo)) { gbav_phase_hist[prof_g->phase & 15]++; if (!gbav_pc_phase || (prof_g->phase & 15) == gbav_pc_phase - 1) pc_sample(); }
     u16 line = REG_VCOUNT;
     if (line != 16 && line != 176) vcount_bad++;
     if (line < 96) {
@@ -157,7 +158,7 @@ volatile u32 gbav_vblanks;              // DS VBlanks during the game (frame pac
 static void vblank_irq(void)
 {
     gbav_vblanks++;
-    if (prof_g && (!gbav_pc_hi || prof_g->frames - gbav_pc_lo < gbav_pc_hi - gbav_pc_lo)) { gbav_phase_hist[prof_g->phase & 15]++; pc_sample(); }
+    if (prof_g && (!gbav_pc_hi || prof_g->frames - gbav_pc_lo < gbav_pc_hi - gbav_pc_lo)) { gbav_phase_hist[prof_g->phase & 15]++; if (!gbav_pc_phase || (prof_g->phase & 15) == gbav_pc_phase - 1) pc_sample(); }
     if (!st_ready || st_busy) return;
     if (st.full) {
         vu32 *pd = (vu32 *)0x05000000, *od = (vu32 *)0x07000000;

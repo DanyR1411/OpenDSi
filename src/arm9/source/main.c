@@ -332,6 +332,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlnotime;
         gba_xlnotime = 1;
     }
+    else if (!strcmp(line, "XLMRS")) {                   // A/B: MRS inside ARM blocks (v35)
+        extern u32 gba_xlnomrs;
+        gba_xlnomrs = 0;
+    }
     else if (!strcmp(line, "XLRAMCHAIN")) {              // A/B: short RAM Thumb blocks that end in a branch
         extern u32 gba_xlramchain;
         gba_xlramchain = 1;
@@ -572,6 +576,10 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "JITA ON"))
         gba_jita_on = true;
 #endif
+    else if (!strncmp(line, "PCPHASE ", 8)) {           // pc samples only in one phase (GBA_PH_* + 1; release too)
+        extern uint32_t gbav_pc_phase;
+        gbav_pc_phase = (uint32_t)strtoul(line + 8, NULL, 10);
+    }
     else if (!strncmp(line, "PCWIN ", 6)) {             // sample the pc only in GBA frames [lo, hi) (release builds too)
         extern uint32_t gbav_pc_lo, gbav_pc_hi;
         gbav_pc_lo = (uint32_t)strtoul(line + 6, NULL, 10);

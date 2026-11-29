@@ -159,6 +159,9 @@ typedef struct {
     u32 runs, insns, natc;             // XL_PROF: runs, GBA instructions, native bus ticks (chain start block)
 #endif
 } ablock_t;
+#ifndef ODSI_DEV
+_Static_assert(sizeof(ablock_t) == 32, "ablock_t: one D-cache line (release)");
+#endif
 
 typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; u32 coll, evicted; u64 decl_cyc; u32 decl0; u32 io_hit, io_miss; u64 m4a; u32 careful; } jita_stats_t;
 jita_stats_t jita_stats;
@@ -3124,7 +3127,10 @@ void jita_log(void)
 bool jita_alloc(void)
 {
     if (!arena) arena = aligned_alloc(32, A_ARENA_WORDS * 4);
-    if (!atab) atab = calloc(1u << A_HASH_BITS, sizeof(ablock_t));
+    if (!atab) {                        // 32-byte aligned: a 32-byte entry (release) is one D-cache line
+        atab = aligned_alloc(32, sizeof(ablock_t) << A_HASH_BITS);
+        if (atab) memset(atab, 0, sizeof(ablock_t) << A_HASH_BITS);
+    }
     return arena && atab;
 }
 
@@ -3165,7 +3171,10 @@ bool jita_init(gba_t *g)
     if (gba_xltier) tier_init();
 #endif
     if (!arena) arena = aligned_alloc(32, A_ARENA_WORDS * 4);
-    if (!atab) atab = calloc(1u << A_HASH_BITS, sizeof(ablock_t));
+    if (!atab) {                        // 32-byte aligned: a 32-byte entry (release) is one D-cache line
+        atab = aligned_alloc(32, sizeof(ablock_t) << A_HASH_BITS);
+        if (atab) memset(atab, 0, sizeof(ablock_t) << A_HASH_BITS);
+    }
     if (!arena || !atab) return false;
     jita_arena_lo = arena; jita_arena_hi = arena + A_ARENA_WORDS;
     memset(&jita_stats, 0, sizeof(jita_stats));

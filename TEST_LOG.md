@@ -801,3 +801,6 @@ v26: the polling-loop test of a short backward branch (tloop_has_counter: such l
 v27: RAM Thumb blocks look back up to 16 halfwords before their start for that test (ROM blocks did already): 030056d5 (beq 28 bytes back to a loop with a store; 63 k exits). DSi 61.9 (median 65.1), EXACT: no measurable change.
 v28: gba_xl_io and xl_pending as ARM -O2 (xlate.c is Thumb -Os), io_write16, io_read_cpu, save_write8, io_notify as ARM (GBA_ARMFN). DSi **62.8 fps** (median 65.9, p10 53.2, full 60 72 %), EXACT; save frames 14.9 s.
 melonDS gate (v22_rel): Lazarus bench EXACT 36a19c0d.
+v28 FireRed bench DSi: **69.9 fps** (median 77.0, p10 55.2, full 60 84 %), EXACT (v20 66.0, v18 64.8).
+v29: fwin_fill in main RAM for DEV builds only (DEV ITCM was full after v28); timing ROM compare in melonDS DSi mode (DS mode has no NWRAM: since v22 a GBA run refuses to start there, GBA_NWCODE ok=0, and compare.sh printed nothing; found by the v22 gate).
+v30: WRAM-B mapped at 0x03740000, right after WRAM-C: one tier from the end of the NWRAM C code (0x03709000) to 0x03780000 (476 KB, was 256 KB at 0x03100000). DSi Lazarus bench **63.1 fps** (median 65.8, p10 54.1, full 60 72 %), EXACT; tier 1,953 moves, 3 resets (v16-v28: 6-7); time lost 14.8 s.

@@ -710,14 +710,15 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
         extern u32 gbav_pc_tier, gbav_pc_arena;
         TRAPLOG("GBA_PCS_NATIVE", "arena=%lu tier=%lu", (unsigned long)gbav_pc_arena, (unsigned long)gbav_pc_tier);
 #ifdef ODSI_DEV
-        extern u32 gbav_pc_ar[8192 + 1024];
+        extern u32 gbav_pc_ar[8192 + 1792];
+        extern u32 jita_tier_lo;
         extern u32 jita_block_at(u32 host, u32 *start);
         extern u32 *jita_arena_lo;
         for (int k = 0; k < 24; k++) {
             u32 best = 0, bi = 0;
-            for (u32 i = 0; i < 8192 + 1024; i++) if (gbav_pc_ar[i] > best) { best = gbav_pc_ar[i]; bi = i; }
+            for (u32 i = 0; i < 8192 + 1792; i++) if (gbav_pc_ar[i] > best) { best = gbav_pc_ar[i]; bi = i; }
             if (!best) break;
-            u32 host = bi < 8192 ? (u32)(uintptr_t)jita_arena_lo + (bi << 8) : 0x03100000u + ((bi - 8192) << 8), st = 0;
+            u32 host = bi < 8192 ? (u32)(uintptr_t)jita_arena_lo + (bi << 8) : jita_tier_lo + ((bi - 8192) << 8), st = 0;
             u32 key = jita_block_at(host + 128, &st);
             TRAPLOG("GBA_PCS_HOT", "host=%08lx n=%lu key=%08lx block_host=%08lx", (unsigned long)host, (unsigned long)best,
                     (unsigned long)key, (unsigned long)st);

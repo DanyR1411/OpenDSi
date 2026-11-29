@@ -193,7 +193,7 @@ extern char __itcm_end[];
 static u32 *itcm_base, itcm_words, itcm_used, itcm_stub_end;
 static u32 climit;                                       // words available at cb
 
-// Hot-code tier in DSi NWRAM (WRAM-B, 256 KB at 0x03100000, cached): a block
+// Hot-code tier in DSi NWRAM (WRAM-C after the C code + WRAM-B, to 0x03780000, cached): a block
 // that keeps being entered is translated again there (same code). Main-RAM
 // code costs ~93 cycles per I-cache line fill; the Mac cache model gives ~2500
 // line misses per Lazarus frame. Off unless TIER=1 (release) or DEV XLTIER.
@@ -206,6 +206,8 @@ u32 gba_xltier;
 #define gba_xltier 0
 #endif
 static u32 *tier_base, tier_words, tier_used;
+#define TIER_END 0x03780000u          // WRAM-C 0x03700000 + WRAM-B 0x03740000 (256 KB each)
+u32 jita_tier_lo, jita_tier_hi;         // PC sampler (gba_video.c)
 #define TIER_HITS 64                    // entries after translation before the move (24: 15,164 moves, 45 resets per Lazarus bench)
 #define TIER_RESET_FRAMES 1800          // at most one tier reset per 30 s (else: no more moves until then)
 #define TIER_VEN 128                    // veneers at the tier start (2 words each)
@@ -239,13 +241,21 @@ static bool tier_init(void)
     }
     for (int i = 0; i < 8; i++)
         if (nwramMapWramBSlot(i, NWRAM_B_SLOT_MASTER_ARM9, i, true) != 0) { TRAPLOG("GBA_TIER", "off=map slot=%d", i); return false; }
-    nwramSetBlockMapping(NWRAM_BLOCK_B, 0x03100000, 0x40000, NWRAM_BLOCK_IMAGE_SIZE_256K);
-    vu32 *nw = (vu32 *)0x03100000;
+    // WRAM-B right after WRAM-C (0x03700000, nwcode.c): one tier from the end
+    // of the NWRAM C code to 0x03780000 (448 KB with 34 KB of code; was
+    // WRAM-B alone at 0x03100000, 256 KB: ~7 resets per Lazarus bench).
+    extern bool nwcode_ok;
+    extern char __nwram_end[];
+    if (!nwcode_ok) { TRAPLOG("GBA_TIER", "off=no_nwcode"); return false; }
+    nwramSetBlockMapping(NWRAM_BLOCK_B, TIER_END - 0x40000, 0x40000, NWRAM_BLOCK_IMAGE_SIZE_256K);
+    vu32 *nw = (vu32 *)(TIER_END - 0x40000);
     nw[0] = 0x12345678; nw[0xFFFF] = 0x9ABCDEF0;
     if (nw[0] != 0x12345678 || nw[0xFFFF] != 0x9ABCDEF0) { TRAPLOG("GBA_TIER", "off=rw"); return false; }
     tier_mpu();
-    tier_base = (u32 *)0x03100000; tier_words = 0x10000; tier_used = 2 * TIER_VEN; tier_nven = 0;
-    TRAPLOG("GBA_TIER", "on=1 base=03100000 words=%lu", (unsigned long)tier_words);
+    u32 base = ((u32)(uintptr_t)__nwram_end + 0xFFF) & ~0xFFFu;
+    tier_base = (u32 *)(uintptr_t)base; tier_words = (TIER_END - base) / 4; tier_used = 2 * TIER_VEN; tier_nven = 0;
+    jita_tier_lo = base; jita_tier_hi = TIER_END;
+    TRAPLOG("GBA_TIER", "on=1 base=%08lx words=%lu", (unsigned long)base, (unsigned long)tier_words);
     return true;
 }
 #endif
@@ -281,7 +291,7 @@ static void ldr_g(u32 rd, u32 off) { E(0xE59C0000 | (rd << 12) | off); }
 static void str_g(u32 cond, u32 rd, u32 off) { E((cond << 28) | 0x058C0000 | (rd << 12) | off); }
 
 static u32 b_word(u32 cond, u32 from, u32 to) { return (cond << 28) | 0x0A000000 | (((s32)to - (s32)(from + 2)) & 0x00FFFFFF); }
-// A B/BL reaches +-32 MB. The NWRAM tier (0x03100000) is ~33 MB from the
+// A B/BL reaches +-32 MB. The NWRAM tier (0x0371xxxx-0x0377xxxx) is ~39 MB from the
 // ITCM stubs: there an out-of-range target goes through a veneer
 // (ldr pc, [pc, #-4]; .word target) from a pool at the tier start.
 static const u32 *reach(const u32 *to)

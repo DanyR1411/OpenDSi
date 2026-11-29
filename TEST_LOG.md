@@ -820,3 +820,6 @@ ITCM placement A/B for the native I/O handler (DSi, Lazarus, all EXACT; lost = t
 | v38 | gba_xl_io as Thumb in ITCM; dma_run, gba_obs_dist to NWRAM | 62.9 | 64.4 | 12.9 s | 7.9 s | 5.8 s |
 The handler in ITCM makes the save ~20 % faster, but what has to leave ITCM costs more in normal play: v36 stays. Next: free ITCM that normal play does not use (boot9_stub, 460 bytes, runs only when an NDS file boots), then retry.
 FireRed v36: 70.4 fps (median 79.1, full 60 84 %), EXACT.
+
+### v36 merge gate (melonDS, DSi mode, 13:14-15:04): all EXACT
+Release: 7 games EXACT, Lazarus bench 36a19c0d, FireRed bench 7b786801 (GBA_NWCODE ok=1, stubs in ITCM to 01007f64). DEV: 7 games EXACT; XLM4A XLTIER XLWGCHECK 7 games EXACT (wg_bad=0); timing ROM ALL EXACT; network boot associated; Lazarus SYNCALL + ROMSLOTS 24 EXACT; coverage 10 of 10 EXACT (FuzzARM, THUMB_Any, ARM_Any, Apotris, Skyland, BlindJump, Attack_on_Voxelburg, BeatBeast, The_purple_night, piuGBA demo). DSi: Lazarus 63.0 fps, FireRed 70.4 fps, both EXACT. Merge rule met: timing merged to main.

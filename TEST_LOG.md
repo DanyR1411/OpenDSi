@@ -834,3 +834,4 @@ tseg with add = 0 ("use credit": s = min(c, K); x -= s; c -= s) called the ITCM 
 | slowest gameplay 60-frame window | 42.7 fps | **50.1 fps** |
 | FireRed avg / p10 / full 60 | 70.4 / 54.9 / 84 % | **72.0 / 57.5 / 88 %** |
 melonDS: iotest, FireRed 300, Lazarus 600 EXACT; stubs in ITCM.
+DEV break counters (GBA_BREAKS, v39 DEV on the DSi): 1.03 M outer-loop passes per Lazarus bench (86 per frame); 160 k of them after a native I/O hit set g->brk (gba_sync). v40 kept the break flag after native I/O hits (no IRQ can become pending there; run_thumb reloads its event countdown after every native run): DSi 64.4 fps (median 65.9), EXACT, save frames unchanged (14.6 s): no gain, removed. The counters stay (DEV).

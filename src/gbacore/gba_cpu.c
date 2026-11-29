@@ -1410,6 +1410,9 @@ u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc)
 #endif
 
 u32 gba_jit_noresume;                   // A/B: 1 = native code only after a taken branch (old)
+#ifdef ODSI_DEV
+u32 gba_dbg_breaks;                     // DEV: outer-loop passes (breaks), GBA_BREAKS
+#endif
 
 // Resume in native code at *pc after a break (I/O access, sync, BIOS call),
 // not only after the next taken branch. The interpreter's state here equals a
@@ -1478,6 +1481,9 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
         // these sets g->brk. So the checks above run once per break, not
         // once per instruction (identical result, see check.sh).
         g->brk = 0;
+#ifdef ODSI_DEV
+        gba_dbg_breaks++;
+#endif
         g->phase = GBA_PH_INTERP;                       // sampled by the DEV phase profiler
         IPCAUSE(0);                                     // IPROF: re-entry after a break (I/O, IRQ, halt, sync)
         // After a halt step (its tick may reach the frame limit) the old

@@ -381,6 +381,7 @@ GBA_NW __attribute__((target("arm"), optimize("O2"))) static u32 xl_pending(cons
 // Same state as the interpreter's sync.
 #ifdef ODSI_DEV
 static u32 tmr_why[10];                 // DEV: why a TM2/TM3 write left native code (GBA_JITA_TMR)
+static u32 xl_io_brk;                   // DEV: native I/O hits that set g->brk (GBA_BREAKS)
 #define TMR_MISS(k) do { tmr_why[k]++; return 0; } while (0)
 #else
 #define TMR_MISS(k) return 0
@@ -565,9 +566,13 @@ static __attribute__((noinline)) void iom_note(u32 a, const u32 *site)
 u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site);
 GBA_NW __attribute__((used, noinline, target("arm"), optimize("O2"))) u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site)
 {
+#ifdef ODSI_DEV
+    u8 brk0 = g->brk;
+#endif
     u64 r = xl_io_do(g, a, saved, site);
 #ifdef ODSI_DEV
     if (r) jita_stats.io_hit++; else { jita_stats.io_miss++; iom_note(a, site); }
+    if (r && !brk0 && g->brk) xl_io_brk++;          // a native hit that set brk (one more outer-loop pass)
 #endif
     return r;
 }
@@ -3135,6 +3140,7 @@ void jita_log(void)
         exit_n[b] = 0;
     }
     TRAPLOG("GBA_JITA_IO", "hit=%lu miss=%lu", (unsigned long)jita_stats.io_hit, (unsigned long)jita_stats.io_miss);
+    { extern u32 gba_dbg_breaks; TRAPLOG("GBA_BREAKS", "outer_passes=%lu io_hit_set_brk=%lu", (unsigned long)gba_dbg_breaks, (unsigned long)xl_io_brk); }
     for (int k = 0; k < 16; k++) {                    // top I/O misses (exits from native code)
         int b = -1;
         for (int i = 0; i < 128; i++) if (iom[i].n && (b < 0 || iom[i].n > iom[b].n)) b = i;

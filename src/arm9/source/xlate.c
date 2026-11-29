@@ -64,7 +64,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #endif
 #define gba_xlnomulpair 0
 #define gba_xlnotirq 0
-#define gba_xlramchain 0
+#define gba_xlramchain 1                 // v33: short RAM Thumb blocks that end in a branch (Flash read thunks)
 #define gba_xltxarena 0
 #define gba_xlnoiox 0
 #define gba_xlnodt 0

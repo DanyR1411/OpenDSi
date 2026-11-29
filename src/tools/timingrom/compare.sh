@@ -6,7 +6,8 @@ IWDUMP=60 IWDUMPFILE="$S/host.bin" src/tools/gbaprobe/gbaprobe src/tools/timingr
 cp src/tools/timingrom/timing.gba emu/sd/roms/gba/timing.gba
 pkill -9 -x melonDS
 python3 -c "import os; p='emu/sd/OpenDSi/iwram.bin'; os.path.exists(p) and os.remove(p)"   # no stale dump
-CLEAN=1 AUTORUN="${EXTRA:+$EXTRA
+# DSi mode: the GBA core needs DSi NWRAM (nwcode.c, v22+).
+EMU_DSI=1 CLEAN=1 AUTORUN="${EXTRA:+$EXTRA
 }IWDUMP 60
 GBAPROBE 61 /roms/gba/timing.gba" src/tools/emu_run.sh ${NDS:-src/OpenDSi.nds} 120 /dev/null
 python3 - "$S/host.bin" emu/sd/OpenDSi/iwram.bin <<'PY'

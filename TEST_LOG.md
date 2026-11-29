@@ -748,3 +748,28 @@ Refused keys after v16 (v16_dev XLM4A, Lazarus bench; chain end "no block" 980,0
 v17 (M4AFAST and DEV builds; plain build unchanged = v16p, its ITCM has ~36 bytes left): a chain lookup of a new key in a full 2-way set is counted in a 256-entry side table (main RAM helper); at XL_HOT it displaces the LRU way like a hot key. melonDS Lazarus: v17n EXACT 111.0 fps (v16n 110.0); DEV: chain end "no block" 986,856 -> 856,605, dispatcher calls 1,293,122 -> 1,173,450, blocks 10,074 (more translations: translation time 4.2 s vs ~3.1 s per bench). DEV XLNOPEND: old.
 v17n_rel: all 7 games EXACT; FireRed bench EXACT 122.3 fps (v16n 120.8).
 v17_dev XLM4A XLWGCHECK: all 7 games EXACT, wg_bad=0. v17 gate complete.
+
+### DSi results 2026-11-29 (power cycle 07:52; release builds, Lazarus bench 12,000 frames, all EXACT 36a19c0d)
+| build | runs | avg fps | median | p10 | full 60 |
+|---|---|---|---|---|---|
+| v4w (v4 + IPv4 Wi-Fi lib) | 2 | 49.3 | 52.1 | 42.5 | 27 % |
+| v10 (hot C in release ITCM) | 3 | 51.9-52.0 | 54.6 | 44.2 | 32 % |
+| v11 (M4AFAST=1: lean mixer) | 3 | 51.6-51.7 | 55.0 | 46.0 | 30 % |
+| v17n (M4AFAST=1) | 3 | 56.0 | 58.2 | 47.9 | 45 % |
+| v16 (M4AFAST=1 TIER=1) | 3 | **56.9** | **61.2** | **49.8** | **58 %** |
+| v17t (v17 + TIER=1) | 1 | 56.1 | 60.4 | 47.9 | 54 % |
+| v10_dev BENCH3 | 1 | 46.6 | 49.5 | 40.6 | 25 % |
+| v17_dev (PC sampler) | 1 | 48.0 | 50.3 | 42.1 | 26 % |
+FireRed bench (8600 frames, EXACT 7b786801): v17n 65.8 fps (median 72.9, full 60 73 %), v10 65.5 (71.7, 66 %).
+Repeat runs of one build give the same numbers to 0.1 fps: the DSi bench is deterministic. melonDS ranks the tier last (it sees only its cost); the DSi ranks it first. The v17 displacement rule costs 0.8 fps on the DSi with the tier (v17t 56.1, v16 56.9): v18 turns it off in release builds.
+
+BENCH3 (v10_dev, ARM9 cycles; MBK1 8d898581: WRAM-A to the ARM7; MBK2/3 8c888480/9c989490: WRAM-B to the ARM9; MBK4/5: WRAM-C to the ARM9):
+| test | main RAM | NWRAM uncached | NWRAM cached |
+|---|---|---|---|
+| 16 KB code (I-cache misses), cycles per instruction | 9.78 | 12.08 | **4.37** |
+| loads, 32-byte stride (D-cache misses), cycles per load | 93.0 (hit: 8.1) | 20.1 | 40.3 |
+A main-RAM line miss costs ~93 cycles; a cached NWRAM line fill ~40. Code that misses the I-cache runs 2.2x faster from cached NWRAM (the tier). Data with many misses: an NWRAM home halves the miss cost.
+
+DSi PC samples (v17_dev, 44,843 samples; no XLM4A, so the mixer runs translated): phases native 57 %, interpreter 15 %, translator lookups 7 %, sync 7 %, halt 5 %, frame 3 %. By place: ITCM stubs 17.8 % (prefetch-credit helper tseg/tk 4.4 %, word-load stub ldf2 3.3 %), arena 32.8 %, run_arm 6.2 %, xlate_enter 4.2 %, get_block 3.0 %, event_dist_full 2.7 %, gba_tick 2.5 %, run_thumb 2.5 %, gba_xl_io 2.1 %.
+
+Stop of 28 Nov 19:53 (dev_v6_base): BOOT.LOG ends at `NET quiet=1 state=7` (the GBAPROBE start), TRAP.LOG at GBA_ANALYSIS_DONE; no HANG record in CRASH.LOG. The ROM analysis reads the SD card while the radio is still on (net_pause came after it): the SD + Wi-Fi freeze class (1k). v18: net_pause before the analysis; net_pause waits 15 frames after Wifi_DisableWifi (dswifi9.h: the ARM7 needs "a frame or two").

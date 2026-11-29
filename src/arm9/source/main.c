@@ -332,6 +332,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlnotime;
         gba_xlnotime = 1;
     }
+    else if (!strcmp(line, "XLNOMOVPC")) {               // A/B: Thumb MOV/ADD pc, Rm leave native code (old)
+        extern u32 gba_xlnomovpc;
+        gba_xlnomovpc = 1;
+    }
     else if (!strcmp(line, "XLNOFWDSTOP")) {             // A/B: old scan rule past unconditional forward branches
         extern u32 gba_xlnofwdstop;
         gba_xlnofwdstop = 1;

@@ -37,6 +37,7 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlnomovpc;                      // A/B XLNOMOVPC: Thumb MOV/ADD pc, Rm leave native code (old)
 u32 gba_xlnofwdstop;                    // A/B XLNOFWDSTOP: an unconditional forward branch's own target keeps the scan going (old)
 u32 gba_xlnovar;                        // A/B XLNOVAR: no saved translations of changing blocks (old)
 u32 gba_xlsmcnative;                    // A/B XLSMCNATIVE: always translate changed code again (old)
@@ -77,6 +78,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlsmcnative 0
 #define gba_xlnovar 0
 #define gba_xlnofwdstop 0
+#define gba_xlnomovpc 0
 #define gba_xlnomrs 1                  // v35 DSi: MRS native gave 62.8 fps vs 63.0 (IRQ handler not a cost): off
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -1236,12 +1238,19 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
             if (XM(32)) return K_NO;
             u32 hd = (op & 7) | ((op >> 4) & 8), hs = (op >> 3) & 15;
             switch ((op >> 8) & 3) {
-            case 0: if (hd == 15) return K_NO; a = DPR(ADD, 0, hd, hd, hs, 0, 0); break;
+            // MOV pc, Rm / ADD pc, Rm: a computed jump that stays Thumb (the
+            // switch tables of modern GCC and agbcc: ldr r3, [r2, r3]; mov
+            // pc, r3). Emitted as a Thumb BX without the state test (aux 1:
+            // MOV, 2: ADD with pc + 4); the interpreter takes the same
+            // refill path (thumb_done).
+            case 0: if (hd == 15) { if (hs == 15 || gba_xlnomovpc) return K_NO; k = K_BX; r->rd = (u8)hs; r->aux = 2; a = 0xE0000000; break; }
+                    a = DPR(ADD, 0, hd, hd, hs, 0, 0); break;
             case 1: a = DPR(CMP, 1, hd, 0, hs, 0, 0); break;
-            case 2: if (hd == 15) return K_NO; a = DPR(MOV, 0, 0, hd, hs, 0, 0); break;
+            case 2: if (hd == 15) { if (hs == 15 || gba_xlnomovpc) return K_NO; k = K_BX; r->rd = (u8)hs; r->aux = 1; a = 0xE0000000; break; }
+                    a = DPR(MOV, 0, 0, hd, hs, 0, 0); break;
             default:                                          // BX rm (BLX: ARMv5 only)
                 if ((op & 0x80) || hs == 15) return K_NO;
-                k = K_BX; r->rd = (u8)hs; a = 0xE0000000;
+                k = K_BX; r->rd = (u8)hs; r->aux = 0; a = 0xE0000000;
                 break;
             }
         }
@@ -2354,16 +2363,23 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
             // state). Flags kept: computed jump on (rm & 1), no TST.
             tseg(0);
             u32 h = get_reg(rc->rd, SA);
-            E(0xE200E001 | (h << 16));          // and lr, h, #1
-            E(0xE08FF10E);                      // add pc, pc, lr, lsl #2
-            E(0xE1A00000);                      // nop (skipped)
-            add_miss(pc);                       // lr = 0: ARM state
+            if (!rc->aux) {                     // BX: state test (MOV/ADD pc stay Thumb)
+                E(0xE200E001 | (h << 16));      // and lr, h, #1
+                E(0xE08FF10E);                  // add pc, pc, lr, lsl #2
+                E(0xE1A00000);                  // nop (skipped)
+                add_miss(pc);                   // lr = 0: ARM state
+            }
             if (h == SA) { E(0xE52DB004); }     // str r11, [sp, #-4]!  (tseg uses r11)
             tpost(rc->n, false);
             tseg(0);
             flush();
-            if (h == SA) { E(0xE49DB004); E(0xE3CBB001); }      // ldr r11, [sp], #4 ; bic r11, r11, #1
-            else E(0xE3C0B001 | (h << 16));     // bic r11, h, #1
+            if (h == SA) { E(0xE49DB004); h = SA; }              // ldr r11, [sp], #4
+            if (rc->aux == 2) {                 // ADD pc, Rm: (pc + 4) + Rm
+                ldr_const(0xE, 14, rc->pc + 4);
+                E(0xE080B00E | (h << 16));      // add r11, h, lr
+                h = SA;
+            }
+            E(0xE3C0B001 | (h << 16));          // bic r11, h, #1
             trefill_dyn();
             exit_dyn();
             fall = false;

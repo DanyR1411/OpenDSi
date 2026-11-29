@@ -37,6 +37,7 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlnovar;                        // A/B XLNOVAR: no saved translations of changing blocks (old)
 u32 gba_xlsmcnative;                    // A/B XLSMCNATIVE: always translate changed code again (old)
 u32 gba_xlnotkn;                        // A/B XLNOTKN: no per-K credit helpers in the tier (old: mov + bl tseg_k)
 u32 gba_xlnomrs = 1;                    // XLMRS: MRS inside ARM blocks (v35; off: no DSi gain)
@@ -73,6 +74,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnodt 0
 #define gba_xlnotkn 0
 #define gba_xlsmcnative 0
+#define gba_xlnovar 0
 #define gba_xlnomrs 1                  // v35 DSi: MRS native gave 62.8 fps vs 63.0 (IRQ handler not a cost): off
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -187,6 +189,16 @@ static u32 aused;
 #define BLOCK_MAX_WORDS 1300             // largest block incl. literals and source copy
 static u32 ring_lo, evict_pos;
 static ablock_t *atab;
+// Saved translations of RAM blocks whose source keeps changing (self-
+// modifying code: Unbound's mixer cycles its loop through a few patch
+// states). On a source mismatch get_block swaps in a saved translation made
+// from the same source instead of translating again. Arena code only (tier
+// code is never saved); ring eviction and arena resets drop entries whose
+// code goes. RAM and ARM blocks are no link targets (always entered through
+// get_block's source check), so a swap needs no unlinking.
+#define XV_N 128
+static ablock_t xvar[XV_N];
+static u32 xvar_rr, xvar_hits, xvar_saves;
 static const gba_t *tg;                 // core during translation (ROM literals, timing tables)
 static u32 *stub_ld[2][4], *stub_st[2][4], *rstub[2], *rstub_ld[2], *tseg_stub, *tseg_k, *tseg_a;   // [prefetch variant]
 static u32 *stub_ldf[3][4];             // fast load front-ends (no prefetch): [guess IW, EW, ROM][amask], NULL: none
@@ -2581,6 +2593,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     memset(dtab, 0, sizeof(dtab));
     aused = 0;
     memset(atab, 0, sizeof(ablock_t) << A_HASH_BITS);
+    memset(xvar, 0, sizeof(xvar));
     if (xg) memset(xg->xl_hot, 0, sizeof(xg->xl_hot));
     itcm_used = itcm_stub_end;
     tier_used = TIER_FIRST; tier_nven = 0;                   // tier blocks go too (veneer pool and credit helpers stay)
@@ -2704,6 +2717,8 @@ static void ensure_room(void)
                 atab[i].code = NULL; atab[i].lent = NULL; atab[i].hits = 0; jita_stats.evicted++;
             }
         }
+        for (u32 v = 0; v < XV_N; v++)                                // saved translations in the chunk go too
+            if (xvar[v].code && xvar[v].code < chi && xvar[v].code + xvar[v].nwords > clo) { xvar[v].code = NULL; xvar[v].key = 0; }
         slots_evict(clo, chi);
         evict_pos = hi;
         jita_stats.flushes++;
@@ -2804,6 +2819,68 @@ void jita_tier_log(void)
                             (unsigned long)tier_used, (unsigned long)tier_words, (unsigned long)tier_moved, (unsigned long)tier_resets,
                             (unsigned long)tier_nven);
 }
+// The translation fields of an entry (not key, hits, bad, mru, smc).
+static inline void xv_take(ablock_t *to, const ablock_t *from)
+{
+    to->code = from->code; to->src = from->src; to->nsrc = from->nsrc; to->maxc = from->maxc;
+    to->store = from->store; to->itcm = from->itcm; to->fixed = from->fixed; to->pflive = from->pflive;
+    to->careful = from->careful; to->lent = from->lent; to->nwords = from->nwords;
+}
+// Keep b's current translation (before it is replaced or dropped).
+GBA_NW __attribute__((noinline)) static void xv_save(const ablock_t *b)
+{
+    if (!b->code || b->itcm || b->lent || !b->nsrc || gba_xlnovar) return;
+    u32 s = XV_N;
+    for (u32 v = 0; v < XV_N; v++) if (!xvar[v].code) { s = v; break; }
+    if (s == XV_N) { s = xvar_rr; xvar_rr = (xvar_rr + 1) & (XV_N - 1); }
+    xvar[s].key = b->key; xv_take(&xvar[s], b);
+    xvar_saves++;
+}
+// A saved translation of b->key made from the current source: swapped with
+// b's (b then holds it). src: the current source (word aligned).
+GBA_NW __attribute__((noinline)) static bool xv_find(ablock_t *b, const u32 *src)
+{
+    if (gba_xlnovar) return false;
+    u32 key = b->key;
+    for (u32 v = 0; v < XV_N; v++) {
+        ablock_t *x = &xvar[v];
+        if (x->key != key || !x->code) continue;
+        u32 nw = (x->nsrc + ((key & 2) ? 2 : 0) + 3) / 4, d = 0;
+        for (u32 i = 0; i < nw; i++) d |= src[i] ^ x->src[i];
+        if (d) continue;
+        ablock_t tmp = *b;
+        xv_take(b, x);
+        if (tmp.code && !tmp.itcm && !tmp.lent) xv_take(x, &tmp); else { x->key = 0; x->code = NULL; }
+        xvar_hits++;
+        return true;
+    }
+    return false;
+}
+
+// get_block found b's source changed (src: the current source, word
+// aligned). 1: b now holds a saved translation of this source (page
+// generations refreshed); -1: self-modifying code (Unbound's mixer patches
+// its own loop for each channel: 49 translations per frame, ~1 ms each):
+// after XL_SMC_MAX new translations in a sweep period the interpreter runs
+// it (RAM and ARM blocks are no link targets: always entered through
+// get_block); 0: translate again (the old translation is saved).
+GBA_NW __attribute__((noinline)) static int xv_miss(ablock_t *b, const u32 *src, u32 pc0, u32 p0)
+{
+    u32 key = b->key;
+    if (xv_find(b, src)) {
+        u32 nw2 = (b->nsrc + ((key & 2) ? 2 : 0) + 3) / 4, np2 = rpage(pc0 + b->nsrc - 1) - p0 + 1;
+        if (rm_ok && !gba_xlnowg && np2 <= 3) for (u32 k = 0; k < np2; k++) b->src[nw2 + k] = rpage_gen(p0 + k);
+        return 1;
+    }
+    jita_stats.retrans++;                                        // code changed: translate again
+    xv_save(b);
+    if (++b->smc >= XL_SMC_MAX && !gba_xlsmcnative) {
+        b->bad = 9; b->code = NULL; b->lent = NULL; smc_marked++;
+        return -1;
+    }
+    return 0;
+}
+
 // Block for key (pc | thumb), translated when hot; NULL if none can run.
 __attribute__((section(".itcm.text.jita"), target("arm"), noinline))
 static ablock_t *get_block(gba_t *g, u32 key, bool hot)
@@ -2840,7 +2917,7 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
     if (!b->code) {
         if (b->bad || (!hot && ++b->hits < XL_HOT)) return NULL;
     } else {
-        if (gba_xltier && tier_base && !b->itcm && ++b->hits >= TIER_HITS) tier_move(g, key, b);
+        if (gba_xltier && tier_base && !b->itcm && !b->smc && ++b->hits >= TIER_HITS) tier_move(g, key, b);
         if (!b->nsrc) return b;                                  // ROM: never changes
 #ifdef ODSI_DEV
         jita_stats.checks++;
@@ -2868,18 +2945,12 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
             if (wg) for (u32 k = 0; k < np; k++) gw[k] = rpgen[p0 + k];   // checked now: current generations
             return b;
         }
-        jita_stats.retrans++;                                    // code changed: translate again
+        int m = xv_miss(b, src, pc0, p0);                        // source changed (NWRAM: rare path)
+        if (m > 0) return b;                                     // a saved translation of this source
+        if (m < 0) return NULL;                                  // keeps changing: the interpreter
 #ifdef ODSI_DEV
         rt_note(key, nw);
 #endif
-        // Self-modifying code (Unbound's mixer patches its own loop for each
-        // channel: 49 translations per frame, ~1 ms each): after XL_SMC_MAX
-        // translations in a sweep period the interpreter runs the block
-        // (RAM and ARM blocks are no link targets: always entered here).
-        if (++b->smc >= XL_SMC_MAX && !gba_xlsmcnative) {
-            b->bad = 9; b->code = NULL; b->lent = NULL; smc_marked++;
-            return NULL;
-        }
     }
 #ifdef ODSI_DEV
     u32 t0 = cpuGetTiming();
@@ -3210,7 +3281,7 @@ void jita_log(void)
             (unsigned long)tmr_why[1], (unsigned long)tmr_why[2], (unsigned long)tmr_why[3], (unsigned long)tmr_why[4],
             (unsigned long)tmr_why[5], (unsigned long)tmr_why[6], (unsigned long)tmr_why[7], (unsigned long)tmr_why[8]);
     TRAPLOG("GBA_JITA_SMC", "full=%lu words=%lu no_marks=%lu", (unsigned long)smc_full, (unsigned long)smc_words, (unsigned long)smc_nowg);
-    TRAPLOG("GBA_JITA_SMCI", "marked_now=%lu", (unsigned long)smc_marked);
+    TRAPLOG("GBA_JITA_SMCI", "marked_now=%lu variant_hits=%lu variant_saves=%lu", (unsigned long)smc_marked, (unsigned long)xvar_hits, (unsigned long)xvar_saves);
 
     TRAPLOG("GBA_JITA_CAREFUL", "runs=%lu", (unsigned long)jita_stats.careful);
 #ifdef ODSI_DEV

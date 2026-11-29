@@ -845,3 +845,11 @@ DEV break counters (GBA_BREAKS, v39 DEV on the DSi): 1.03 M outer-loop passes pe
 | FireRed (this script) | 74.2 | 73.9 | 61.8 | 92 % | e4e4174c EXACT | 2 % |
 Cause (Unbound, DEV counters on melonDS, 1,800 frames): 113,393 translations, 88,005 of them again after a source change, 160 k full source compares. The retranslated keys are ARM IWRAM code at 0x0300619c-0x03006314: a sound mixer (not the MP2K one) that patches its own inner loop for each channel (030061d8: ldm a table of instruction words, add lr, pc, #52; stm lr, {r0, r1} into the loop). New DEV histogram XL_RETRANS.
 v41: after XL_SMC_MAX = 8 translations after source changes, a block is interpreted (bad = 9); counts and marks are cleared every 600 frames (on_frame), so code that changes once per scene comes back to native. Unbound 1,800 frames (DEV): 2,351 translations, 236 retranslations, translator 1.0 s (was 112.7 s), EXACT. DSi Unbound bench **26.0 fps** (median 21.5), EXACT; now 60 % interpreter (the patched mixer loop). melonDS: iotest, Unbound 900, Monomyth 900, Lazarus 600 EXACT. DEV ITCM: hb_dist to main RAM for DEV only (GBA_HOTD).
+v41 DSi: Monomyth 20.9 fps (was 12.6), Lazarus 64.2, EXACT.
+v42: saved translations of changing blocks (128-entry table, arena code only; swapped in when the current source equals a saved copy; ring eviction and arena resets drop them; no tier moves for such blocks; the mismatch path is one NWRAM function so the ITCM still fits the stubs). Unbound 1,800 frames (DEV): 38,609 variant hits, 687 saves, no block marked for the interpreter, EXACT.
+| DSi (EXACT) | v39 | v41 | v42 |
+|---|---|---|---|
+| Unbound bench | 14.2 | 26.0 | **36.7** (median 33.1) |
+| Monomyth bench | 12.6 | 20.9 | **35.8** (median 33.4) |
+| Lazarus bench | 64.5 | 64.2 | 63.7 |
+melonDS v42 release: iotest, Unbound 900, Monomyth 900, Lazarus 600, FireRed 300 EXACT. Unbound (v42) phases: interpreter 31 %, native 42 %, dispatcher 16 %; interpreter phase: run_arm 52 %, run_thumb 16 %.

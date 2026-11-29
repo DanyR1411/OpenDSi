@@ -37,6 +37,7 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlnopend;                       // A/B XLNOPEND: chain lookups never displace (old)
 u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall, gba_xloldchk, gba_xlnoio, gba_xlnom4a, gba_xlm4a, gba_xlnomulpair, gba_xlnotirq;
 #else
 #define gba_xlcareful 0
@@ -67,6 +68,11 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xltxarena 0
 #define gba_xlnoiox 0
 #define gba_xlnodt 0
+#ifdef ODSI_M4AFAST
+#define gba_xlnopend 0
+#else
+#define gba_xlnopend 1                  // plain build: its ITCM has ~36 bytes left (the call would push the stubs out)
+#endif
 #endif
 #define XL_CYC_LINE 1232u                // gba_mem.c CYC_LINE
 
@@ -2594,6 +2600,18 @@ static void ensure_room(void)
     }
 }
 
+static u32 pend_key[256];                                        // chain-lookup counts for keys in full sets
+static u8 pend_n[256];
+// Main RAM (rare path; the ITCM is full in the plain build).
+__attribute__((long_call, noinline)) static bool pend_hot(u32 key)
+{
+    if (gba_xlnopend) return false;
+    u32 i = (key * 2654435761u) >> 24;
+    if (pend_key[i] != key) { pend_key[i] = key; pend_n[i] = 0; }
+    if (++pend_n[i] < XL_HOT) return false;
+    pend_n[i] = 0;
+    return true;
+}
 #ifdef ODSI_DEV
 static u32 smc_full, smc_words, smc_nowg;                        // DEV: full source compares in get_block
 static u32 xe_n[10];                                             // DEV: xlate_enter calls, why the chain ended, runs (GBA_JITA_ENTER)
@@ -2674,7 +2692,12 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
     else {
         // New key. A key that is only counted (not hot) never displaces a
         // translated block; a hot key displaces the least recently used way.
-        if (set[0].code && set[1].code && !hot) return NULL;
+        if (set[0].code && set[1].code && !hot) {
+            // A chain lookup (not hot by itself): counted in a small side
+            // table; at XL_HOT it may displace the LRU way like a hot key
+            // (Lazarus 080045f9: 26.8 k chain ends at "no block" before).
+            if (gba_xlnopend || !pend_hot(key)) return NULL;
+        }
         u32 w;
         if (!set[0].code) w = 0;
         else if (!set[1].code) w = 1;

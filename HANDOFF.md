@@ -233,9 +233,10 @@ exact, FireRed bench exact.
 | v15p_rel / v16p_rel (plain default) | native timer/VCOUNT/KEYINPUT/DISPCNT/DMA/video I/O (+ v16: return table) | 95.9 / 97.1 |
 | v15n_rel (M4AFAST=1) | + lean mixer, margin 1024, Thumb entry/exit in ITCM | 108.7 (FireRed 119.6) |
 | **v16n_rel** (M4AFAST=1) | + shared table for dynamic exits, 8-bit VCOUNT | **110.0** (FireRed 120.8) |
+| **v17n_rel** (M4AFAST=1) | + warm chain targets may displace in full sets | **111.0** (FireRed 122.3) |
 | v15_rel / v16_rel (M4AFAST=1 TIER=1) | + NWRAM hot-code tier (policy 2) | 103.1 / 104.9 (melonDS sees only its cost) |
-All exact (Lazarus bench, FireRed bench, 7 games). v16n is the merge
-candidate if the DSi confirms it.
+All exact (Lazarus bench, FireRed bench, 7 games). v17n is the merge
+candidate if the DSi confirms it (v16n the fallback).
 Frozen builds in device_logs/frozen. DSi jobs (scratchpad dsi_jobs.txt) A/B
 them when the DSi is back; scratchpad dsi_summary.py prints the means.
 Merge rule (user): a release build >= 55 fps on the DSi Lazarus bench, all

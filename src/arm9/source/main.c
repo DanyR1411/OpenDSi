@@ -440,6 +440,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlm4a;
         gba_xlm4a = 1;
     }
+    else if (!strcmp(line, "XLNOPEND")) {                // A/B: chain lookups never displace a translated block (old)
+        extern u32 gba_xlnopend;
+        gba_xlnopend = 1;
+    }
     else if (!strcmp(line, "XLNODT")) {                  // A/B: no shared table for dynamic exits (old)
         extern u32 gba_xlnodt;
         gba_xlnodt = 1;

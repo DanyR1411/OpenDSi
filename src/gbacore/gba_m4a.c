@@ -27,6 +27,10 @@
 #define M4A_WORDS 27
 #define M4A_CRC   0x44E33F54u
 #define END_OFF   0x80u                 // END = O - 0x80 (the ble target)
+// m4a_core2: room to the ROM page end at a word start (4 samples, each step
+// < 128 bytes, + the next byte read). Same value in m4a_core2.s. Was 4096:
+// 6.25 % of each 64 KB sample page then ran translated.
+#define M4A2_MARGIN 1024u
 
 static u32 m4a_copy[M4A_WORDS];         // the matched code (cheap re-check)
 static bool m4a_seen;
@@ -193,7 +197,7 @@ static u32 m4a_exec(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_ou
     const u8 *page;
     // Fast path: every MUL at m = 1 (see m4a_core2.s), constant pass costs.
     if (use_asm && !gba_m4a_v1 && cnt < lim_cnt && (r3 >> 25) == 4 && (s32)r0 == (s8)r0 && (s32)(r0 + r1) == (s8)(r0 + r1)
-        && r9 < 0x00800000u && r4 < 0x3F800000u && (page = page_for(g, r3)) != NULL && (r3 & 0xFFFF) < 0x10000 - 4096) {
+        && r9 < 0x00800000u && r4 < 0x3F800000u && (page = page_for(g, r3)) != NULL && (r3 & 0xFFFF) < 0x10000 - M4A2_MARGIN) {
         const u32 pa = CNT(11, 11 * f + 3);             // mul .. beq, MULs at m = 1
         m4a2_t s = {
             r0, r1, r3, r9, r6, r7, r5, sl, fp, (u32)(uintptr_t)page - (r3 & 0xFFFF0000u), lim_cnt - cnt, r4,
@@ -379,7 +383,7 @@ GBA_M4AFAST u32 gba_m4a_fast(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 
     u32 o = at_o ? pc : pc - 8;
     u32 r0 = g->r[0], r1 = g->r[1], r3 = g->r[3], r4 = g->r[4], r5 = g->r[5], r8 = g->r[8], r9 = g->r[9];
     if ((r3 >> 25) != 4 || (s32)r0 != (s8)r0 || (s32)(r0 + r1) != (s8)(r0 + r1) || r9 >= 0x00800000u
-        || r4 >= 0x3F800000u || (r3 & 0xFFFF) >= 0x10000 - 4096 || left <= 64)
+        || r4 >= 0x3F800000u || (r3 & 0xFFFF) >= 0x10000 - M4A2_MARGIN || left <= 64)
         return pc;
     u32 buf = r5 & 0x3FFFFFFF, boff = buf & 0x7FFF, code = o & 0x7FFF;
     u32 span = (r8 & ~3u) + 0x634 + 4;

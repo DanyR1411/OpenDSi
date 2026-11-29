@@ -440,6 +440,18 @@ static void autorun_one(const char *line)
         extern u32 gba_xlm4a;
         gba_xlm4a = 1;
     }
+    else if (!strcmp(line, "XLNODT")) {                  // A/B: no shared table for dynamic exits (old)
+        extern u32 gba_xlnodt;
+        gba_xlnodt = 1;
+    }
+    else if (!strcmp(line, "XLNOIOX")) {                 // A/B: VCOUNT loads and DMA address stores leave native code (old)
+        extern u32 gba_xlnoiox;
+        gba_xlnoiox = 1;
+    }
+    else if (!strcmp(line, "XLTXARENA")) {               // A/B: the shared Thumb entry/exit in the arena, not ITCM (old)
+        extern u32 gba_xltxarena;
+        gba_xltxarena = 1;
+    }
     else if (!strcmp(line, "XLTIER")) {                  // A/B: hot blocks move to a DSi NWRAM code tier (WRAM-B)
         extern u32 gba_xltier;
         gba_xltier = 1;

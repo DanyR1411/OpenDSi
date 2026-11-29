@@ -128,7 +128,7 @@ word:
     ldr     r4, [r12]
     ldr     r5, [r12, #0x630]
     ldr     lr, [sp, #F_PGEND]
-    add     r12, r2, #4096      @ the next 4 samples stay in the page
+    add     r12, r2, #1024      @ the next 4 samples stay in the page (4 x < 128 bytes + 1; was 4096)
     cmp     r12, lr
     bhs     out_lf
     cmp     r10, #0

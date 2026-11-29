@@ -113,10 +113,6 @@ INCLUDEFLAGS	:= $(foreach path,$(INCLUDEDIRS),-I$(path)) \
 
 LIBDIRSFLAGS	:= $(foreach path,$(LIBDIRS),-L$(path)/lib)
 
-ASFLAGS		:= -x assembler-with-cpp $(INCLUDEFLAGS) $(DEFINES) \
-		   $(ARCH) -ffunction-sections -fdata-sections \
-		   -specs=$(SPECS) $(ASFLAGS)
-
 # -Os: cold code (UI, loader, Wi-Fi link, telemetry) small. The GBA core
 # hot files set #pragma GCC optimize("O3") themselves.
 # DEV=1 adds development tools (benchmarks, JIT proof of concept, block
@@ -136,6 +132,11 @@ endif
 ifeq ($(XLPROF),1)
 DEFINES		+= -DXL_PROF
 endif
+
+# After the DEFINES above (m4a_core2.s tests ODSI_DEV: its section).
+ASFLAGS		:= -x assembler-with-cpp $(INCLUDEFLAGS) $(DEFINES) \
+		   $(ARCH) -ffunction-sections -fdata-sections \
+		   -specs=$(SPECS) $(ASFLAGS)
 
 CFLAGS		:= $(WARNFLAGS) $(INCLUDEFLAGS) $(DEFINES) \
 		   $(ARCH) -Os -ffunction-sections -fdata-sections \

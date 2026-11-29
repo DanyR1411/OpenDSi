@@ -676,18 +676,34 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
             if (gbav_pc_itcm[i] * 200 > it && o < (int)sizeof(line) - 24)
                 o += snprintf(line + o, sizeof(line) - o, "%03x:%lu ", i << 9, (unsigned long)gbav_pc_itcm[i]);
         TRAPLOG("GBA_PCS_ITCM", "%s", line);
-        extern u32 gbav_pc_mr[256];
+        extern u32 gbav_pc_mr[1024];
         o = 0; line[0] = 0;
-        for (int i = 0; i < 256; i++) {                  // all buckets >= 0.25 % (several lines)
-            if (gbav_pc_mr[i] * 400 > gbav_pc_main)
-                o += snprintf(line + o, sizeof(line) - o, "%05x:%lu ", i << 10, (unsigned long)gbav_pc_mr[i]);
-            if (o > (int)sizeof(line) - 24 || (i == 255 && o)) { TRAPLOG("GBA_PCS_MAIN", "%s", line); o = 0; line[0] = 0; }
+        for (int i = 0; i < 1024; i++) {                 // 256-byte buckets >= 0.1 % (several lines; pcmap.py)
+            if (gbav_pc_mr[i] * 1000 > gbav_pc_main)
+                o += snprintf(line + o, sizeof(line) - o, "%05x:%lu ", i << 8, (unsigned long)gbav_pc_mr[i]);
+            if (o > (int)sizeof(line) - 24 || (i == 1023 && o)) { TRAPLOG("GBA_PCS_MR256", "%s", line); o = 0; line[0] = 0; }
         }
         extern u32 gbav_pc_fine[512];
         o = 0; line[0] = 0;
         for (int i = 0; i < 512; i++) {
             if (gbav_pc_fine[i] * 4000 > it) o += snprintf(line + o, sizeof(line) - o, "%04x:%lu ", i << 6, (unsigned long)gbav_pc_fine[i]);
             if (o > (int)sizeof(line) - 24 || (i == 511 && o)) { TRAPLOG("GBA_PCS_FINE", "%s", line); o = 0; line[0] = 0; }
+        }
+    }
+    {   // hottest translated code: arena / tier buckets -> the GBA block there at the end of the run
+        extern u32 gbav_pc_ar[8192 + 1024], gbav_pc_tier, gbav_pc_arena;
+        extern u32 jita_block_at(u32 host, u32 *start);
+        extern u32 *jita_arena_lo;
+        TRAPLOG("GBA_PCS_NATIVE", "arena=%lu tier=%lu", (unsigned long)gbav_pc_arena, (unsigned long)gbav_pc_tier);
+        for (int k = 0; k < 24; k++) {
+            u32 best = 0, bi = 0;
+            for (u32 i = 0; i < 8192 + 1024; i++) if (gbav_pc_ar[i] > best) { best = gbav_pc_ar[i]; bi = i; }
+            if (!best) break;
+            u32 host = bi < 8192 ? (u32)(uintptr_t)jita_arena_lo + (bi << 8) : 0x03100000u + ((bi - 8192) << 8), st = 0;
+            u32 key = jita_block_at(host + 128, &st);
+            TRAPLOG("GBA_PCS_HOT", "host=%08lx n=%lu key=%08lx block_host=%08lx", (unsigned long)host, (unsigned long)best,
+                    (unsigned long)key, (unsigned long)st);
+            gbav_pc_ar[bi] = 0;
         }
     }
     if (gba_jita_on) jita_log();
@@ -701,6 +717,7 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     out->page_misses = r.misses;
     snprintf(out->reason, sizeof(out->reason), "%s", r.user_stop ? "user_stop" : stop_name(g->stop));
     extern u32 jita_stub_hi;
+    { extern void jita_tier_log(void); if (gba_jita_on) jita_tier_log(); }   // NWRAM tier use (release too)
     TRAPLOG("GBA_RUN_END", "stop=%s pc=%08lx opcode=%08lx thumb=%lu text=\"%s\" frames=%lu "
             "instructions=%llu spin_skipped=%llu real_ms=%lu fps_x10=%lu mips_x10=%lu page_misses=%lu "
             "miss_ms=%lu render_ms=%lu poll_ms=%lu frame_cb_ms=%lu forced_blank_frames=%lu "

@@ -224,6 +224,38 @@ exact, FireRed bench exact.
   loads ldf2_0 when the mixer is translated); xlate_enter 7 %; interpreter
   15 % (bx veneers at 03005950/03005757, short Thumb blocks, mrs/msr IRQ code).
 
+## Night 2026-11-28/29 summary (DSi offline since 19:53; all work on melonDS + Mac)
+| build | content | melonDS Lazarus fps |
+|---|---|---|
+| v10_rel (b36f831) | DSi stop fixes, defaults off, GBA_HOTREL | 93.2 |
+| v4w_rel | v4 (8cc82ce) + the same net.c | 92.3 |
+| v11_rel (M4AFAST=1) | lean mixer path in ITCM | 96.7 |
+| v15p_rel / v16p_rel (plain default) | native timer/VCOUNT/KEYINPUT/DISPCNT/DMA/video I/O (+ v16: return table) | 95.9 / 97.1 |
+| v15n_rel (M4AFAST=1) | + lean mixer, margin 1024, Thumb entry/exit in ITCM | 108.7 (FireRed 119.6) |
+| **v16n_rel** (M4AFAST=1) | + shared table for dynamic exits, 8-bit VCOUNT | **110.0** (FireRed 120.8) |
+| v15_rel / v16_rel (M4AFAST=1 TIER=1) | + NWRAM hot-code tier (policy 2) | 103.1 / 104.9 (melonDS sees only its cost) |
+All exact (Lazarus bench, FireRed bench, 7 games). v16n is the merge
+candidate if the DSi confirms it.
+Frozen builds in device_logs/frozen. DSi jobs (scratchpad dsi_jobs.txt) A/B
+them when the DSi is back; scratchpad dsi_summary.py prints the means.
+Merge rule (user): a release build >= 55 fps on the DSi Lazarus bench, all
+references exact, FireRed bench exact -> merge `timing` to main. If v15n (or
+v16n) reaches it: make M4AFAST the default (and TIER only if the DSi A/B
+shows a gain), rerun the melonDS gate on the default build, commit, merge.
+
+## Next candidates (from the v14 DEV counters, melonDS Lazarus bench)
+- Dispatcher chain ends at "no block" 970 k / 1.35 M calls. Systematic ones:
+  the mixer's mode-switch thunks (Thumb `bx r0` 03005756 -> ARM, 112 k;
+  ARM `bx r0` 03005950 -> Thumb, 91 k): BX with a state change always leaves
+  native code (Thumb K_BX: add_miss for ARM targets; the ARM front end has no
+  BX). Native needs the refill timing of the other fetch width and the T bit
+  in the exit pc (bit 0) for xlate_enter. Short Thumb blocks that end in a
+  conditional branch (030056d5 63 k, 0821d939 41 k) are refused (why=8).
+- I/O exits left (266 k): DMA3CNT start, KEYINPUT, BG scroll stores (need the
+  video line), DISPCNT loads.
+- 1.42 M of 3.27 M native runs leave through a link slot (unlinked or
+  dynamic exits): check which (exit pc histogram with a real counter).
+
 ## Ideas not done yet (suggestions, not orders)
 - Measure tier 2 on the DSi; extend inline accesses (ROM data, stores in RAM
   blocks with the SMC range check), fewer stub calls.

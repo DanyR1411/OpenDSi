@@ -812,3 +812,11 @@ Phase-restricted release profiles (new autorun PCPHASE n, release builds too; ga
 v35: MRS (CPSR: guest NZCV from the host flags inside a block + g->cpsr; SPSR: g->spsr) in the ARM translator; MSR still ends a block. DSi 62.8 fps (median 65.6), EXACT: no gain (the IRQ handler is not a cost). Kept as DEV switch XLMRS, off by default.
 v36: an I/O write that leaves the next-event cache valid (no time passed, same cached event time) keeps next_event (gba_event_dist would return the value gba_sync just stored). Mac references: 36 of 36 OK (12 ROMs x default, SYNCALL, EVCHECK bad=0). DSi 63.0 fps (median 65.8), EXACT: no measurable change. Release save-frame profile before it (v34): stubs 13.5 %, gba_xl_io 11 % (Thumb build: 16 %), gba_event_dist + event_dist_full 8 %, io_write16 + gba_write16 7 %.
 Gate notes: the timing ROM needs a DEV build (IWDUMP is a DEV command), so "release timing" in the v20/v22 chains was not a valid step; the DEV timing step is (ALL EXACT on v22_dev). v22 coverage: The_purple_night CRC = Mac (b25c4136), flagged only for STUBS_IN_MAIN_RAM (v22 DEV ITCM full); DEV ITCM room now: fwin_fill and gba_read32 in main RAM for DEV only (GBA_HOTD; release byte-identical).
+ITCM placement A/B for the native I/O handler (DSi, Lazarus, all EXACT; lost = time below 59.73 fps):
+| build | change | avg | median | save frames | lost in the save | lost elsewhere |
+|---|---|---|---|---|---|---|
+| v36 | (I/O handler ARM in NWRAM) | 63.0 | 65.8 | 14.7 s | 9.7 s | **5.2 s** |
+| v37 | gba_xl_io (ARM) + odsi_xl_io in ITCM; gba_m4a_fast, dma_run to NWRAM | 62.4 | 64.0 | 12.4 s (20 fps) | 7.4 s | 6.7 s |
+| v38 | gba_xl_io as Thumb in ITCM; dma_run, gba_obs_dist to NWRAM | 62.9 | 64.4 | 12.9 s | 7.9 s | 5.8 s |
+The handler in ITCM makes the save ~20 % faster, but what has to leave ITCM costs more in normal play: v36 stays. Next: free ITCM that normal play does not use (boot9_stub, 460 bytes, runs only when an NDS file boots), then retry.
+FireRed v36: 70.4 fps (median 79.1, full 60 84 %), EXACT.

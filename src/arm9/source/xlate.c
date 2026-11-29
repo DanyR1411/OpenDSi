@@ -318,7 +318,7 @@ static u32 xl_sink;                      // loads read it, stores write it away
 // Cycles not yet ticked before the current instruction: the interpreter's
 // pending ones, the blocks already run (g->xl_used), the running block's
 // counts (r10) and the counts its miss exit would add (not yet flushed).
-GBA_NW static u32 xl_pending(const gba_t *g, const u32 *saved, const u32 *site)
+GBA_NW __attribute__((target("arm"), optimize("O2"))) static u32 xl_pending(const gba_t *g, const u32 *saved, const u32 *site)
 {
     u32 r10 = saved[9], p = (r10 & 0xFFFF) + (r10 >> 16), b = site[0];
     if ((b & 0xFF000000u) != 0xEA000000u) return ~0u;
@@ -520,7 +520,7 @@ static __attribute__((noinline)) void iom_note(u32 a, const u32 *site)
 #endif
 
 u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site);
-GBA_NW __attribute__((used, noinline)) u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site)
+GBA_NW __attribute__((used, noinline, target("arm"), optimize("O2"))) u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site)
 {
     u64 r = xl_io_do(g, a, saved, site);
 #ifdef ODSI_DEV
@@ -1108,6 +1108,10 @@ static bool tloop_has_counter(const u16 *src, int from, int to)
         if ((top >= 0x60 && top <= 0x67) || (top >= 0x70 && top <= 0x77) ||
             (top >= 0x80 && top <= 0x87) || (top >= 0x90 && top <= 0x97) ||
             (top >= 0xC0 && top <= 0xC7)) return true;                       // stores
+        // A call or a push is not a polling loop either (spin_check wants
+        // no writes; a callee can do anything). Lazarus' task loop
+        // 0821d92a-0821d93c (bl, then a state compare): 41 k exits.
+        if (top >= 0xF0 || top == 0xB4 || top == 0xB5 || top == 0x47) return true;
     }
     return false;
 }
@@ -1949,6 +1953,14 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         src = src_ptr(g, start, &maxb);
         src_pre = 0;
         if (!src || (start & (unit - 1))) { b->bad = 4; return true; }
+        // Code before the start (same RAM): the polling-loop check of a short
+        // backward branch out of the block reads it (it only decides native
+        // or interpreter; the translation never uses it). Lazarus 030056d5:
+        // beq 28 bytes back to a loop with a store, 63 k exits per bench.
+        if (thumb) {
+            u32 off = (start >> 24) == 3 ? (start & 0x7FFF) : (start & 0x3FFFF);
+            src_pre = (int)(off / 2 < XL_PRE ? off / 2 : XL_PRE);
+        }
         nunits = maxb / unit;
         if (nunits > AMAX + 1) nunits = AMAX + 1;
     }

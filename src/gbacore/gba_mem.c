@@ -67,7 +67,7 @@ static void psg_restart(gba_t *g, u32 off, u32 v, int size)
     if (size == 1 ? (off & 1) && (v & 0x80) : (v & 0x8000) != 0) g->psg_trig[ch]++;
 }
 
-GBA_NW __attribute__((noinline)) static void io_notify(gba_t *g, u32 a, u32 v, int size)
+GBA_NW GBA_ARMFN __attribute__((noinline)) static void io_notify(gba_t *g, u32 a, u32 v, int size)
 {
     u32 off = a & 0x3FF;
     if (off >= 0x64 && off <= 0x7D) psg_restart(g, off, v, size);
@@ -621,7 +621,7 @@ static bool io_open(u32 off)
 // ranges read 0. Write-only registers (scroll, affine, windows, mosaic, BLDY,
 // FIFO, DMA addresses) keep their old behaviour (real hardware: open bus).
 // Internal users (byte writes) use io_read16 unmasked.
-GBA_NW __attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 off)
+GBA_NW GBA_ARMFN __attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 off)
 {
     if (io_open(off & 0x3FE)) return open_bus16(g, off);
     u16 v = io_read16(g, off);
@@ -651,7 +651,7 @@ GBA_NW __attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 off)
     }
 }
 
-GBA_NW static void io_write16(gba_t *g, u32 off, u16 v)
+GBA_NW GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
 {
     // Next event: recompute when an input changes (DISPSTAT, sound, FIFO
     // A/B, DMA, timers). Other registers do not move it (EVCHECK test).
@@ -777,7 +777,7 @@ static u8 save_read8(gba_t *g, u32 a)
     }
 }
 
-GBA_NW static void save_write8(gba_t *g, u32 a, u8 v)
+GBA_NW GBA_ARMFN static void save_write8(gba_t *g, u32 a, u8 v)
 {
     g->save_dirty = 1;
     switch (g->save_type) {

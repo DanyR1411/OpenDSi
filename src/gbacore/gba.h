@@ -26,8 +26,10 @@
 // 0x03700000, cached: an I-cache line fill costs ~40 cycles there, ~93 from
 // main RAM; BENCH3). Copied at boot (nwcode.c); only GBA-run code may use it.
 #define GBA_NW __attribute__((section(".nwram.text")))
+#define GBA_ARMFN __attribute__((target("arm")))   // ARM code (faster per instruction than Thumb)
 #else
 #define GBA_NW
+#define GBA_ARMFN
 #define GBA_HOTREL
 #define GBA_M4AFAST
 #define GBA_HOT

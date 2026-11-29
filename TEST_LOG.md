@@ -823,3 +823,14 @@ FireRed v36: 70.4 fps (median 79.1, full 60 84 %), EXACT.
 
 ### v36 merge gate (melonDS, DSi mode, 13:14-15:04): all EXACT
 Release: 7 games EXACT, Lazarus bench 36a19c0d, FireRed bench 7b786801 (GBA_NWCODE ok=1, stubs in ITCM to 01007f64). DEV: 7 games EXACT; XLM4A XLTIER XLWGCHECK 7 games EXACT (wg_bad=0); timing ROM ALL EXACT; network boot associated; Lazarus SYNCALL + ROMSLOTS 24 EXACT; coverage 10 of 10 EXACT (FuzzARM, THUMB_Any, ARM_Any, Apotris, Skyland, BlindJump, Attack_on_Voxelburg, BeatBeast, The_purple_night, piuGBA demo). DSi: Lazarus 63.0 fps, FireRed 70.4 fps, both EXACT. Merge rule met: timing merged to main.
+
+### v39: per-K prefetch-credit helpers in the NWRAM tier
+tseg with add = 0 ("use credit": s = min(c, K); x -= s; c -= s) called the ITCM helper tseg_k (mov r11, #K; bl; 9 words with a push/pop of r0). Now 31 helpers, one per K (K <= cap <= 24), made once at tier_init after the veneer pool: ldrb r11,[pf_c]; sub r10,r10,r11,lsl#16; sub r11,r11,#K; bic r11,r11,r11,asr#31; add r10,r10,r11,lsl#16; strb r11,[pf_c]; bx lr (flag-free, no stack); the call site is one bl. Same arithmetic. DEV A/B switch XLNOTKN.
+| DSi (EXACT) | v36 | v39 |
+|---|---|---|
+| Lazarus avg / median / p10 | 63.0 / 65.8 / 53.9 | **64.5 / 66.1 / 55.8** |
+| Lazarus full 60 | 71 % | **78 %** |
+| Lazarus lost vs 59.73: save / elsewhere | 9.7 s / 5.2 s | 9.6 s / **3.1 s** |
+| slowest gameplay 60-frame window | 42.7 fps | **50.1 fps** |
+| FireRed avg / p10 / full 60 | 70.4 / 54.9 / 84 % | **72.0 / 57.5 / 88 %** |
+melonDS: iotest, FireRed 300, Lazarus 600 EXACT; stubs in ITCM.

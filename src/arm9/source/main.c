@@ -332,6 +332,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlnotime;
         gba_xlnotime = 1;
     }
+    else if (!strcmp(line, "XLNOTKN")) {                 // A/B: no per-K credit helpers (old)
+        extern u32 gba_xlnotkn;
+        gba_xlnotkn = 1;
+    }
     else if (!strcmp(line, "XLMRS")) {                   // A/B: MRS inside ARM blocks (v35)
         extern u32 gba_xlnomrs;
         gba_xlnomrs = 0;

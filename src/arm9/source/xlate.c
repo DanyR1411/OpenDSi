@@ -37,6 +37,7 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlnotkn;                        // A/B XLNOTKN: no per-K credit helpers in the tier (old: mov + bl tseg_k)
 u32 gba_xlnomrs = 1;                    // XLMRS: MRS inside ARM blocks (v35; off: no DSi gain)
 u32 gba_xlnopend;                       // A/B XLNOPEND: chain lookups never displace (old)
 u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_xlmtab, gba_xlnoldf, gba_xltseg1, gba_xlnofe2, gba_xlstubmain, gba_xlsegall, gba_xloldchk, gba_xlnoio, gba_xlnom4a, gba_xlm4a, gba_xlnomulpair, gba_xlnotirq;
@@ -69,6 +70,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xltxarena 0
 #define gba_xlnoiox 0
 #define gba_xlnodt 0
+#define gba_xlnotkn 0
 #define gba_xlnomrs 1                  // v35 DSi: MRS native gave 62.8 fps vs 63.0 (IRQ handler not a cost): off
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -218,6 +220,15 @@ u32 jita_tier_lo, jita_tier_hi;         // PC sampler (gba_video.c)
 #define TIER_HITS 64                    // entries after translation before the move (24: 15,164 moves, 45 resets per Lazarus bench)
 #define TIER_RESET_FRAMES 1800          // at most one tier reset per 30 s (else: no more moves until then)
 #define TIER_VEN 128                    // veneers at the tier start (2 words each)
+// "Use credit" helpers per K (tseg with add = 0), after the veneer pool, made
+// once at tier_init (they depend on nothing that changes). 7 words, no
+// flags, no stack, K in the code: the call site is one bl (was mov + bl to
+// tseg_k: 9 words with a push/pop of r0). DSi pc samples, gameplay: the
+// prefetch-credit helpers were 5.7 % of the time.
+#define TK_MAX 31
+#define TK_WORDS (7 * TK_MAX)
+#define TIER_FIRST (2 * TIER_VEN + TK_WORDS)   // first word for tier blocks
+static u32 *tk_n[TK_MAX + 1];
 static u32 tier_nven, tier_moved, tier_resets, tier_reset_frame;
 #ifndef XLB_HOST
 #include <nds/nwram.h>
@@ -260,7 +271,22 @@ static bool tier_init(void)
     if (nw[0] != 0x12345678 || nw[0xFFFF] != 0x9ABCDEF0) { TRAPLOG("GBA_TIER", "off=rw"); return false; }
     tier_mpu();
     u32 base = ((u32)(uintptr_t)__nwram_end + 0xFFF) & ~0xFFFu;
-    tier_base = (u32 *)(uintptr_t)base; tier_words = (TIER_END - base) / 4; tier_used = 2 * TIER_VEN; tier_nven = 0;
+    tier_base = (u32 *)(uintptr_t)base; tier_words = (TIER_END - base) / 4; tier_used = TIER_FIRST; tier_nven = 0;
+    if (!gba_xlnotkn) {
+        u32 *w = tier_base + 2 * TIER_VEN;
+        for (u32 K = 1; K <= TK_MAX; K++, w += 7) {   // s = min(c, K): x -= s, c -= s (as tseg_k)
+            w[0] = 0xE5DCB000 | OFF_PFC;           // ldrb r11, [r12, #pf_c]          (c)
+            w[1] = 0xE04AA80B;                     // sub r10, r10, r11, lsl #16       (x -= c)
+            w[2] = 0xE24BB000 | K;                 // sub r11, r11, #K
+            w[3] = 0xE1CBBFCB;                     // bic r11, r11, r11, asr #31       (c' = max(c - K, 0))
+            w[4] = 0xE08AA80B;                     // add r10, r10, r11, lsl #16       (x += c': x -= c - c')
+            w[5] = 0xE5CCB000 | OFF_PFC;           // strb r11, [r12, #pf_c]
+            w[6] = 0xE12FFF1E;                     // bx lr
+            tk_n[K] = w;
+        }
+        DC_FlushRange(tier_base + 2 * TIER_VEN, TK_WORDS * 4);
+        IC_InvalidateRange(tier_base + 2 * TIER_VEN, TK_WORDS * 4);
+    }
     jita_tier_lo = base; jita_tier_hi = TIER_END;
     TRAPLOG("GBA_TIER", "on=1 base=%08lx words=%lu", (unsigned long)base, (unsigned long)tier_words);
     return true;
@@ -1373,6 +1399,11 @@ static void tseg(u32 add)
         E(0xE00EEFCE);                           // and lr, lr, lr, asr #31
         E(0xE28EB000 | T_CAP);                   // add r11, lr, #cap
         E(0xE5CCB000 | OFF_PFC);                 // strb r11, [r12, #pf_c]
+        T_CZERO = false;
+        return;
+    }
+    if (!add && K <= TK_MAX && tk_n[K]) {        // use credit only: per-K helper in the tier
+        E(bl_abs(tk_n[K]));
         T_CZERO = false;
         return;
     }
@@ -2541,7 +2572,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     memset(atab, 0, sizeof(ablock_t) << A_HASH_BITS);
     if (xg) memset(xg->xl_hot, 0, sizeof(xg->xl_hot));
     itcm_used = itcm_stub_end;
-    tier_used = 2 * TIER_VEN; tier_nven = 0;                 // tier blocks go too (the veneer pool stays reserved)
+    tier_used = TIER_FIRST; tier_nven = 0;                   // tier blocks go too (veneer pool and credit helpers stay)
     cb = arena; cn = 0; nlit = 0; ovf = false; climit = A_ARENA_WORDS;
     u32 cap = e_cap;
     e_cap = 4096;                                            // stubs (maybe) + shared entry/exit, one emission
@@ -2682,7 +2713,7 @@ static void tier_reset(void)
         t->itcm = 0;
     }
     slots_evict(tier_base, tier_base + tier_words);
-    tier_used = 2 * TIER_VEN;
+    tier_used = TIER_FIRST;
     tier_resets++;
     jita_stats.flushes++;
 }

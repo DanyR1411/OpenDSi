@@ -861,3 +861,5 @@ v44: an unconditional block end stops the scan unless an EARLIER branch jumps pa
 | Unbound | 36.7 | **41.7** (median 40.0) |
 | Monomyth | 35.8 | 36.0 |
 | Lazarus | 63.7 | **64.7** (median 67.3) |
+Monomyth DEV counters (v44, 3,000 frames with the bench keys, EXACT bc23b41d): dispatcher 20 %, interpreter 14 %, 73 k declined chain ends; refused: short Thumb RAM blocks 030017e9 / 03001875 (why=8), ARM blocks with MRS/MSR/BX 03001f0c, 030026fc-03002878 (why=5); its self-modifying mixer (0x03001b48-0x03001cc8) uses the variant cache (400 translations again).
+DSi stop 2026-11-29 ~20:40: during the v44 FireRed bench (it rebooted and started the run: AUTORUN KEYS logged, Wi-Fi off; no answer after that). melonDS runs the same FireRed bench with v44 EXACT 7b786801 (118.6 fps): not a v44 fault as far as melonDS shows. Needs a power cycle; scratchpad dsi_rescue.sh saves the logs when it answers.

@@ -239,6 +239,11 @@ exact, FireRed bench exact.
 | v30 | one 476 KB tier (WRAM-C after the code + WRAM-B at 0x03740000) | **63.1** |
 | v32 / v33 | block table cache-aligned / short RAM chain blocks (Flash thunk) | 63.1 / 63.0 (FireRed v32 70.3) |
 | v35 | MRS in ARM blocks (DEV XLMRS, off: no gain) | 62.8 |
+| v39 | per-K prefetch-credit helpers in the NWRAM tier | **64.5** (FireRed 72.0) |
+| v41-v44 | self-modifying code: interpret after 8 retranslations, reuse saved translations, block scan stops at unconditional branches | Lazarus 64.7; **Unbound 14.2 -> 41.7, Monomyth 12.6 -> 36.0** |
+Other games (A-press script, 12,000 frames, EXACT): Seaglass 106.8, FireRed 74.2 (v39). Unbound and Monomyth use a sound mixer that patches its own loop (not MP2K): see TEST_LOG "Other games".
+Next for Unbound/Monomyth: link ARM RAM blocks (every block run goes through the dispatcher: 944 runs per frame), skip the MP2K checks for games without that mixer (2.5 %), MRS/MSR/BX in ARM blocks (IRQ handlers), short Thumb RAM blocks.
+DSi stopped ~20:40 on 29 Nov during the v44 FireRed run (needs a power cycle).
 Not better on the DSi: tier threshold 32 (62.4), RAM look-back for the polling test (neutral, kept), MRS (off).
 Profiles now: release builds log GBA_PHASES and GBA_PCS* (pcmap.py), autorun PCWIN lo hi and PCPHASE n (release too). Gameplay (frames 4,500-10,400): native 48 % (stubs 16 %, tseg/tk credit helpers 5.7 %), dispatcher ~9 %, mixer ~8 % (counted in the xl phase), interpreter 15 % (run_arm 4.6 %, run_thumb 3.2 %: ~630 interpreted instructions per frame, cold), sync 6 %, halt 4 %, frame 4 %.
 DS mode: the GBA core needs DSi NWRAM since v22 (a DS refuses the run: GBA_NWCODE ok=0); tests run melonDS in DSi mode (compare.sh fixed in v29).

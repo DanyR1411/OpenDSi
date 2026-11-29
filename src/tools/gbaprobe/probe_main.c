@@ -90,11 +90,20 @@ static const char *io_name(u32 off)
     }
 }
 
+// LINEW=1: display register writes (0x000-0x055) during visible lines
+// (VCOUNT < 160): the per-line effects a frame-based renderer misses.
+static int linew_on;
+static u32 linew_n, linew_frames, linew_lastf = ~0u, linew_reg[0x2B], linew_dmaf, linew_dmareg[0x2B];
 static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
 {
     probe_t *p = ctx;
     u32 off = addr & 0x3FF;
     p->io_writes++;
+    if (linew_on && off < 0x56 && p->g->vcount < 160) {
+        linew_n++;
+        linew_reg[off >> 1]++;
+        if (p->g->frames != linew_lastf) { linew_frames++; linew_lastf = p->g->frames; }
+    }
     if (off == 0x000 && (value & 0xFFFF) != p->last_dispcnt) {
         p->dispcnt_changes++;
         printf("DISPCNT frame=%u value=%04x mode=%u forced_blank=%u bg=%x obj=%u pc=%08x\n",
@@ -197,6 +206,26 @@ static void on_frame(void *ctx, u32 frame)
                CR(g->r, 60), CR(&g->cycles, 8), CR(g->ewram, GBA_EWRAM_SIZE), CR(g->iwram, GBA_IWRAM_SIZE),
                CR(g->io, sizeof(g->io)), CR(g->pal, sizeof(g->pal)), CR(g->vram, GBA_VRAM_SIZE), CR(g->oam, sizeof(g->oam)));
 #undef CR
+    }
+    if (linew_on) {                     // HBlank DMA into a display register, active at VBlank
+        bool any = false;
+        for (int n = 0; n < 4; n++) {
+            u16 cnt = IO16(g, 0xBA + 12 * n);
+            u32 d = g->dma_dst[n];
+            if ((cnt & 0x8000) && ((cnt >> 12) & 3) == 2 && d >= 0x04000000u && d < 0x04000056u) {
+                any = true;
+                linew_dmareg[(d & 0x3FF) >> 1]++;
+            }
+        }
+        linew_dmaf += any;
+    }
+    if (linew_on && frame % 60 == 0) {
+        printf("LINEW frame=%u writes=%u frames_with=%u dma_frames=%u regs:", frame, linew_n, linew_frames, linew_dmaf);
+        for (u32 i = 0; i < 0x2B; i++) if (linew_reg[i]) printf(" %03x=%u", i * 2, linew_reg[i]);
+        printf(" dma:");
+        for (u32 i = 0; i < 0x2B; i++) if (linew_dmareg[i]) printf(" %03x=%u", i * 2, linew_dmareg[i]);
+        printf("\n");
+        linew_n = linew_frames = linew_dmaf = 0; memset(linew_reg, 0, sizeof(linew_reg)); memset(linew_dmareg, 0, sizeof(linew_dmareg));
     }
     if (getenv("MEMHASH") && frame % 60 == 0) {        // same fields/order as the DSi GBA_MH line
         uLong h = crc32(0L, Z_NULL, 0);
@@ -349,7 +378,8 @@ int main(int argc, char **argv)
         if (getenv("HBLE")) gba_hb_lineend = 1;          // HBlank-DMA scenes: every line end is an event (old)
         if (getenv("SNDLAZY")) gba_snd_lazy = 1;         // sound refill overflows are not events (old)
         extern u32 gba_sync_all;
-        if (getenv("SYNCALL")) gba_sync_all = 1;         // every HBlank and line end is an event (must not change results)
+        if (getenv("SYNCALL")) gba_sync_all = 1;
+        if (getenv("LINEW")) linew_on = 1;         // every HBlank and line end is an event (must not change results)
         extern u32 gba_hb_allines;
         if (getenv("HBALL")) gba_hb_allines = 1;          // HBlank-DMA scenes: events in blanking too (old)
         extern u32 gba_evcache_off, gba_evcache_check;

@@ -311,7 +311,7 @@ static u32 xl_sink;                      // loads read it, stores write it away
 // Cycles not yet ticked before the current instruction: the interpreter's
 // pending ones, the blocks already run (g->xl_used), the running block's
 // counts (r10) and the counts its miss exit would add (not yet flushed).
-static u32 xl_pending(const gba_t *g, const u32 *saved, const u32 *site)
+GBA_NW static u32 xl_pending(const gba_t *g, const u32 *saved, const u32 *site)
 {
     u32 r10 = saved[9], p = (r10 & 0xFFFF) + (r10 >> 16), b = site[0];
     if ((b & 0xFF000000u) != 0xEA000000u) return ~0u;
@@ -513,7 +513,7 @@ static __attribute__((noinline)) void iom_note(u32 a, const u32 *site)
 #endif
 
 u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site);
-__attribute__((used, noinline)) u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site)
+GBA_NW __attribute__((used, noinline)) u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site)
 {
     u64 r = xl_io_do(g, a, saved, site);
 #ifdef ODSI_DEV

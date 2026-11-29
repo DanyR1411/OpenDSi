@@ -23,7 +23,7 @@ def name(a):
     return '?'
 agg = {}; tot = 0
 for l in lines:
-    for tag, base, step in (('GBA_PCS_FINE', 0x01000000, 64), ('GBA_PCS_MAIN', 0x02000000, 1024), ('GBA_PCS_MR256', 0x02000000, 256)):
+    for tag, base, step in (('GBA_PCS_FINE', 0x01000000, 64), ('GBA_PCS_MAIN', 0x02000000, 1024), ('GBA_PCS_MR256', 0x02000000, 256), ('GBA_PCS_NW256', 0x03700000, 256)):
         if tag in l:
             for o, c in re.findall(r'([0-9a-f]+):(\d+)', l.split(tag, 1)[1]):
                 a = base + int(o, 16)

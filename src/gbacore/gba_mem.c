@@ -67,7 +67,7 @@ static void psg_restart(gba_t *g, u32 off, u32 v, int size)
     if (size == 1 ? (off & 1) && (v & 0x80) : (v & 0x8000) != 0) g->psg_trig[ch]++;
 }
 
-__attribute__((noinline)) static void io_notify(gba_t *g, u32 a, u32 v, int size)
+GBA_NW __attribute__((noinline)) static void io_notify(gba_t *g, u32 a, u32 v, int size)
 {
     u32 off = a & 0x3FF;
     if (off >= 0x64 && off <= 0x7D) psg_restart(g, off, v, size);
@@ -278,7 +278,7 @@ static void timers_tick(gba_t *g, u32 cyc)
 // One timer by cyc cycles, as timers_tick does for it (translated code stops
 // a timer before the cycles up to the stop are ticked). Only for a timer
 // without IRQ whose overflows nothing counts (no cascade, not a sound timer).
-__attribute__((noinline)) void gba_timer_advance(gba_t *g, int n, u32 cyc)
+GBA_NW __attribute__((noinline)) void gba_timer_advance(gba_t *g, int n, u32 cyc)
 {
     u16 ctl = IO16(g, 0x102 + 4 * n);
     if (!(ctl & 0x80)) return;
@@ -552,7 +552,7 @@ GBA_HOT bool gba_irq_pending(gba_t *g)
 }
 
 // ------------------------------------------------------------ I/O regs --
-static u16 io_read16(gba_t *g, u32 off)
+GBA_NW static u16 io_read16(gba_t *g, u32 off)
 {
     off &= 0x3FE;
     g->io_mask |= off == 0x004 ? 1 : off == 0x006 ? 2 : 4;
@@ -579,7 +579,7 @@ static u16 code16(gba_t *g, u32 a)
     return gba_read16(g, a);
 }
 
-__attribute__((noinline)) static u32 open_bus(gba_t *g)
+GBA_NW __attribute__((noinline)) static u32 open_bus(gba_t *g)
 {
     u32 pc = g->bus_pc;
     if (!(g->cpsr & 0x20)) return code16(g, pc + 8) | (u32)code16(g, pc + 10) << 16;
@@ -594,7 +594,7 @@ __attribute__((noinline)) static u32 open_bus(gba_t *g)
     return lo | hi << 16;
 }
 
-__attribute__((noinline)) static u16 open_bus16(gba_t *g, u32 a)
+GBA_NW __attribute__((noinline)) static u16 open_bus16(gba_t *g, u32 a)
 {
     u32 v = open_bus(g);
     return (u16)((a & 2) ? v >> 16 : v);
@@ -602,7 +602,7 @@ __attribute__((noinline)) static u16 open_bus16(gba_t *g, u32 a)
 
 // No memory at a: unused areas read open bus; the BIOS area past our 512-byte
 // BIOS reads 0 as before (the real BIOS has data there).
-__attribute__((noinline)) static u16 unmapped16(gba_t *g, u32 a)
+GBA_NW __attribute__((noinline)) static u16 unmapped16(gba_t *g, u32 a)
 {
     if ((a >> 24) == 0 && a < 0x4000) return 0;
     return open_bus16(g, a);
@@ -621,7 +621,7 @@ static bool io_open(u32 off)
 // ranges read 0. Write-only registers (scroll, affine, windows, mosaic, BLDY,
 // FIFO, DMA addresses) keep their old behaviour (real hardware: open bus).
 // Internal users (byte writes) use io_read16 unmasked.
-__attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 off)
+GBA_NW __attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 off)
 {
     if (io_open(off & 0x3FE)) return open_bus16(g, off);
     u16 v = io_read16(g, off);
@@ -651,7 +651,7 @@ __attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 off)
     }
 }
 
-static void io_write16(gba_t *g, u32 off, u16 v)
+GBA_NW static void io_write16(gba_t *g, u32 off, u16 v)
 {
     // Next event: recompute when an input changes (DISPSTAT, sound, FIFO
     // A/B, DMA, timers). Other registers do not move it (EVCHECK test).
@@ -727,7 +727,7 @@ static u8 flash_read(gba_t *g, u32 a)
     return g->sram[(g->flash_bank << 16) | a];
 }
 
-static void flash_write(gba_t *g, u32 a, u8 v)
+GBA_NW static void flash_write(gba_t *g, u32 a, u8 v)
 {
     g->epoch++;
     a &= 0xFFFF;
@@ -777,7 +777,7 @@ static u8 save_read8(gba_t *g, u32 a)
     }
 }
 
-static void save_write8(gba_t *g, u32 a, u8 v)
+GBA_NW static void save_write8(gba_t *g, u32 a, u8 v)
 {
     g->save_dirty = 1;
     switch (g->save_type) {
@@ -865,7 +865,7 @@ static u8 *plain_span(gba_t *g, u32 a, u32 bytes, bool rom, u32 *vo)
     }
 }
 
-static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl)
+GBA_NW static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl)
 {
     if (g->save_type == GBA_SAVE_EEPROM && ((*ps >> 24) == 0x0D || (*pd >> 24) == 0x0D)) return false;   // serial chip
     int step = word ? 4 : 2;
@@ -1092,7 +1092,7 @@ GBA_HOT u32 gba_read32(gba_t *g, u32 a)
     return gba_read16(g, a) | (u32)gba_read16(g, a + 2) << 16;
 }
 
-GBA_WARM void gba_write8(gba_t *g, u32 a, u8 v)   // main RAM: RAM byte writes are inline (wr8, stubs)
+GBA_NW GBA_WARM void gba_write8(gba_t *g, u32 a, u8 v)   // main RAM: RAM byte writes are inline (wr8, stubs)
 {
     BUSCNT(1, a);
     g->mem_writes++;

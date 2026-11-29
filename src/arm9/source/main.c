@@ -657,6 +657,8 @@ int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
     uint32_t t_boot0;
+    extern void nwcode_init(void);
+    nwcode_init();                  // first: the hot GBA code that runs from NWRAM (nwcode.c)
 
     // The ARM9/ARM7 mailbox (odsi_shared.h) is a fixed address: keep the
     // heap below it (it would otherwise grow past it: runs use ~12 MB).

@@ -865,7 +865,7 @@ static bool spin_timer(gba_t *g, u32 npc, u64 max_instructions)
 // to the same target with the same registers and flags, no write and no
 // event in between, repeats identically until the next event: add whole
 // iterations (cycles + instructions) up to just before it. Identical state.
-GBA_WARM static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
+GBA_NW GBA_WARM static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
 {
     gba_fold(g);
     if (spin_timer(g, npc, max_instructions)) return;
@@ -1309,7 +1309,7 @@ fn_out:
 #ifdef ARM9
 __attribute__((target("arm"), noinline))
 #endif
-static void run_arm(gba_t *g, rstate_t *st)
+GBA_NW static void run_arm(gba_t *g, rstate_t *st)
 {
     u32 pc = st->pc, left = st->left, valid_block = st->valid_block;
     fwin_t fw = st->fw;

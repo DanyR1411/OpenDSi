@@ -6,7 +6,7 @@
 @ data cost added to r10. Miss: return to lr (the block leaves; the
 @ interpreter runs the instruction). Regions 4-7, 14 and 15 go to C.
     .syntax unified
-    .section .text.odsi_xl_io, "ax", %progbits
+    .section .nwram.text.odsi_xl_io, "ax", %progbits   @ DSi NWRAM (nwcode.c)
     .arm
     .global odsi_xl_io
     .type   odsi_xl_io, %function

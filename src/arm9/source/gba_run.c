@@ -468,6 +468,12 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     memset(&r, 0, sizeof(r));
     R = &r;
     crash_stage = "gba_run";
+    {   // the hot GBA_NW code runs from NWRAM (nwcode.c): it must be there
+        extern bool nwcode_ok;
+        extern void nwcode_log(void);
+        nwcode_log();
+        if (!nwcode_ok) { snprintf(out->reason, sizeof(out->reason), "no_nwram_code"); return false; }
+    }
 
     r.f = fopen(path, "rb");
     if (!r.f) { snprintf(out->reason, sizeof(out->reason), "file_open_failed"); return false; }
@@ -685,6 +691,13 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
             if (gbav_pc_mr[i] * 1000 > gbav_pc_main)
                 o += snprintf(line + o, sizeof(line) - o, "%05x:%lu ", i << 8, (unsigned long)gbav_pc_mr[i]);
             if (o > (int)sizeof(line) - 24 || (i == 1535 && o)) { TRAPLOG("GBA_PCS_MR256", "%s", line); o = 0; line[0] = 0; }
+        }
+        extern u32 gbav_pc_nw[256];
+        o = 0; line[0] = 0;
+        for (int i = 0; i < 256; i++) {                  // NWRAM code (other=): 256-byte buckets (pcmap.py)
+            if (gbav_pc_nw[i] * 1000 > gbav_pc_other && gbav_pc_nw[i])
+                o += snprintf(line + o, sizeof(line) - o, "%04x:%lu ", i << 8, (unsigned long)gbav_pc_nw[i]);
+            if (o > (int)sizeof(line) - 24 || (i == 255 && o)) { TRAPLOG("GBA_PCS_NW256", "%s", line); o = 0; line[0] = 0; }
         }
         extern u32 gbav_pc_fine[512];
         o = 0; line[0] = 0;

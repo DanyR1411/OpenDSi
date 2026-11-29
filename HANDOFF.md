@@ -1,4 +1,4 @@
-# OpenDSi handoff (2026-11-27 night, branch `timing`)
+# OpenDSi handoff (2026-11-29, branch `timing`)
 
 ## Goal
 Stable 60 fps GBA emulation on a real Nintendo DSi with **exact** results:
@@ -223,6 +223,18 @@ exact, FireRed bench exact.
   3.5 KB main-RAM code per call, ~70 calls/frame); stubs 12 % (ROM byte
   loads ldf2_0 when the mixer is translated); xlate_enter 7 %; interpreter
   15 % (bx veneers at 03005950/03005757, short Thumb blocks, mrs/msr IRQ code).
+
+## Day 2026-11-29 (DSi back 07:52; all DSi numbers: Lazarus bench, EXACT)
+| build | content | DSi fps |
+|---|---|---|
+| v10 / v11 / v17n | hot C in ITCM / lean mixer / + v16-v17 work (M4AFAST=1) | 52.0 / 51.7 / 56.0 |
+| v16 (M4AFAST=1 TIER=1) | + NWRAM tier | 56.9 (FireRed 65.0) |
+| v18 | release defaults M4AFAST=1 TIER=1, displacement off, radio off before the ROM analysis | 56.6 (FireRed 64.8) |
+| v20 | WAITCNT same-value writes keep the translated code (Lazarus save: 64 arena resets) | 57.9 (FireRed 66.0, min 32.8) |
+| v21 | TM2/TM3 reload and stopped writes keep the next-event cache | **58.2** |
+| v22 | 22 KB of hot main-RAM C (I/O path, run_arm, spin_check, dma_fast, gbav_present) in DSi WRAM-C at 0x03700000 (own linker script arm9/ld/, nwcode.c) | pending |
+Main loss left: the Lazarus Flash save (frames 10,500-10,800, ~14 fps): ~19 native I/O accesses per byte round through main-RAM C (gba_xl_io, io_write16, io_read_cpu), event recomputes, one interpreted IWRAM thunk (03007d00 `ldrb r0,[r0]; bx lr`) and a timer start with IRQ that leaves native code. Tools: scratchpad windows.py (per-60-frame fps, time lost, the dip), the probe's FRAME lines print t_epoch and WAITCNT, release builds now log GBA_PHASES / GBA_PCS* (pcmap.py works on release logs).
+Merge: v18+ meets the rule on the DSi; the melonDS gate runs on the newest candidate (v22), then merge.
 
 ## Night 2026-11-28/29 summary (DSi offline since 19:53; all work on melonDS + Mac)
 | build | content | melonDS Lazarus fps |

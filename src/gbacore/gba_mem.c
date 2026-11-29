@@ -389,7 +389,7 @@ u32 gba_hb_allines;                     // A/B: 1 = HBlank DMA only scenes stop 
 // gba_event_dist recomputes only this part after one (ev_split).
 static u64 ev_oabs;                     // absolute time of the next event other than HBlank
 static u8 ev_split, ev_hb;              // ev_oabs valid (with ev_ok); HBlank part active
-GBA_HOT static inline u32 hb_dist(const gba_t *g, u16 stat)
+GBA_HOTD static inline u32 hb_dist(const gba_t *g, u16 stat)
 {
     if ((stat & 2) && (gba_hb_lineend || gba_sync_all)) return CYC_LINE - g->line_cycle;
     if ((stat & 0x10) || gba_hb_lineend || gba_sync_all || gba_hb_allines)    // HBlank IRQ (or A/B): every line

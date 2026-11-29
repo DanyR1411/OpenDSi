@@ -332,6 +332,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlnotime;
         gba_xlnotime = 1;
     }
+    else if (!strcmp(line, "XLSMCNATIVE")) {             // A/B: always translate changed code again (old)
+        extern u32 gba_xlsmcnative;
+        gba_xlsmcnative = 1;
+    }
     else if (!strcmp(line, "XLNOTKN")) {                 // A/B: no per-K credit helpers (old)
         extern u32 gba_xlnotkn;
         gba_xlnotkn = 1;

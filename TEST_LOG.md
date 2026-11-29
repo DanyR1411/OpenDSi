@@ -835,3 +835,13 @@ tseg with add = 0 ("use credit": s = min(c, K); x -= s; c -= s) called the ITCM 
 | FireRed avg / p10 / full 60 | 70.4 / 54.9 / 84 % | **72.0 / 57.5 / 88 %** |
 melonDS: iotest, FireRed 300, Lazarus 600 EXACT; stubs in ITCM.
 DEV break counters (GBA_BREAKS, v39 DEV on the DSi): 1.03 M outer-loop passes per Lazarus bench (86 per frame); 160 k of them after a native I/O hit set g->brk (gba_sync). v40 kept the break flag after native I/O hits (no IRQ can become pending there; run_thumb reloads its event countdown after every native run): DSi 64.4 fps (median 65.9), EXACT, save frames unchanged (14.6 s): no gain, removed. The counters stay (DEV).
+
+### Other games on the DSi (v39, Lazarus bench script: A every 40 frames from 1900, 12,000 frames; Mac references with the same keys)
+| game | avg | median | p10 | full 60 | state CRC | translator share |
+|---|---|---|---|---|---|---|
+| Unbound | **14.2** | 12.9 | 7.0 | 37 % | 3f14732c EXACT | 57 % |
+| Monomyth | **12.6** | 11.7 | 8.2 | 14 % | 933a6e4a EXACT | 58 % |
+| Seaglass | 106.8 | 110.5 | 95.7 | 99 % | dbeaedab EXACT | 2 % |
+| FireRed (this script) | 74.2 | 73.9 | 61.8 | 92 % | e4e4174c EXACT | 2 % |
+Cause (Unbound, DEV counters on melonDS, 1,800 frames): 113,393 translations, 88,005 of them again after a source change, 160 k full source compares. The retranslated keys are ARM IWRAM code at 0x0300619c-0x03006314: a sound mixer (not the MP2K one) that patches its own inner loop for each channel (030061d8: ldm a table of instruction words, add lr, pc, #52; stm lr, {r0, r1} into the loop). New DEV histogram XL_RETRANS.
+v41: after XL_SMC_MAX = 8 translations after source changes, a block is interpreted (bad = 9); counts and marks are cleared every 600 frames (on_frame), so code that changes once per scene comes back to native. Unbound 1,800 frames (DEV): 2,351 translations, 236 retranslations, translator 1.0 s (was 112.7 s), EXACT. DSi Unbound bench **26.0 fps** (median 21.5), EXACT; now 60 % interpreter (the patched mixer loop). melonDS: iotest, Unbound 900, Monomyth 900, Lazarus 600 EXACT. DEV ITCM: hb_dist to main RAM for DEV only (GBA_HOTD).

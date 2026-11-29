@@ -37,6 +37,7 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlsmcnative;                    // A/B XLSMCNATIVE: always translate changed code again (old)
 u32 gba_xlnotkn;                        // A/B XLNOTKN: no per-K credit helpers in the tier (old: mov + bl tseg_k)
 u32 gba_xlnomrs = 1;                    // XLMRS: MRS inside ARM blocks (v35; off: no DSi gain)
 u32 gba_xlnopend;                       // A/B XLNOPEND: chain lookups never displace (old)
@@ -71,6 +72,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnoiox 0
 #define gba_xlnodt 0
 #define gba_xlnotkn 0
+#define gba_xlsmcnative 0
 #define gba_xlnomrs 1                  // v35 DSi: MRS native gave 62.8 fps vs 63.0 (IRQ handler not a cost): off
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -160,6 +162,7 @@ typedef struct {
     u8 careful;                        // careful copy (key | XL_CAREFUL): a budget check before every instruction
     u32 *lent;                         // linked entry (budget check for the first segment), NULL: not linkable
     u8 mru;                            // set[0] only: way used last
+    u8 smc;                            // translations again after a source change (self-modifying code)
     u16 nwords;                        // arena words (code, literals, source copy): FIFO eviction
 #ifdef ODSI_DEV
     u32 runs, insns, natc;             // XL_PROF: runs, GBA instructions, native bus ticks (chain start block)
@@ -230,6 +233,9 @@ u32 jita_tier_lo, jita_tier_hi;         // PC sampler (gba_video.c)
 #define TIER_FIRST (2 * TIER_VEN + TK_WORDS)   // first word for tier blocks
 static u32 *tk_n[TK_MAX + 1];
 static u32 tier_nven, tier_moved, tier_resets, tier_reset_frame;
+#define XL_SMC_MAX 8                    // translations after source changes before a block is interpreted
+#define XL_SMC_FRAMES 600               // sweep period: counts and marks cleared (code that changes once per scene comes back)
+static u32 smc_marked;
 #ifndef XLB_HOST
 #include <nds/nwram.h>
 #define XMBK(n) (*(vu32 *)(0x04004040 + 4 * ((n) - 1)))
@@ -2617,8 +2623,26 @@ static inline __attribute__((always_inline)) void xw_note(u32 key, int kind)
         }
     }
 }
+// DEV: which blocks are translated again because their source changed.
+static struct { u32 key, n, words; } rtw[256];
+static void rt_note(u32 key, u32 nw)
+{
+    u32 h = (key * 2654435761u) >> 24;
+    for (u32 k = 0; k < 8; k++) {
+        u32 i = (h + k) & 255;
+        if (rtw[i].key == key || !rtw[i].key) { rtw[i].key = key; rtw[i].n++; rtw[i].words = nw; return; }
+    }
+}
 void jita_why_log(void)
 {
+    for (int t = 0; t < 10; t++) {
+        u32 best = 0, bi = 0;
+        for (u32 i = 0; i < 256; i++) if (rtw[i].n > best) { best = rtw[i].n; bi = i; }
+        if (!best) break;
+        TRAPLOG("XL_RETRANS", "key=%08lx n=%lu src_words=%lu", (unsigned long)rtw[bi].key, (unsigned long)rtw[bi].n, (unsigned long)rtw[bi].words);
+        rtw[bi].n = 0;
+    }
+    memset(rtw, 0, sizeof(rtw));
     for (int t = 0; t < 10; t++) {
         u32 best = 0, bi = 0;
         for (u32 i = 0; i < XW_N; i++) { u32 v = xw[i].decl + xw[i].none + xw[i].bad; if (v > best) { best = v; bi = i; } }
@@ -2760,6 +2784,20 @@ u32 jita_block_at(u32 h, u32 *start)
     return 0;
 }
 #endif
+// Every XL_SMC_FRAMES frames (gba_run.c on_frame): self-modifying-code counts
+// and marks cleared; a marked block counts up to XL_HOT again, then is
+// translated (and marked again if it still changes).
+GBA_NW void jita_smc_sweep(gba_t *g)
+{
+    if (!atab || !smc_marked) return;
+    for (u32 i = 0; i < (1u << A_HASH_BITS); i++) {
+        ablock_t *b = &atab[i];
+        b->smc = 0;
+        if (b->bad == 9) { b->bad = 0; b->hits = 0; g->xl_hot[xl_slot(b->key)] = 0; }
+    }
+    smc_marked = 0;
+}
+
 void jita_tier_log(void)
 {
     if (gba_xltier) TRAPLOG("GBA_TIER", "on=%d used_words=%lu of=%lu moved=%lu resets=%lu veneers=%lu", tier_base != NULL,
@@ -2831,6 +2869,17 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
             return b;
         }
         jita_stats.retrans++;                                    // code changed: translate again
+#ifdef ODSI_DEV
+        rt_note(key, nw);
+#endif
+        // Self-modifying code (Unbound's mixer patches its own loop for each
+        // channel: 49 translations per frame, ~1 ms each): after XL_SMC_MAX
+        // translations in a sweep period the interpreter runs the block
+        // (RAM and ARM blocks are no link targets: always entered here).
+        if (++b->smc >= XL_SMC_MAX && !gba_xlsmcnative) {
+            b->bad = 9; b->code = NULL; b->lent = NULL; smc_marked++;
+            return NULL;
+        }
     }
 #ifdef ODSI_DEV
     u32 t0 = cpuGetTiming();
@@ -3161,6 +3210,7 @@ void jita_log(void)
             (unsigned long)tmr_why[1], (unsigned long)tmr_why[2], (unsigned long)tmr_why[3], (unsigned long)tmr_why[4],
             (unsigned long)tmr_why[5], (unsigned long)tmr_why[6], (unsigned long)tmr_why[7], (unsigned long)tmr_why[8]);
     TRAPLOG("GBA_JITA_SMC", "full=%lu words=%lu no_marks=%lu", (unsigned long)smc_full, (unsigned long)smc_words, (unsigned long)smc_nowg);
+    TRAPLOG("GBA_JITA_SMCI", "marked_now=%lu", (unsigned long)smc_marked);
 
     TRAPLOG("GBA_JITA_CAREFUL", "runs=%lu", (unsigned long)jita_stats.careful);
 #ifdef ODSI_DEV

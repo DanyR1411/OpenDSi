@@ -311,6 +311,7 @@ static void on_frame_body(void *ctx, u32 frame)
     crash_main_beat++;
     if (IO16(g, 0) & 0x80)
         r->forced_blank_frames++;
+    if (frame % 600 == 0) { extern void jita_smc_sweep(gba_t *g); jita_smc_sweep(g); }   // XL_SMC_FRAMES (xlate.c)
     u32 t_cb = tm_ms();
     {                                                   // picture: DS 2D engine (gba_video.c)
         u32 t_r = tm_ms();

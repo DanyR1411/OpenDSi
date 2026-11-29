@@ -232,7 +232,17 @@ exact, FireRed bench exact.
 | v18 | release defaults M4AFAST=1 TIER=1, displacement off, radio off before the ROM analysis | 56.6 (FireRed 64.8) |
 | v20 | WAITCNT same-value writes keep the translated code (Lazarus save: 64 arena resets) | 57.9 (FireRed 66.0, min 32.8) |
 | v21 | TM2/TM3 reload and stopped writes keep the next-event cache | **58.2** |
-| v22 | 22 KB of hot main-RAM C (I/O path, run_arm, spin_check, dma_fast, gbav_present) in DSi WRAM-C at 0x03700000 (own linker script arm9/ld/, nwcode.c) | pending |
+| v22 | 22 KB of hot main-RAM C (I/O path, run_arm, spin_check, dma_fast, gbav_present) in DSi WRAM-C at 0x03700000 (own linker script arm9/ld/, nwcode.c) | 60.8 |
+| v25 | + mixer check, sound, interpreter helpers, translator scan in NWRAM (34 KB); page checks in ITCM | 61.4 |
+| v26 | loops with a call are not polling loops (41 k exits) | 62.0 |
+| v28 | native I/O path as ARM code | 62.8 (FireRed 69.9) |
+| v30 | one 476 KB tier (WRAM-C after the code + WRAM-B at 0x03740000) | **63.1** |
+| v32 / v33 | block table cache-aligned / short RAM chain blocks (Flash thunk) | 63.1 / 63.0 (FireRed v32 70.3) |
+| v35 | MRS in ARM blocks (DEV XLMRS, off: no gain) | 62.8 |
+Not better on the DSi: tier threshold 32 (62.4), RAM look-back for the polling test (neutral, kept), MRS (off).
+Profiles now: release builds log GBA_PHASES and GBA_PCS* (pcmap.py), autorun PCWIN lo hi and PCPHASE n (release too). Gameplay (frames 4,500-10,400): native 48 % (stubs 16 %, tseg/tk credit helpers 5.7 %), dispatcher ~9 %, mixer ~8 % (counted in the xl phase), interpreter 15 % (run_arm 4.6 %, run_thumb 3.2 %: ~630 interpreted instructions per frame, cold), sync 6 %, halt 4 %, frame 4 %.
+DS mode: the GBA core needs DSi NWRAM since v22 (a DS refuses the run: GBA_NWCODE ok=0); tests run melonDS in DSi mode (compare.sh fixed in v29).
+Variant builds: after a sed edit, `touch` the file (make missed a same-second edit once: two "variants" were identical).
 Main loss left: the Lazarus Flash save (frames 10,500-10,800, ~14 fps): ~19 native I/O accesses per byte round through main-RAM C (gba_xl_io, io_write16, io_read_cpu), event recomputes, one interpreted IWRAM thunk (03007d00 `ldrb r0,[r0]; bx lr`) and a timer start with IRQ that leaves native code. Tools: scratchpad windows.py (per-60-frame fps, time lost, the dip), the probe's FRAME lines print t_epoch and WAITCNT, release builds now log GBA_PHASES / GBA_PCS* (pcmap.py works on release logs).
 Merge: v18+ meets the rule on the DSi; the melonDS gate runs on the newest candidate (v22), then merge.
 

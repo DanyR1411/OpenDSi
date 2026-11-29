@@ -546,6 +546,14 @@ GBA_HOT void gba_sync(gba_t *g)
     g->phase = ph;
 }
 
+// After an I/O write that follows gba_sync: the next event again, unless the
+// write left everything it depends on as gba_sync saw it (the event cache
+// valid, no time passed, the cached event time the same): then gba_event_dist
+// would return exactly the value gba_sync stored (ev_abs - t).
+#define IO_EV_SAVE(g) u64 ev_t0 = (g)->cycles - (g)->tick_pending, ev_a0 = (g)->ev_abs
+#define IO_EV_NEXT(g) do { if (!(g)->ev_ok || (g)->in_dma || (g)->cycles - (g)->tick_pending != ev_t0 || (g)->ev_abs != ev_a0) \
+                               (g)->next_event = gba_event_dist(g); } while (0)
+
 GBA_HOT bool gba_irq_pending(gba_t *g)
 {
     return (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF) != 0;
@@ -1083,7 +1091,7 @@ GBA_HOT u16 gba_read16(gba_t *g, u32 a)
     return p[a & m] | p[(a + 1) & m] << 8;
 }
 
-GBA_HOT u32 gba_read32(gba_t *g, u32 a)
+GBA_HOTD u32 gba_read32(gba_t *g, u32 a)   // release ITCM; DEV main RAM (DEV ITCM room for the stubs)
 {
     BUSCNT(0, a);
     if ((a >> 24) == 0x0E || (a >> 24) == 0x0F)
@@ -1158,9 +1166,10 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
         if (g->in_dma && (a & 0x3F8) == 0xA0 && !g->tick_pending && !gba_ev_nosplit) { io_write16(g, a & 0x3FF, v); io_notify(g, a, v, 2); return; }
         gba_sync(g);
         g->brk = 1;                     // timing moved: interpreters reload their event countdown
+        IO_EV_SAVE(g);
         io_write16(g, a & 0x3FF, v);
         io_notify(g, a, v, 2);
-        g->next_event = gba_event_dist(g);
+        IO_EV_NEXT(g);
         return;
     case 0x05: *(u16a *)&g->pal[a & 0x3FE] = v; return;
     case 0x06: { u32 o = vram_off(a) & ~1u; *(u16a *)&g->vram[o] = v; g->vram_dirty[o >> 15] |= 1u << ((o >> 10) & 31); return; }
@@ -1191,10 +1200,11 @@ GBA_HOT void gba_write32(gba_t *g, u32 a, u32 v)
         }
         gba_sync(g);
         g->brk = 1;                     // timing moved: interpreters reload their event countdown
+        IO_EV_SAVE(g);
         io_write16(g, a & 0x3FF, (u16)v);
         io_write16(g, (a + 2) & 0x3FF, (u16)(v >> 16));
         io_notify(g, a, v, 4);
-        g->next_event = gba_event_dist(g);
+        IO_EV_NEXT(g);
         return;
     }
     gba_write16(g, a, (u16)v);

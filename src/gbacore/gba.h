@@ -22,6 +22,13 @@
 #define GBA_HOTREL __attribute__((section(".itcm.text.gbarel"), target("arm"), noinline))
 #endif
 #define GBA_M4AFAST GBA_HOTREL      // the lean mixer path (gba_m4a_fast) and m4a_core2.s follow it
+// GBA_HOTD: ITCM in release (same section as GBA_HOT: identical release
+// layout), main RAM in DEV (the DEV tools fill its ITCM; the stubs need room).
+#ifdef ODSI_DEV
+#define GBA_HOTD GBA_WARM
+#else
+#define GBA_HOTD GBA_HOT
+#endif
 // GBA_NW: hot main-RAM code that runs from DSi NWRAM instead (WRAM-C at
 // 0x03700000, cached: an I-cache line fill costs ~40 cycles there, ~93 from
 // main RAM; BENCH3). Copied at boot (nwcode.c); only GBA-run code may use it.
@@ -33,6 +40,7 @@
 #define GBA_HOTREL
 #define GBA_M4AFAST
 #define GBA_HOT
+#define GBA_HOTD
 #define GBA_WARM
 #endif
 

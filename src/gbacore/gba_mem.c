@@ -659,6 +659,18 @@ GBA_NW GBA_ARMFN __attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 
     }
 }
 
+u32 *gba_lnlog, gba_lnlog_n, gba_lnlog_max;   // per-line display effects (gba.h)
+// The same log for DMA into display registers (gba_write16/32 fast path:
+// HBlank DMA), before the write: n halfwords from off.
+GBA_NW __attribute__((noinline)) static void lnlog_dma(gba_t *g, u32 off, u32 v, int n)
+{
+    for (int i = 0; i < n; i++, off += 2, v >>= 16)
+        if (off >= 0x10 && off < 0x58 && g->vcount < 160 && gba_lnlog_n + 2 <= gba_lnlog_max) {
+            gba_lnlog[gba_lnlog_n] = (u32)g->vcount << 24 | off << 16 | (v & 0xFFFF);
+            gba_lnlog[gba_lnlog_n + 1] = IO16(g, off);
+            gba_lnlog_n += 2;
+        }
+}
 GBA_NW GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
 {
     // Next event: recompute when an input changes (DISPSTAT, sound, FIFO
@@ -679,6 +691,11 @@ GBA_NW GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
         return;
     u16 old = IO16(g, off);
     g->epoch++;
+    if (off >= 0x10 && off < 0x58 && gba_lnlog && g->vcount < 160 && gba_lnlog_n + 2 <= gba_lnlog_max) {
+        gba_lnlog[gba_lnlog_n] = (u32)g->vcount << 24 | off << 16 | v;   // per-line display effects (frontend)
+        gba_lnlog[gba_lnlog_n + 1] = old;
+        gba_lnlog_n += 2;
+    }
     switch (off) {
     case 0x004: IO16(g, off) = (old & 7) | (v & 0xFFF8); return;   // DISPSTAT
     case 0x006: return;                                             // VCOUNT
@@ -1159,7 +1176,10 @@ GBA_HOT void gba_write16(gba_t *g, u32 a, u16 v)
         // DMA into display registers (scroll, affine, windows, blending:
         // 0x08-0x55; HBlank DMA does this every line): they change nothing
         // but the picture, and the DMA already runs in event order: no sync.
-        if (g->in_dma && (a & 0x3FE) >= 0x08 && (a & 0x3FE) < 0x56) { IO16(g, a & 0x3FE) = v; g->epoch++; return; }
+        if (g->in_dma && (a & 0x3FE) >= 0x08 && (a & 0x3FE) < 0x56) {
+            if (gba_lnlog) lnlog_dma(g, a & 0x3FE, v, 1);   // per-line display effects (frontend)
+            IO16(g, a & 0x3FE) = v; g->epoch++; return;
+        }
         // Sound DMA into FIFO A/B with nothing pending (no earlier DMA's
         // time to tick): the sync would do nothing, and the DMA end
         // invalidates the next event (dma_run): no sync, no event computation.
@@ -1190,6 +1210,7 @@ GBA_HOT void gba_write32(gba_t *g, u32 a, u32 v)
     if ((a >> 24) == 0x04 && (a & 0x00FFFFFF) >= 0x400) return;   // no register there
     if ((a >> 24) == 0x04) {
         if (g->in_dma && (a & 0x3FC) >= 0x08 && (a & 0x3FC) < 0x54) {   // see gba_write16
+            if (gba_lnlog) lnlog_dma(g, a & 0x3FC, v, 2);
             IO16(g, a & 0x3FC) = (u16)v; IO16(g, (a & 0x3FC) + 2) = (u16)(v >> 16); g->epoch += 2; return;
         }
         if (g->in_dma && (a & 0x3F8) == 0xA0 && !g->tick_pending && !gba_ev_nosplit) {        // see gba_write16 (sound FIFO)

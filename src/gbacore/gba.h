@@ -217,6 +217,12 @@ typedef struct gba_s {
     gba_rtc_t *rtc;        // NULL: no cartridge clock
 } gba_t;
 
+// Per-line display effects (frontend; NULL = off; gba_mem.c): writes to
+// display registers 0x10-0x57 during lines 0-159 (CPU or DMA), two words
+// each: line << 24 | offset << 16 | new value, then the old value. The
+// frontend reads and clears it at VBlank. Not part of the GBA state.
+extern u32 *gba_lnlog, gba_lnlog_n, gba_lnlog_max;
+
 #define XL_HOT 12
 #define XL_NEVER 14
 #define XL_RUN 15

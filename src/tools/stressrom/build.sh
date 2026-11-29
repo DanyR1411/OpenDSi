@@ -4,9 +4,10 @@ cd "$(dirname "$0")"
 T=~/wonderful/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi
 CF="-mcpu=arm7tdmi -mthumb -mthumb-interwork -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -Wall"
 $T-gcc $CF -c main.c -o main.o && \
+$T-gcc $CF -c divmod.c -o divmod.o && \
 $T-gcc -mcpu=arm7tdmi -c crt0.s -o crt0.o && \
 $T-gcc -mcpu=arm7tdmi -c iwram.s -o iwram.o && \
-$T-gcc -mcpu=arm7tdmi -mthumb -nostartfiles -nostdlib -T gba.ld crt0.o iwram.o main.o -lgcc -o stress.elf && \
+$T-gcc -mcpu=arm7tdmi -mthumb -nostartfiles -nostdlib -T gba.ld crt0.o iwram.o main.o divmod.o -lgcc -o stress.elf && \
 $T-objcopy -O binary stress.elf stress.gba && \
 python3 - <<'PY'
 d=bytearray(open('stress.gba','rb').read())

@@ -37,6 +37,16 @@ u32 arm_leaf(u32 a, u32 b);
 u8 flash_read(const vu8 *p);
 
 static volatile u32 frame;              // VBlank count (IRQ)
+static volatile u32 cur_work;           // workload of the current phase
+static u32 phase_start;                 // first frame of the current phase
+
+// The phase plan: one workload per 600-frame phase. mkplan.py patches the
+// list (after the tag) to make single-workload ROMs for profiling.
+enum { W_LOGIC, W_MIX, W_MIXSMC, W_CALLS, W_HBLIRQ, W_DMA, W_FLASH, W_ALL, W_END = 0xFF };
+__attribute__((used, aligned(4))) static const struct { char tag[8]; u8 list[8]; } plan = {
+    { 'O', 'D', 'S', 'I', 'P', 'L', 'A', 'N' },
+    { W_LOGIC, W_MIX, W_MIXSMC, W_CALLS, W_HBLIRQ, W_DMA, W_FLASH, W_ALL },
+};
 static volatile u32 hblanks;
 static volatile u32 tm2_irqs;
 static u32 seed = 12345, checksum;
@@ -48,7 +58,7 @@ static u32 rnd(void) { seed = seed * 1103515245u + 12345u; return seed >> 8; }
 void irq_c(u32 flags)
 {
     if (flags & 1) frame++;
-    if (flags & 2) { hblanks++; if ((frame / FRAMES_PER_PHASE) == 3) BG0HOFS = (u16)(VCOUNT + frame); }
+    if (flags & 2) { hblanks++; BG0HOFS = (u16)(VCOUNT + frame); }   // a per-line scroll effect
     if (flags & 0x20) tm2_irqs++;       // timer 2: the Flash timeout (never reached here)
 }
 
@@ -215,7 +225,7 @@ static int flash_wait(const vu8 *p, u8 want)
 
 static void w6_save(void)
 {
-    u32 f = frame - 5 * FRAMES_PER_PHASE;
+    u32 f = frame - phase_start;
     u32 sector = (f / 1) & 15;          // 16 sectors of 4 KB in bank 0, one per frame
     vu8 *base = FLASH + sector * 4096;
     for (int i = 0; i < 4096; i++) save_src[i] = (u8)(i * 7 + f);
@@ -251,23 +261,33 @@ int main(void)
     WAITCNT = 0x4014;                   // as FireRed: WS0 3/1, prefetch on, SRAM 4 cycles (the save code changes it)
     DISPCNT = 0x0100;                   // mode 0, BG0
     BG0CNT = 0x0000;
-    DISPSTAT = 0x0018;                  // VBlank and HBlank IRQs
-    IE = 0x0001;                        // VBlank (HBlank in phase 3 only)
+    DISPSTAT = 0x0008;                  // VBlank IRQ (HBlank IRQ only in the W_HBLIRQ phase)
+    IE = 0x0001;
+    cur_work = 0xFF;
     IME = 1;
     sound_start();
     for (;;) {
         vblank_wait();
-        u32 phase = frame / FRAMES_PER_PHASE;
-        if (phase > 6) phase = 6;
-        IE = (u16)((IE & ~2u) | (phase == 3 ? 2 : 0));
-        if (phase != 4) DMACNT(0) = 0;  // HBlank DMA only in phase 4
-        switch (phase) {
-        case 0: w1_logic(); w1_logic(); break;
-        case 1: mixer_frame(0); mixer_frame(0); break;
-        case 2: mixer_frame(1); mixer_frame(1); break;
-        case 3: w4_calls(); break;
-        case 4: w5_dma(); break;
-        case 5: w6_save(); break;
+        u32 p = frame / FRAMES_PER_PHASE;
+        if (p > 7) p = 7;
+        const volatile u8 *lst = plan.list;
+        u32 w = lst[p];
+        if (w == W_END) { while (p && lst[p] == W_END) p--; w = lst[p]; }
+        if (w != cur_work || frame == 0) {   // phase change: set the IRQ sources of the workload
+            cur_work = w;
+            phase_start = frame;
+            DMACNT(0) = 0;
+            IE = (u16)((IE & ~2u) | (w == W_HBLIRQ ? 2 : 0));
+            DISPSTAT = (u16)((DISPSTAT & ~0x10u) | (w == W_HBLIRQ ? 0x10 : 0));
+        }
+        switch (w) {
+        case W_LOGIC: w1_logic(); w1_logic(); break;
+        case W_MIX: mixer_frame(0); mixer_frame(0); break;
+        case W_MIXSMC: mixer_frame(1); mixer_frame(1); break;
+        case W_CALLS: w4_calls(); break;
+        case W_HBLIRQ: mixer_frame(0); break;   // a scene with a per-line effect: sound + 228 IRQs per frame
+        case W_DMA: w5_dma(); break;
+        case W_FLASH: w6_save(); break;
         default: w1_logic(); mixer_frame(0); w5_dma(); break;
         }
         DMASAD(1) = (u32)fifo_buf[frame & 1];   // next sound buffer

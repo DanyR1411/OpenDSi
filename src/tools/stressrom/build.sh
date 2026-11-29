@@ -16,3 +16,15 @@ d+=b'\xff'*((-len(d))%0x10000)
 open('stress.gba','wb').write(d)
 print("stress.gba", len(d), "bytes")
 PY
+# lines.gba: per-line effects test (wave, HBlank IRQ scroll, window circle, fade, mode 7 floor)
+$T-gcc $CF -c lines.c -o lines.o && \
+$T-gcc -mcpu=arm7tdmi -mthumb -nostartfiles -nostdlib -T gba.ld crt0.o lines.o divmod.o -lgcc -o lines.elf && \
+$T-objcopy -O binary lines.elf lines.gba && \
+python3 - <<'PY'
+d=bytearray(open('lines.gba','rb').read())
+d[0xA0:0xAC]=b'ODSI LINES  '; d[0xAC:0xB0]=b'ODLN'
+d[0xBD]=(-(sum(d[0xA0:0xBD])+0x19))&0xFF
+d+=b'\xff'*((-len(d))%0x10000)
+open('lines.gba','wb').write(d)
+print("lines.gba", len(d), "bytes")
+PY

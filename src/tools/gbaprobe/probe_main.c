@@ -125,6 +125,58 @@ static void on_swi(void *ctx, u32 num, u32 pc)
         printf("SWI first num=%02x frame=%u pc=%08x\n", num, p->g->frames, pc);
 }
 
+// SNAP: the per-line reference picture. Each line y is drawn with the
+// display registers as they were for line y (the log of writes in lines
+// 0-159, gba_lnlog; a write on line y counts from line y + 1); affine
+// reference points reload on a write, else + PB / PD per line.
+static u32 snap_log[2 * 8192];
+static s32 sx28(u32 lo, u32 hi) { return (s32)((lo | hi << 16) << 4) >> 4; }
+static void render_lines(gba_t *g, u16 *fb)
+{
+    static u16 tmp[240 * 160];
+    u32 n = gba_lnlog_n, k = 0;
+    const u32 *e = gba_lnlog;
+    u8 save[0x58];
+    memcpy(save, g->io, 0x58);
+    u16 cur[0x2C];
+    for (u32 i = 0; i < 0x2C; i++) cur[i] = IO16(g, i * 2);
+    for (int i = (int)n - 2; i >= 0; i -= 2) cur[((e[i] >> 16) & 0xFF) >> 1] = (u16)e[i + 1];
+    s32 rx[2], ry[2];
+    for (int b = 0; b < 2; b++) {
+        u32 o = b ? 0x30 : 0x20;
+        rx[b] = sx28(cur[(o + 8) >> 1], cur[(o + 10) >> 1]);
+        ry[b] = sx28(cur[(o + 12) >> 1], cur[(o + 14) >> 1]);
+    }
+    for (u32 y = 0; y < 160; y++) {
+        if (y) {
+            s16 pb[2] = { (s16)cur[0x22 >> 1], (s16)cur[0x32 >> 1] }, pd[2] = { (s16)cur[0x26 >> 1], (s16)cur[0x36 >> 1] };
+            u32 ref = 0;
+            while (k < n && (e[k] >> 24) < y) {
+                u32 off = (e[k] >> 16) & 0xFF;
+                cur[off >> 1] = (u16)e[k];
+                if (off >= 0x28 && off < 0x30) ref |= 1;
+                if (off >= 0x38 && off < 0x40) ref |= 2;
+                k += 2;
+            }
+            for (int b = 0; b < 2; b++) {
+                u32 o = b ? 0x30 : 0x20;
+                if (ref & (1u << b)) { rx[b] = sx28(cur[(o + 8) >> 1], cur[(o + 10) >> 1]); ry[b] = sx28(cur[(o + 12) >> 1], cur[(o + 14) >> 1]); }
+                else { rx[b] += pb[b]; ry[b] += pd[b]; }
+            }
+        }
+        for (u32 i = 8; i < 0x2C; i++) IO16(g, i * 2) = cur[i];
+        for (int b = 0; b < 2; b++) {   // the renderer draws line y at BGxX + y * PB: set the start so it lands on rx
+            u32 o = b ? 0x30 : 0x20;
+            s32 x0 = rx[b] - (s32)y * (s16)cur[(o + 2) >> 1], y0 = ry[b] - (s32)y * (s16)cur[(o + 6) >> 1];
+            IO16(g, o + 8) = (u16)x0; IO16(g, o + 10) = (u16)((u32)x0 >> 16 & 0x0FFF);
+            IO16(g, o + 12) = (u16)y0; IO16(g, o + 14) = (u16)((u32)y0 >> 16 & 0x0FFF);
+        }
+        gba_render(g, tmp, 240, 0);
+        memcpy(fb + y * 240, tmp + y * 240, 240 * 2);
+    }
+    memcpy(g->io, save, 0x58);
+}
+
 static u32 hash(const u8 *d, size_t n)
 {
     u32 h = 2166136261u;
@@ -249,7 +301,14 @@ static void on_frame(void *ctx, u32 frame)
             snprintf(path, sizeof(path), "%s/frame_%05u.png", snap_dir, frame);
             write_png(path, fb);
             printf("SNAP frame=%u file=%s\n", frame, path);
+            if (gba_lnlog_n) {          // per-line picture (writes to display registers in lines 0-159)
+                render_lines(g, fb);
+                snprintf(path, sizeof(path), "%s/frame_%05u_ln.png", snap_dir, frame);
+                write_png(path, fb);
+                printf("SNAP frame=%u file=%s perline_writes=%u\n", frame, path, gba_lnlog_n / 2);
+            }
         }
+        gba_lnlog_n = 0;
     }
     u16 dc = IO16(g, 0);
     bool fb = dc & 0x80;
@@ -355,6 +414,7 @@ int main(int argc, char **argv)
     if (getenv("SNAP")) {
         snprintf(snap_list, sizeof(snap_list), ",%s,", getenv("SNAP"));
         snprintf(snap_dir, sizeof(snap_dir), "%s", getenv("SNAPDIR") ? getenv("SNAPDIR") : ".");
+        gba_lnlog = snap_log; gba_lnlog_max = 2 * 8192; gba_lnlog_n = 0;   // per-line pictures
     }
     if (getenv("TRACE_FRAME")) {
         trace_frame = (u32)atoi(getenv("TRACE_FRAME"));

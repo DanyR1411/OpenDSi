@@ -361,8 +361,8 @@ static u64 xl_timer_ctl(gba_t *g, u32 off, u16 v, const u32 *saved, const u32 *s
             g->tm_delay[n] = 2 + p;
         }
     }
+    if ((old | v) & 0x80) g->ev_ok = 0;  // as io_write16 (stays stopped: the next event cannot move)
     IO16(g, off) = v;
-    g->ev_ok = 0;                        // as io_write16 (the next event itself does not move)
     g->epoch++;
     g->mem_writes += 2;                  // wr16 + gba_write16
     u32 d = g->tn16[4];

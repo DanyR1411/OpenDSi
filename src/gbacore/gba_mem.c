@@ -656,8 +656,16 @@ static void io_write16(gba_t *g, u32 off, u16 v)
     // Next event: recompute when an input changes (DISPSTAT, sound, FIFO
     // A/B, DMA, timers). Other registers do not move it (EVCHECK test).
     if (off == 0x04 || (off >= 0x80 && off < 0x90) || (off >= 0xA0 && off < 0xA8) ||
-        (off >= 0xB0 && off < 0xE0) || (off >= 0x100 && off < 0x110) || gba_evcache_wide)
-        g->ev_ok = 0;
+        (off >= 0xB0 && off < 0xE0) || (off >= 0x100 && off < 0x110) || gba_evcache_wide) {
+        // TM2/TM3: the next event uses their counters and controls, not the
+        // reload, and skips stopped ones (a stopped timer also ends a cascade
+        // chain): a reload write, or a control write that leaves the timer
+        // stopped, cannot move it (Flash save loops: 3 of 5 timer writes).
+        u32 o = off & 0x3FE;
+        bool keep = !gba_evcache_wide && (o == 0x108 || o == 0x10C ||
+                    ((o == 0x10A || o == 0x10E) && !((IO16(g, o) | v) & 0x80)));
+        if (!keep) g->ev_ok = 0;
+    }
     off &= 0x3FE;
     if (off >= 0x400)
         return;

@@ -884,3 +884,14 @@ v45: Thumb `mov pc, rm` / `add pc, rm` (the switch tables of GCC and agbcc: `ldr
 melonDS v45 release: all 7 games EXACT.
 Romhack patcher src/tools/romhack_patch.py (IPS/UPS/BPS, own code, CRC checks): Radical Red 4.1 (UPS, 32 MB, crc fba55dd8) and FRLG+ 1.5.1 (BPS, crc 964763c0) from the user's FireRed v1.0 (dd88761c); cfr.bps needs FireRed v1.1 (84ee4776): not built. Both reach the bedroom with the FireRed bench keys (frbench_keys.txt); Mac references 8,600 frames: Radical Red 223203a2, FRLG+ a2f375fe.
 Per-line display effects (probe LINEW=1: CPU writes to display registers during lines 0-159, and frames with an HBlank DMA into a display register at VBlank), bench runs: FireRed / Radical Red 8,600 frames: 25 frames HBlank DMA to BLDY (fades); Lazarus 12,000: 1,428 frames (11.9 %) HBlank DMA to BG1HOFS (title screen, frames ~530-1980); Seaglass 64 frames BG1HOFS; Unbound 1, Monomyth 0; CPU mid-frame writes 2-4 per run. The DSi renderer keeps one register state per frame (gba_video.c), so these effects show flat: a picture gap, not a state difference.
+
+### DSi results 2026-11-30 (v45 release, after the power cycle; all EXACT)
+| bench | v44 | v45 |
+|---|---|---|
+| Lazarus (12,000 frames) | 64.7 | **64.9** (median 67.4, p10 55.5, 76 % full 60) |
+| FireRed (frbench, 8,600) | crashed | **73.0** (median 79.6, p10 60.0, 90 % full 60) |
+| Unbound (12,000) | 41.7 | **42.2** (median 39.9) |
+| Monomyth (12,000) | 36.0 | 35.8 |
+Stress ROM on the DSi (4,800 frames, EXACT 509f404e), fps per phase: logic 44.2, mixer 98.4, self-patching mixer 88.1, calls 12.7, HBlank IRQ 14.3, DMA 111.9, Flash 9.4 (6.4x slower than a GBA), all 36.2 (melonDS: 50.3 / 113.6 / 122.6 / 13.8 / 21.9 / 172.1 / 12.1 / 45.3).
+v45 meets the merge rule: main fast-forwarded to 585459e (v45).
+v44 FireRed crash (2026-11-29 ~20:40, the red bottom screen): DATA_ABORT at 0x02124230 (translated code in the main-RAM arena), 14 s into the run (intro, before the scripted keys), r11 = 0x0000f194, lr = pc - 4; the handler logged the record twice (same registers, 68 ms apart), no CODE line, and did not restart (stuck on the red screen until the power cycle). melonDS runs the same bench EXACT (no caches in melonDS). v45 runs it on the DSi without a crash: cause unknown (the switch-table change moves FireRed's blocks).

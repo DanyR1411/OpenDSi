@@ -3098,7 +3098,11 @@ static inline void xv_take(ablock_t *to, const ablock_t *from)
 // Keep b's current translation (before it is replaced or dropped).
 GBA_NW __attribute__((noinline)) static void xv_save(const ablock_t *b)
 {
-    if (!b->code || b->itcm || b->lent || !b->nsrc || gba_xlnovar) return;
+    // v65: ARM RAM blocks with a linked entry too (v61-v64 refused them: every
+    // patch of a self-modifying mixer was a new translation, then the
+    // interpreter; DSi Unbound 44.2 -> 26.5). Their linked entry checks the
+    // source pages first, and evictions unlink slots into any evicted code.
+    if (!b->code || b->itcm || (b->lent && b->lent < b->code) || !b->nsrc || gba_xlnovar) return;
     u32 s = XV_N;
     for (u32 v = 0; v < XV_N; v++) if (!xvar[v].code) { s = v; break; }
     if (s == XV_N) { s = xvar_rr; xvar_rr = (xvar_rr + 1) & (XV_N - 1); }
@@ -3119,7 +3123,7 @@ GBA_NW __attribute__((noinline)) static bool xv_find(ablock_t *b, const u32 *src
         if (d) continue;
         ablock_t tmp = *b;
         xv_take(b, x);
-        if (tmp.code && !tmp.itcm && !tmp.lent) xv_take(x, &tmp); else { x->key = 0; x->code = NULL; }
+        if (tmp.code && !tmp.itcm && !(tmp.lent && tmp.lent < tmp.code)) xv_take(x, &tmp); else { x->key = 0; x->code = NULL; }
         xvar_hits++;
         return true;
     }

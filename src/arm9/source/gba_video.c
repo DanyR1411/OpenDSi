@@ -111,7 +111,7 @@ void gbav_start(gba_t *g)
     irqEnable(IRQ_VBLANK);
 }
 
-static void copy_vram(gba_t *g, bool bitmap)
+GBA_NW static void copy_vram(gba_t *g, bool bitmap)
 {
     if (!bitmap && bg_stale) { g->vram_dirty[0] = g->vram_dirty[1] = ~0u; bg_stale = false; }
     for (int w = 0; w < 3; w++) {
@@ -263,7 +263,7 @@ static void stage_bitmap(gba_t *g)
     st.dispcnt = MODE_5_2D | DISPLAY_BG3_ACTIVE;
 }
 
-static void stage_tiles(gba_t *g, u16 dc, u32 mode)
+GBA_NW static void stage_tiles(gba_t *g, u16 dc, u32 mode)   // NWRAM: two callers now (not inlined into gbav_present)
 {
     bitmap_shown = false;
     st.full = true;
@@ -321,7 +321,7 @@ static void stage_tiles(gba_t *g, u16 dc, u32 mode)
 // in the HBlank before the line they are for). The affine reference points
 // follow the GBA rule: reloaded on a write, else + PB / PD after each line.
 static s32 sx28(u32 lo, u32 hi) { return (s32)((lo | hi << 16) << 4) >> 4; }
-static void ln_build(gba_t *g, u16 dc, u32 mode)
+GBA_NW static void ln_build(gba_t *g, u16 dc, u32 mode)
 {
     u32 n = gba_lnlog_n;
     gba_lnlog_n = 0;
@@ -432,7 +432,7 @@ static void ln_build(gba_t *g, u16 dc, u32 mode)
 // Only the shown page is copied, and only after a write into it or a page
 // change. gbav_soft = 1: the old software renderer.
 u32 gbav_soft;
-static void stage_bitmap_hw(gba_t *g, u16 dc, u32 mode)
+GBA_NW static void stage_bitmap_hw(gba_t *g, u16 dc, u32 mode)
 {
     stage_tiles(g, dc, 2);
     bitmap_shown = false;

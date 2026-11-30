@@ -921,3 +921,23 @@ DSi v52/v53 (all EXACT): FireRed 72.9 (v52), stress (v52) logic 71.6, all 42.4; 
 Lazarus title (HBlank DMA to BG1HOFS each line): 64.1 fps at 66.7 k instructions per frame against the intro's 87.0 fps at 70.4 k: about 26 us per line event. A lazy HBlank DMA is not exact (the reference sets t_nseq after each DMA: the next CPU access is N, so the DMA's position in the instruction stream matters).
 v55 melonDS: Monomyth 900, Unbound 900, FireRed 300, Lazarus 600 EXACT. v57 reference change (VBlank polling skip) and v58 (paged DMA copies): all Mac references unchanged (stress, FireRed/Lazarus/Unbound/Monomyth/Radical Red benches, 17 homebrew).
 v61: ARM RAM block links (link epilogue + tagged slot word per exit to a known target; linked entry at the block end: budget, page marks and generations, xl_lo/hi, pf_live, flags, registers; the dispatcher links tagged slots, never to the MP2K mixer head; eviction resets ARM slots to the shared ARM exit; block start = the lower of code and linked entry). The link body moved out of ITCM (xl_link, NWRAM): __itcm_end 0x01006a18, stubs and the Thumb entry/exit in ITCM.
+
+### DSi v63 -> v65 (2026-11-30 morning; all EXACT)
+v61 ARM links broke the variant cache for self-patching code (xv_save refused blocks with a linked entry): v63 DSi stress self-patching mixer 16.3 fps (v52 93.2), Unbound 26.5; melonDS sw2 (DEV, v63): 14.6 fps, XLNOALINK 110.7, XLNOLOOPSTOP 14.6; DEV counters: interpreter 95.7 %, mixer blocks retranslated 7 times each. v65: the variant cache takes ARM blocks with a linked entry (their entry checks the source pages): melonDS sw2 128.7 fps EXACT. v64: stage_tiles / ln_build in NWRAM (with two callers they left gbav_present and fell into main RAM: Lazarus mainram samples 3,065 -> 3,718).
+| DSi | v53 | v65 |
+|---|---|---|
+| Lazarus | 64.6 | 63.7 |
+| FireRed | 72.9 (v52) | 72.0 |
+| Unbound | 44.2 | **46.9** (median 46.0) |
+| Monomyth | 37.8 | **40.3** (median 39.6) |
+| Radical Red | 70.9 | 70.8 |
+| FRLG+ | 90.0 | 90.1 |
+| Attack on Voxelburg | 11.3 | **30.5** (median 60.9, 79 % full 60) |
+| BeatBeast | 31.3 | **47.7** |
+| BlindJump | 29.8 | 33.7 |
+| Apotris | 39.9 | 38.8 (gradient drawn) |
+| MeteoRain | 28.0 | 32.2 |
+| Skyland | 27.1 | 28.0 |
+| Galactic Quest | 16.1 | **23.6** |
+Stress (v65): logic 72.5, mixer 100.2, self-patching mixer 93.0, calls 14.8, HBlank IRQ 17.5 (v52 15.5), DMA 105.1, Flash 8.4 (v52 9.8), all 41.6. A/B queued: v65na (no ARM links), v65nl (no store-loop stop) on Lazarus, FireRed, stress (Lazarus/FireRed -1 %, Flash -14 %).
+DSi screenshots (v65 DEV): Apotris backdrop gradient drawn; Attack on Voxelburg (mode 4) one flat color: the game never sets BG2PA-PD (write-only, zero in the core, 0100h on hardware after the BIOS); v66: a zero matrix in bitmap modes is drawn 1:1 (as the software renderer).

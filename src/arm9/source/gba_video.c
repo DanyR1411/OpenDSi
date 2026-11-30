@@ -455,6 +455,15 @@ GBA_NW static void stage_bitmap_hw(gba_t *g, u16 dc, u32 mode)
         }
     }
     SR(0x0C, (mode == 4 ? BG_BMP8_256x256 : BG_BMP16_256x256) | BG_BMP_BASE(8) | (io16(g, 0x0C) & 0x43));   // BG2CNT: priority, mosaic
+    if (!(io16(g, 0x20) | io16(g, 0x22) | io16(g, 0x24) | io16(g, 0x26))) {
+        // A game that never set the BG2 matrix (write-only registers; zero
+        // in the core, 0100h after the BIOS on hardware): 1:1, as the
+        // software renderer draws bitmap modes (Attack on Voxelburg: a
+        // zero matrix gave one flat color).
+        SR(0x20, 0x100); SR(0x22, 0); SR(0x24, 0); SR(0x26, 0x100);
+        s32 x = io28(g, 0x28) - DX * 0x100, y = io28(g, 0x2C) - DY * 0x100;
+        SR(0x28, x); SR(0x2A, (u32)x >> 16); SR(0x2C, y); SR(0x2E, (u32)y >> 16);
+    }
     st.dispcnt = (st.dispcnt & ~7u & ~(0xBu << 8)) | 5;       // DS mode 5, BG2 only (BG0/1/3 off)
 }
 

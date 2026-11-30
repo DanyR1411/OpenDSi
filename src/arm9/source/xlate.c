@@ -40,6 +40,7 @@ u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynam
 u32 gba_xlnoastate;                     // A/B XLNOASTATE: ARM BX / MOV pc / MSR CPSR leave native code (old)
 u32 gba_xlnoromarm;                     // A/B XLNOROMARM: ARM code in ROM stays interpreted (before M1)
 u32 gba_xlnokio;                        // A/B XLNOKIO: KEYINPUT loads through the C I/O helper (before M2b)
+u32 gba_xlnoinpp;                       // A/B XLNOINPP: SP PUSH/POP in ROM blocks call the range stub (before M2c)
 u32 gba_xlnocondm;                      // A/B XLNOCONDM: conditional ARM LDM/STM leave native code (old)
 u32 gba_xlnomsrs;                       // A/B XLNOMSRS: MSR SPSR leaves native code (old)
 u32 gba_xlnoalink;                      // A/B XLNOALINK: ARM RAM blocks are not linked (old)
@@ -95,6 +96,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnoastate 0
 #define gba_xlnoromarm 0
 #define gba_xlnokio 0
+#define gba_xlnoinpp 0
 #define gba_xlnomrs 0                  // v59: on (IRQ-heavy games: BlindJump 73 IRQs per frame, libgba IntrMain: 3 MRS per IRQ); v35 DSi Lazarus (2 IRQs per frame): no gain
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -1440,6 +1442,11 @@ static struct { u32 at, pc, n, x; } miss[3 * AMAX];   // memory misses (sequenti
 // checks): exit to the target, no xl_seq.
 static struct { u32 at, pc; } tex[3 * AMAX];
 static int ntex;
+// M2c: inline SP PUSH/POP of ROM blocks: the out-of-line slow part per site
+// (bl range stub; byte count; miss word with the site's counts; b back).
+static struct { u32 at, cont, pc, n, x, bytes; const u32 *stub; } pool[AMAX];
+static int npool;
+static bool T_ROMBLK;                   // the block's code is in the Game Pak (no own-range store check needed)
 static int nmiss;
 static struct { u32 at, cond, idx; } fwd[AMAX];
 static int nfwd;
@@ -1964,11 +1971,47 @@ static bool emit_multi(const rec_t *rc)
     u32 hb = get_reg(rb, SA);
     if (kind == K_PUSH) E(0xE240B000 | (hb << 16) | bytes);       // sub r11, Rb, #bytes
     else if (hb != SA) E(0xE1A0B000 | hb);                       // mov r11, Rb
-    E(bl_abs((kind == K_POP || kind == K_LDM) ? rstub_ld[T_PF] : rstub[T_PF]));
-    E(bytes);                                                    // data word for the stub
-    add_miss(rc->pc);
-    u32 k = 0;
     bool load = kind == K_POP || kind == K_LDM;
+    const u32 *rs = load ? rstub_ld[T_PF] : rstub[T_PF];
+    if (rb == 13 && T_ROMBLK && !T_PF && rm_ok && !XV_JR && !gba_xlnoinpp && npool < AMAX && bytes >= 4 && bytes <= 256) {
+        // M2c: the range stub's IWRAM hit inline (ROM block: no own-range
+        // store check): whole range in canonical IWRAM and aligned (flag-free),
+        // host address, cost (words, + 1 for loads), for stores the page
+        // marks of the first and the last byte (as the stub). Else the stub
+        // out of line (mirrors, EWRAM stacks, misses: as before).
+        E(0xE22BE403);                                           // eor lr, r11, #0x03000000
+        E(0xE28EE000 | (bytes - 1));                             // add lr, lr, #(bytes - 1)
+        E(0xE1A0E7AE);                                           // mov lr, lr, lsr #15     (0: in IWRAM)
+        E(0xE18EEF0B);                                           // orr lr, lr, r11, lsl #30 (alignment)
+        E(0xE16FEF1E);                                           // clz lr, lr
+        E(0xE1A0E2AE);                                           // mov lr, lr, lsr #5      (1: hit)
+        E(0xE08FF10E);                                           // add pc, pc, lr, lsl #2  (pc reads + 8)
+        E(0xE1A00000);                                           // nop (always skipped)
+        pool[npool].at = cn; pool[npool].pc = rc->pc; pool[npool].n = pn; pool[npool].x = px;
+        pool[npool].bytes = bytes; pool[npool].stub = rs;
+        E(0);                                                    // lr = 0: b out-of-line (patched)
+        ldr_g(14, OFF_IWRAM);                                    // ldr lr, [r12, #iwram]
+        E(0xE1A0B88B);                                           // mov r11, r11, lsl #17
+        E(0xE08EB8AB);                                           // add r11, lr, r11, lsr #17
+        E(0xE28AA800 | (bytes / 4 + (load ? 1 : 0)));            // add r10, r10, #D << 16 (IWRAM: 1 per word)
+        if (!load) {
+            u32 lit = (u32)(uintptr_t)gba_rdirty - (u32)(uintptr_t)tg - ((u32)(uintptr_t)tg->ewram >> 8);
+            ldr_const(0xE, 14, lit);
+            E(0xE08EE42B);                                       // add lr, lr, r11, lsr #8
+            E(0xE7CCC00E);                                       // strb r12, [r12, lr]     (first byte's page)
+            E(0xE28BB000 | (bytes - 1));                         // add r11, r11, #(bytes - 1)
+            ldr_const(0xE, 14, lit);
+            E(0xE08EE42B);                                       // add lr, lr, r11, lsr #8
+            E(0xE7CCC00E);                                       // strb r12, [r12, lr]     (last byte's page)
+            E(0xE24BB000 | (bytes - 1));                         // sub r11, r11, #(bytes - 1)
+        }
+        pool[npool].cont = cn; npool++;
+    } else {
+        E(bl_abs(rs));
+        E(bytes);                                                // data word for the stub
+        add_miss(rc->pc);
+    }
+    u32 k = 0;
     for (u32 i = 0; i < 8; i++) {
         if (!(list & (1u << i))) continue;
         if (load) {
@@ -2301,6 +2344,7 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         u32 creg = (start >> 24) & 15;
         bool cart = creg >= 8 && creg <= 13;
         if (cart && creg > 9) { b->bad = 7; return true; }        // Game Pak code outside WS0: interpreter
+        T_ROMBLK = cart;
         T_THUMB = thumb;
         // FAST MODEL (gba_timing.h): no credit code, no N after data.
         // Fetch cost per instruction: Game Pak + prefetch 1 (Thumb) / 2 (ARM),
@@ -2357,7 +2401,7 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
     // (data abort, found with melonDS + GDB).
     if (to_itcm) { cb = tier_base + tier_used; climit = tier_used + 8 < tier_words ? tier_words - tier_used - 8 : 0; }   // the NWRAM tier
     else { cb = arena + aused; climit = evict_pos - aused - 8; }   // 8 words slack: live code behind evict_pos
-    cn = 0; nlit = 0; ovf = false; ovf_cap = false; nmiss = 0; nfwd = 0; pn = px = 0; ntex = 0;
+    cn = 0; nlit = 0; ovf = false; ovf_cap = false; nmiss = 0; nfwd = 0; pn = px = 0; ntex = 0; npool = 0;
     // Budget segments: a check point at the block start, at labels that need
     // one and whenever the worst case since the last one would pass XL_SEG
     // cycles. A check exits (before the record, exact) if used + segment
@@ -2741,6 +2785,15 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         tpost(rc->n, data);
     }
     if (fall) { tseg(0); flush(); set_seq(); exit_to(0xE, end); }   // M3: sequential, not linked
+    for (int i = 0; i < npool && !ovf; i++) {                    // M2c: out-of-line range stub calls
+        cb[pool[i].at] = b_word(0xE, pool[i].at, cn);
+        E(bl_abs(pool[i].stub));                                 // hit: returns to lr + 8, miss: to lr + 4
+        E(pool[i].bytes);
+        if (nmiss >= 3 * AMAX) { ovf = true; ovf_cap = true; break; }
+        miss[nmiss].at = cn; miss[nmiss].pc = pool[i].pc; miss[nmiss].n = pool[i].n; miss[nmiss].x = pool[i].x; nmiss++;
+        E(0);                                                    // miss: the miss exit (patched below)
+        E(b_word(0xE, cn, pool[i].cont));                        // hit: back to the register transfers
+    }
     for (int i = 0; i < nmiss && !ovf; i++) {                    // miss exits (M3: sequential)
         cb[miss[i].at] = b_word(0xE, miss[i].at, cn);
         if (miss[i].n) E(0xE28AA000 | miss[i].n);

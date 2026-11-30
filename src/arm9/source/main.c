@@ -379,6 +379,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlm4akeep;
         gba_xlm4akeep = 1;
     }
+    else if (!strcmp(line, "XLNOINPP")) {                // A/B: SP PUSH/POP in ROM blocks call the range stub (before M2c)
+        extern u32 gba_xlnoinpp;
+        gba_xlnoinpp = 1;
+    }
     else if (!strcmp(line, "XLNOKIO")) {                 // A/B: KEYINPUT loads through the C I/O helper (before M2b)
         extern u32 gba_xlnokio;
         gba_xlnokio = 1;

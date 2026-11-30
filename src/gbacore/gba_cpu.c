@@ -68,6 +68,20 @@ static void set_cpsr(gba_t *g, u32 v)
     g->cpsr = v;
 }
 
+// v68: MSR CPSR from translated code (xlate.c), exactly as the
+// interpreter's MSR: field mask, user-mode limit, set_cpsr (banks, brk).
+// The caller stored the GBA registers and flags in g first.
+GBA_NW GBA_ARMFN __attribute__((noinline)) void gba_msr_cpsr(gba_t *g, u32 v, u32 op)
+{
+    u32 mask = 0;
+    if (op & (1 << 16)) mask |= 0x000000FF;
+    if (op & (1 << 17)) mask |= 0x0000FF00;
+    if (op & (1 << 18)) mask |= 0x00FF0000;
+    if (op & (1 << 19)) mask |= 0xFF000000;
+    if ((g->cpsr & 0x1F) == M_USR) mask &= 0xFF000000;
+    set_cpsr(g, (cpsr_full(g) & ~mask) | (v & mask));
+}
+
 void gba_reset(gba_t *g)
 {
     if (!cond_lut[0xE]) cond_lut_init();
@@ -1490,6 +1504,7 @@ GBA_HOTREL static u32 jit_resume(gba_t *g, u32 *pc, bool thumb, u32 left)
     if (jx) GBA_CYC(g, jx);
     *pc = jpc;
     IPCAUSE(jpc);
+    if (g->brk) return left;   // v68: native code switched state or mode (brk): the outer loop restarts (IRQ check, new state)
     return jn;
 }
 

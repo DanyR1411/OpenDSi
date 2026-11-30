@@ -261,6 +261,7 @@ bool gba_irq_pending(gba_t *g);
 void gba_reset(gba_t *g);
 void gba_run(gba_t *g, u32 max_frames, u64 max_instructions);
 void gba_set_mode(gba_t *g, u32 mode);
+void gba_msr_cpsr(gba_t *g, u32 v, u32 op);   // v68: MSR CPSR for translated code (gba_cpu.c)
 
 // gba_bios.c
 bool gba_hle_swi(gba_t *g, u32 num);       // false = unknown SWI

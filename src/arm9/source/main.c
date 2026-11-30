@@ -337,6 +337,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlm4akeep;
         gba_xlm4akeep = 1;
     }
+    else if (!strcmp(line, "XLNOASTATE")) {              // A/B: ARM BX / MOV pc / MSR CPSR and Thumb BX to ARM leave native code (old)
+        extern u32 gba_xlnoastate;
+        gba_xlnoastate = 1;
+    }
     else if (!strcmp(line, "XLNOCONDM")) {               // A/B: conditional ARM LDM/STM leave native code (old)
         extern u32 gba_xlnocondm;
         gba_xlnocondm = 1;

@@ -37,6 +37,7 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlnoastate;                     // A/B XLNOASTATE: ARM BX / MOV pc / MSR CPSR leave native code (old)
 u32 gba_xlnocondm;                      // A/B XLNOCONDM: conditional ARM LDM/STM leave native code (old)
 u32 gba_xlnomsrs;                       // A/B XLNOMSRS: MSR SPSR leaves native code (old)
 u32 gba_xlnoalink;                      // A/B XLNOALINK: ARM RAM blocks are not linked (old)
@@ -89,6 +90,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnoalink 0
 #define gba_xlnomsrs 0
 #define gba_xlnocondm 0
+#define gba_xlnoastate 0
 #define gba_xlnomrs 0                  // v59: on (IRQ-heavy games: BlindJump 73 IRQs per frame, libgba IntrMain: 3 MRS per IRQ); v35 DSi Lazarus (2 IRQs per frame): no gain
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -119,6 +121,8 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define OFF_MTAB ((u32)offsetof(gba_t, mtab))
 #define OFF_XLHI ((u32)offsetof(gba_t, xl_hi))
 #define OFF_XVJEND ((u32)offsetof(gba_t, xvj_end))
+#define OFF_TS32 ((u32)offsetof(gba_t, ts32))
+_Static_assert(offsetof(gba_t, tn32) + 16 < 4096 && offsetof(gba_t, ts32) + 16 < 4096 && offsetof(gba_t, cpsr) < 4096 && offsetof(gba_t, jit_dyn_n) < 4096, "v68: ARM 12-bit immediates");
 _Static_assert(offsetof(gba_t, tns16) + 16 < 4096 && offsetof(gba_t, pf_c) < 4096, "timing offsets");
 _Static_assert(offsetof(gba_t, r) == 0, "r");
 _Static_assert(offsetof(gba_t, rom_pages) < 4096 - 2048, "pages");
@@ -998,7 +1002,7 @@ static void emit_rstub(bool load, bool pf)
 }
 
 // ------------------------------------------------------------ records ---
-enum { K_NO, K_DP, K_MUL, K_MULL, K_LDST, K_HALF, K_B, K_BL, K_CONST, K_PUSH, K_POP, K_LDM, K_STM, K_AMULTI, K_BX, K_MRS, K_MSRS };
+enum { K_NO, K_DP, K_MUL, K_MULL, K_LDST, K_HALF, K_B, K_BL, K_CONST, K_PUSH, K_POP, K_LDM, K_STM, K_AMULTI, K_BX, K_MRS, K_MSRS, K_ABX, K_AMSR };
 
 typedef struct {
     u32 pc;                             // GBA pc of the (first) instruction
@@ -1044,6 +1048,13 @@ static int classify(u32 op, bool map)
     // v62: MSR SPSR_<fields>, Rm (IRQ handlers end with msr spsr_fc, r0): a
     // store into g->spsr, as the interpreter (every mode). MSR CPSR: K_NO.
     if ((op & 0x0FF0FFF0) == 0x0160F000 && (op & 0x000F0000)) return (cond == 0xE && (op & 15) != 15 && !gba_xlnomsrs) ? K_MSRS : K_NO;
+    // v68: BX Rm, MOV pc, Rm and MSR CPSR end the block natively (state or
+    // mode switch: the dispatcher goes on in the new state when no IRQ can be
+    // taken; IRQ handlers: libgba / decomp IntrMain, MP2K's bx to Thumb).
+    if ((op & 0x0FFFFFF0) == 0x012FFF10) return (cond == 0xE && rm != 15 && !gba_xlnoastate) ? K_ABX : K_NO;
+    if (((op & 0x0FF0FFF0) == 0x0120F000 || (op & 0x0FF0F000) == 0x0320F000) && (op & 0x000F0000))
+        return (cond == 0xE && ((op & (1 << 25)) || rm != 15) && !gba_xlnoastate) ? K_AMSR : K_NO;
+    if ((op & 0x0FFFFFF0) == 0x01A0F000) return (cond == 0xE && rm != 15 && !gba_xlnoastate) ? K_ABX : K_NO;   // MOV pc, Rm
     if (is_dp(op)) {
         u32 opc = (op >> 21) & 15;
         bool test = opc >= 8 && opc <= 11, I = op & (1 << 25), regsh = !I && (op & 0x10);
@@ -1127,6 +1138,8 @@ static void count_uses(const rec_t *r, u8 *use)
     case K_CONST: use[r->rd]++; break;
     case K_MRS: use[rd]++; break;
     case K_MSRS: use[rm]++; break;
+    case K_ABX: use[rm]++; break;
+    case K_AMSR: if (!(op & (1 << 25))) use[rm]++; break;
     case K_AMULTI:
         use[rn] += 2;
         for (int i = 0; i < 15; i++) if (op & (1u << i)) use[i]++;
@@ -1564,6 +1577,14 @@ static bool xl_link_on = true;          // emit link slots and linked entries (T
 static bool A_LINK;
 static u32 *atx_exit;                   // shared ARM exit: str r10 -> jit_dyn_n; r0 = r11; return
 static u32 epi_link_at;                 // the block's link epilogue (word index)
+// v68: dynamic ARM exits (BX, MOV pc) store the registers and flags (the
+// block's epi_dyn) and go to atx_dyn (shared): pipeline refill at the target,
+// to Thumb: CPSR T, brk, the next pc tagged with bit 0 (xlate_enter).
+static u32 *atx_dyn;
+static u32 epi_dyn_at;
+// v69: Thumb BX to ARM: bl ttx_arm (r11 = raw target; refill N32 + S32 at the
+// target, CPSR T clear, brk, r11 = target | 1 as the tag), then the epilogue.
+static u32 *ttx_arm;
 static void exit_link(u32 t)
 {
     if (A_LINK) {
@@ -2068,7 +2089,7 @@ GBA_NW static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const vo
         if (k == K_NO) break;
         nr++;
         i += r->n;
-        bool term = (k == K_B && (r->op >> 28) == 0xE) || k == K_BL || k == K_BX ||
+        bool term = (k == K_B && (r->op >> 28) == 0xE) || k == K_BL || k == K_BX || k == K_ABX || k == K_AMSR ||
                     (k == K_POP && ((r->op >> 24) & 1));
         // Past a block end only to reach code an EARLIER branch jumps to: an
         // unconditional branch's own target does not count (the words after
@@ -2124,7 +2145,7 @@ static u32 rec_w(const rec_t *rc)
         w += T_THUMB ? tg->tns16[rr] : (u32)tg->tn32[rr] + tg->ts32[rr];
         break;
     }
-    case K_BX: w += T_RMAX; break;
+    case K_BX: case K_ABX: w += T_RMAX; break;
     }
     return w;
 }
@@ -2373,6 +2394,15 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
             str_g(0xE, 0, OFF_XLSLOT);
             E(0xE59EF000);              // ldr pc, [lr]         (through the slot)
         }
+        bool dyn = false;
+        for (int i = 0; i < nr; i++) if (rec[i].kind == K_ABX) dyn = true;
+        if (dyn) {                      // dynamic exit epilogue: r11 = target (raw), then atx_dyn
+            epi_dyn_at = cn;
+            for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) str_g(0xE, hmap[r], r * 4);
+            E(0xE10F0000);              // mrs r0, cpsr
+            str_g(0xE, 0, OFF_NZCV);
+            E(0xEA000000 | (((s32)(reach(atx_dyn) - (cb + cn + 2))) & 0x00FFFFFF));   // b atx_dyn
+        }
         cb[bbody] = b_word(0xE, bbody, cn);
         abody = cn;
     }
@@ -2440,6 +2470,45 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
             if (h == SA) str_g(0xE, SA, rd * 4);
             break;
         }
+        case K_ABX: {                   // v68: BX Rm / MOV pc, Rm: dynamic exit (atx_dyn: refill, state)
+            tpost(rc->n, false);
+            tseg(0);
+            flush();
+            u32 h = get_reg(op & 15, SA);                   // after the timing code (tseg can use r11)
+            if (h != SA) E(0xE1A0B000 | h);                 // mov r11, h
+            if ((op & 0x0FFFFFF0) == 0x01A0F000) E(0xE3CBB003);   // MOV pc: bic r11, r11, #3 (ARM)
+            E(b_word(0xE, cn, epi_dyn_at));                 // b epi_dyn
+            fall = false;
+            continue;
+        }
+        case K_AMSR: {                  // v68: MSR CPSR: registers and flags into g, gba_msr_cpsr, exit to pc + 4 (tagged)
+            tpost(rc->n, false);
+            tseg(0);
+            flush();
+            if (op & (1 << 25)) {
+                u32 imm = op & 0xFF, rot = ((op >> 8) & 15) * 2;
+                ldr_const(0xE, SA, rot ? (imm >> rot) | (imm << (32 - rot)) : imm);
+            } else {
+                u32 h = get_reg(op & 15, SA);
+                if (h != SA) E(0xE1A0B000 | h);             // mov r11, h
+            }
+            for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) str_g(0xE, hmap[r], r * 4);
+            E(0xE10F0000);                                  // mrs r0, cpsr
+            str_g(0xE, 0, OFF_NZCV);
+            E(0xE1A0400C);                                  // mov r4, r12
+            E(0xE1A0000C);                                  // mov r0, r12
+            E(0xE1A0100B);                                  // mov r1, r11
+            ldr_const(0xE, 2, op);
+            ldr_const(0xE, 3, (u32)(uintptr_t)gba_msr_cpsr);
+            E(0xE12FFF33);                                  // blx r3
+            E(0xE1A0C004);                                  // mov r12, r4
+            ldr_const(0xE, SA, (pc + 4) | 1);               // next pc, tagged: CPSR changed
+            str_g(0xE, RC, OFF_DN);
+            E(0xE1A0000B);                                  // mov r0, r11
+            E(0xE8BD8FF0);                                  // pop {r4-r11, pc}
+            fall = false;
+            continue;
+        }
         case K_MSRS: {                  // 1S, flags kept: spsr = spsr ^ ((v ^ spsr) & fields)
             u32 h = get_reg(op & 15, SA);
             ldr_g(SB, OFF_SPSR);
@@ -2497,12 +2566,15 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
             // state). Flags kept: computed jump on (rm & 1), no TST.
             tseg(0);
             u32 h = get_reg(rc->rd, SA);
+            u32 armj = ~0u;
             if (!rc->aux) {                     // BX: state test (MOV/ADD pc stay Thumb)
                 E(0xE200E001 | (h << 16));      // and lr, h, #1
                 E(0xE08FF10E);                  // add pc, pc, lr, lsl #2
                 E(0xE1A00000);                  // nop (skipped)
-                add_miss(pc);                   // lr = 0: ARM state
+                if (ttx_arm && !gba_xlnoastate) { armj = cn; E(0); }   // v69: lr = 0: the ARM path (after this one)
+                else add_miss(pc);              // lr = 0: ARM state
             }
+            u32 s_pn = pn, s_px = px, s_tk = T_K, h0 = h; bool s_cz = T_CZERO;   // state for the ARM path
             if (h == SA) { E(0xE52DB004); }     // str r11, [sp, #-4]!  (tseg uses r11)
             tpost(rc->n, false);
             tseg(0);
@@ -2516,6 +2588,19 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
             E(0xE3C0B001 | (h << 16));          // bic r11, h, #1
             trefill_dyn();
             exit_dyn();
+            if (armj != ~0u) {                  // v69: ARM target: same counts, then ttx_arm and the epilogue
+                cb[armj] = b_word(0xE, armj, cn);
+                pn = s_pn; px = s_px; T_K = s_tk; T_CZERO = s_cz;
+                u32 ha = h0;                    // r11 not changed on the way here
+                if (ha == SA) E(0xE52DB004);    // str r11, [sp, #-4]!
+                tpost(rc->n, false);
+                tseg(0);
+                flush();
+                if (ha == SA) E(0xE49DB004);    // ldr r11, [sp], #4
+                else E(0xE1A0B000 | ha);        // mov r11, ha
+                E(bl_abs(ttx_arm));
+                E(epi_branch(0xE));
+            }
             fall = false;
             continue;
         }
@@ -2831,6 +2916,55 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     str_g(0xE, RC, OFF_DN);                                  // str r10, [r12, #jit_dyn_n]
     E(0xE1A0000B);                                           // mov r0, r11
     E(0xE8BD8FF0);                                           // pop {r4-r11, pc}
+    ttx_arm = cb + cn;                                       // v69: Thumb BX to ARM (lr = return; r0, r1 kept; flags kept)
+    E(0xE92D0003);                                           // stmfd sp!, {r0, r1}
+    E(0xE3CBB003);                                           // bic r11, r11, #3
+    E(0xE1A00C2B);                                           // mov r0, r11, lsr #24
+    E(0xE200000F);                                           // and r0, r0, #15
+    E(0xE08C0000);                                           // add r0, r12, r0
+    E(0xE5D01000 | OFF_TN32);                                // ldrb r1, [r0, #tn32]
+    E(0xE5D00000 | OFF_TS32);                                // ldrb r0, [r0, #ts32]
+    E(0xE0800001);                                           // add r0, r0, r1      (N32 + S32 at the target)
+    E(0xE08AA800);                                           // add r10, r10, r0, lsl #16
+    E(0xE3A00000);                                           // mov r0, #0
+    E(0xE5CC0000 | OFF_PFC);                                 // strb r0, [r12, #pf_c]
+    E(0xE59C0000 | OFF_CPSR);                                // ldr r0, [r12, #cpsr]
+    E(0xE3C00020);                                           // bic r0, r0, #0x20   (T)
+    E(0xE58C0000 | OFF_CPSR);                                // str r0, [r12, #cpsr]   (brk: xl_cpsr_changed)
+    E(0xE38BB001);                                           // orr r11, r11, #1    (tag: CPSR changed)
+    E(0xE8BD0003);                                           // ldmfd sp!, {r0, r1}
+    E(0xE12FFF1E);                                           // bx lr
+    atx_dyn = cb + cn;                                       // v68: dynamic ARM exit (registers and flags in g)
+    E(0xE31B0001);                                           // tst r11, #1
+    u32 bth = cn; E(0);                                      // bne thumb
+    E(0xE3CBB003);                                           // bic r11, r11, #3
+    E(0xE1A00C2B);                                           // mov r0, r11, lsr #24
+    E(0xE200000F);                                           // and r0, r0, #15
+    E(0xE08C0000);                                           // add r0, r12, r0
+    E(0xE5D01000 | OFF_TN32);                                // ldrb r1, [r0, #tn32]
+    E(0xE5D02000 | OFF_TS32);                                // ldrb r2, [r0, #ts32]
+    E(0xE0811002);                                           // add r1, r1, r2      (N32 + S32 at the target)
+    E(0xE08AA801);                                           // add r10, r10, r1, lsl #16
+    E(0xE3A01000);                                           // mov r1, #0
+    E(0xE5CC1000 | OFF_PFC);                                 // strb r1, [r12, #pf_c]
+    str_g(0xE, RC, OFF_DN);
+    E(0xE1A0000B);                                           // mov r0, r11
+    E(0xE8BD8FF0);                                           // pop {r4-r11, pc}
+    cb[bth] = b_word(0x1, bth, cn);                          // thumb:
+    E(0xE3CBB001);                                           // bic r11, r11, #1
+    E(0xE1A00C2B);                                           // mov r0, r11, lsr #24
+    E(0xE200000F);                                           // and r0, r0, #15
+    E(0xE08C0000);                                           // add r0, r12, r0
+    E(0xE5D01000 | OFF_TNS16);                               // ldrb r1, [r0, #tns16]  (N16 + S16)
+    E(0xE08AA801);                                           // add r10, r10, r1, lsl #16
+    E(0xE3A01000);                                           // mov r1, #0
+    E(0xE5CC1000 | OFF_PFC);                                 // strb r1, [r12, #pf_c]
+    E(0xE59C0000 | OFF_CPSR);                                // ldr r0, [r12, #cpsr]
+    E(0xE3800020);                                           // orr r0, r0, #0x20   (T)
+    E(0xE58C0000 | OFF_CPSR);                                // str r0, [r12, #cpsr]   (brk: xl_cpsr_changed)
+    str_g(0xE, RC, OFF_DN);
+    E(0xE38B0001);                                           // orr r0, r11, #1      (tag: CPSR changed)
+    E(0xE8BD8FF0);                                           // pop {r4-r11, pc}
     e_cap = cap;
     aused = cn;
     ring_lo = aused;
@@ -2855,6 +2989,16 @@ GBA_NW __attribute__((noinline)) static void xl_link(ablock_t *b, u32 pc, u32 t,
         if (link_pcw) { *link_pcw = pc; dtab_put(pc, b->lent); }   // dynamic: the site's cache and the shared table
         if (fresh) slot_list[nslots++] = link_slot;
     }
+}
+
+// v68: a block left with CPSR changed (next pc tagged with bit 0; it set brk):
+// the new state, and true when an IRQ can be taken now (the chain stops; the
+// interpreter's outer loop takes it, as after an interpreted CPSR write).
+GBA_NW __attribute__((noinline)) static bool xl_cpsr_changed(gba_t *g, u32 *t)
+{
+    g->brk = 1;                                             // as the interpreter's BX / MSR: leave its inner loop
+    *t = (g->cpsr >> 5) & 1;
+    return !(g->cpsr & 0x80) && (IO16(g, 0x208) & 1) && (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF);
 }
 
 typedef u32 (*ablock_fn)(gba_t *g);
@@ -3415,6 +3559,8 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #ifdef XL_PROF
         { u32 dt = cpuGetTiming() - tb; jita_stats.nat_t += dt; b->natc += dt; }
 #endif
+        bool cstop = false;
+        if (__builtin_expect(npc & 1, 0)) { npc &= ~1u; cstop = xl_cpsr_changed(g, &t); }   // v68: state / mode switched
         if (g->xl_slot & 1) {                                         // v61: an ARM slot word (tagged)
             link_slot = (u32 *)(uintptr_t)(g->xl_slot & ~1u);
             link_arm = true;
@@ -3488,6 +3634,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         b->runs++; b->insns += n;
 #endif
         pc = npc;
+        if (cstop) { chain++; break; }
     }
 #ifdef ODSI_DEV
     if (chain == 64) xe_n[6]++;

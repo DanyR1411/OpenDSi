@@ -1,8 +1,10 @@
 #!/bin/bash
 # FireRed gameplay benchmark on the DSi (scripted intro + Oak + bedroom walk,
-# 8600 frames, no speed cap). Expected state CRC: ${2:-d0a0b533} (Mac core).
+# 8600 frames, no speed cap). Expected state CRC: ${2:-refs.txt firered_bench}.
 # Usage: src/tools/frbench.sh [label] [ref]   (NDS= binary, default src/OpenDSi.nds = DEV build; EXTRA= autorun lines)
 cd "$(dirname "$0")/../.."
+. src/tools/refs.sh
+REF="${2:-$(ref firered_bench)}"
 # One restart per run (build and autorun pushed first): DSi hangs happen at restarts.
 OUT="device_logs/frbench_$(date +%H%M%S)_${1:-run}"; mkdir -p "$OUT"
 printf "WIFIOFF ON\nAFTERRUN REBOOT\n${EXTRA:+$EXTRA\n}" > "$OUT/autorun.txt"; : > "$OUT/empty.log";   # empty TRAP logs on the DSi: a finished run in them is this one (the Mac keeps every pulled log)
@@ -11,7 +13,7 @@ timeout 400 python3 -u src/tools/opendsi.py --wait 300 ping push:"${NDS:-src/Ope
     push:"$OUT/autorun.txt":/OpenDSi/autorun.txt push:"$OUT/empty.log":/OpenDSi/logs/TRAP.OLD push:"$OUT/empty.log":/OpenDSi/logs/TRAP.LOG \
     reboot ping > "$OUT/l1.txt" 2>&1
 timeout 900 python3 -u src/tools/opendsi.py --wait 850 ping logs:"$OUT/after" pull:/OpenDSi/logs/TRAP.OLD:"$OUT/after/TRAP.OLD" > "$OUT/l2.txt" 2>&1
-python3 - "$OUT/after/TRAP.LOG" "${2:-d0a0b533}" <<'PY'
+python3 - "$OUT/after/TRAP.LOG" "$REF" <<'PY'
 import sys,re,os
 def run_of(path):   # the last FireRed run in the log, only if it ended (else None)
     if not os.path.exists(path): return None

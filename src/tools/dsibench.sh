@@ -58,7 +58,7 @@ run_game() {
     IFS='|' read -r id rom frames keys ref <<< "$line"
     case "$keys" in K) keys="$K";; FK) keys="$FK";; NONE) keys="A@99999:1";; esac
     echo "== ${LABEL}_$id $(date +%H:%M)"
-    local out; out=$(EXTRA="" KEYS="$keys" FRAMES="$frames" ROM="$rom" NDS="$NDS" src/tools/lzbench.sh "${LABEL}_$id" "$ref" 2>&1 | tail -2)
+    local out; out=$(EXTRA="${EXTRA-}" KEYS="$keys" FRAMES="$frames" ROM="$rom" NDS="$NDS" src/tools/lzbench.sh "${LABEL}_$id" "$ref" 2>&1 | tail -2)
     echo "$out" | head -1
     time_split "$(echo "$out" | tail -1)"
 }

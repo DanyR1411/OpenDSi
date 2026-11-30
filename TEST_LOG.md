@@ -996,3 +996,26 @@ Dead end (not shipped): silent-write spin skip (a verify pass, interpreted, comp
 Second try (not shipped): silent-write verify + "line-only epoch steps do not break a match when the loop read no DISPSTAT/VCOUNT" (exact on 16 references). The AW2 idle loop then matches and arms, but every verify pass sees a DMA: AW2 runs an HBlank DMA each line (its per-line effect table) and one idle pass takes about half a line. A skip cannot cross the per-line event anyway. No gain -> reverted.
 Prefetch credit code cost (DSi, DEV build, XLNOTIME = no credit code, inexact, upper limit): AW2 25.3 -> 28.7 fps (+13 %), FE8 41.9 -> 44.8 (+7 %). Not the main limit.
 Native profiles (DSi XLPROF, 3600 frames): Golden Sun phases interp 31 % / native 28 % / dispatcher 20 % / sync 13 % / translate 4 %; mixer loop 030009a4 native at ~20 DSi cycles per GBA instruction; 488k chain exits at 03000ca4 (an ARM LDM from ROM: the range stub serves IWRAM/EWRAM only) = ~3 % of the time. AW2: native 56 % / interp 19 % / dispatcher 11 % / sync 7 %; Thumb ROM blocks at ~45 DSi cycles per GBA instruction; the idle-loop blocks (08036e09-08036e43) ~18 % of the time.
+
+## W2 (2026-11-30): jit_resume refusals; t_nseq resume = dead end (not shipped)
+Counts (v71 DEV + XLM4A XLTIER XLMRS, 3600 frames, DSi, all EXACT), first failing reason of jit_resume:
+| Game | calls | ARM pc not RAM | t_nseq | no hot mark | translator declined | native run ok |
+|---|---|---|---|---|---|---|
+| AW2 | 1,026,416 | 511k (440k ROM) | 197k | 38k | 30k | 250k |
+| FE8 | 464,123 | 221k | 34k | 89k | 22k | 97k |
+| GS2 | 1,069,652 | 11k | 463k | 379k | 37k | 173k |
+pipe_n, tick>=event, Thumb BL 2nd half: ~0. ARM code in ROM is interpreted by design.
+v72 (t_nseq: charge N-S extra before the native run): Lazarus DIFF. Cause: Game Pak code whose first instruction is a cart data access is charged N once by the interpreter, but the native block adds N-S itself (pf_nx0): double charge. Reverted.
+v73 (t_nseq accepted for IWRAM/EWRAM code only, cart refused), DSi release, all EXACT:
+| Game | v70c avg fps | v73 avg fps | v73 slowest | v73 >=59 |
+|---|---|---|---|---|
+| AW2 | 29.2 | 29.4 | 11.5 | 0 % |
+| GS2 | 26.5 | 26.2 | 20.7 | 3 % |
+| FE8 | 52.3 | 51.8 | 12.5 | 74 % |
+| FE6 | 48.1 | 48.0 | 14.9 | 74 % |
+| Mother 3 | 66.5 | 66.8 | 34.8 | 47 % |
+| Lazarus | 65.4 | 64.8 | 15.2 | 80 % |
+| FireRed bench | 73.0 | 72.5 | - | - |
+Lazarus 36a19c0d EXACT, FireRed 7b786801 EXACT. No gain (< 2 %): the t_nseq refusals are in Game Pak code. Dead end; code reverted. no_want: xl_want already counts every call of a resume pc in the same filter, so the "count resumes" option is already in effect.
+(One earlier v73 Lazarus run was lost to a DSi Wi-Fi/log failure and power cycle, not a result.)
+Kept: dsibench.sh passes EXTRA through; DEV GBA_JITA_IOHIT table (W3 step 1).

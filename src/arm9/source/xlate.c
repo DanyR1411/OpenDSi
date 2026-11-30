@@ -585,8 +585,8 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
 #ifdef ODSI_DEV
 // DEV: which accesses leave native code (key: bit 31 store, bits 30-28 size,
 // bits 27-24 region, low bits the I/O offset). Small open table.
-static struct { u32 key, n; } iom[128];
-static __attribute__((noinline)) void iom_note(u32 a, const u32 *site)
+static struct { u32 key, n; } iom[128], iomh[128];   // misses, hits (W3 step 1)
+static __attribute__((noinline)) void iom_note(u32 a, const u32 *site, int hit)
 {
     u32 insn = site[1];
     if ((insn & 0xFFFFF000) == 0xE59CE000) insn = site[2];
@@ -596,7 +596,8 @@ static __attribute__((noinline)) void iom_note(u32 a, const u32 *site)
     u32 h = (key * 2654435761u) >> 25;
     for (u32 k = 0; k < 16; k++) {
         u32 i = (h + k) & 127;
-        if (iom[i].key == key || !iom[i].n) { iom[i].key = key; iom[i].n++; return; }
+        if (hit) { if (iomh[i].key == key || !iomh[i].n) { iomh[i].key = key; iomh[i].n++; return; } }
+        else if (iom[i].key == key || !iom[i].n) { iom[i].key = key; iom[i].n++; return; }
     }
 }
 #endif
@@ -609,7 +610,7 @@ GBA_NW __attribute__((used, noinline, target("arm"), optimize("O2"))) u64 gba_xl
 #endif
     u64 r = xl_io_do(g, a, saved, site);
 #ifdef ODSI_DEV
-    if (r) jita_stats.io_hit++; else { jita_stats.io_miss++; iom_note(a, site); }
+    if (r) { jita_stats.io_hit++; iom_note(a, site, 1); } else { jita_stats.io_miss++; iom_note(a, site, 0); }
     if (r && !brk0 && g->brk) xl_io_brk++;          // a native hit that set brk (one more outer-loop pass)
 #endif
     return r;
@@ -3693,6 +3694,15 @@ void jita_log(void)
         TRAPLOG("GBA_JITA_IOMISS", "%s%lu addr=%08lx n=%lu", key >> 31 ? "st" : "ld", (unsigned long)((key >> 28) & 7),
                 (unsigned long)(key & 0x0F0003FF), (unsigned long)iom[b].n);
         iom[b].n = 0;
+    }
+    for (int k = 0; k < 16; k++) {                    // top I/O hits (served natively through gba_xl_io)
+        int b = -1;
+        for (int i = 0; i < 128; i++) if (iomh[i].n && (b < 0 || iomh[i].n > iomh[b].n)) b = i;
+        if (b < 0) break;
+        u32 key = iomh[b].key;
+        TRAPLOG("GBA_JITA_IOHIT", "%s%lu addr=%08lx n=%lu", key >> 31 ? "st" : "ld", (unsigned long)((key >> 28) & 7),
+                (unsigned long)(key & 0x0F0003FF), (unsigned long)iomh[b].n);
+        iomh[b].n = 0;
     }
     TRAPLOG("GBA_JITA_M4A", "instructions_k=%lu", (unsigned long)(jita_stats.m4a / 1000));
     TRAPLOG("GBA_JITA_ENTER", "calls=%lu end_region=%lu end_noblock=%lu end_budget=%lu end_declined=%lu end_n0=%lu end_chain64=%lu runs=%lu slot_exits=%lu",

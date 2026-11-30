@@ -486,13 +486,20 @@ GBA_NW void gbav_present(gba_t *g)
 #include <stdio.h>
 // Screenshot of the top screen as the LCD shows it: display capture of
 // engine A into VRAM bank D (LCDC), then a 24-bit BMP on SD.
+// Capture into bank C (the bottom-screen console, saved and restored):
+// bank D holds the bitmap modes' picture (v60), so a capture there showed
+// those frames without their bitmap.
 bool gbav_shot(const char *path)
 {
-    vramSetBankD(VRAM_D_LCD);
-    REG_DISPCAPCNT = (1u << 31) | (3u << 20) | (3u << 16);   // enable, 256x192, bank D, source A = 2D
+    static u16 *save;
+    if (!save) save = malloc(0x18000);
+    if (!save) return false;
+    vramSetBankC(VRAM_C_LCD);
+    memcpy(save, (const void *)0x06840000, 0x18000);
+    REG_DISPCAPCNT = (1u << 31) | (3u << 20) | (2u << 16);   // enable, 256x192, bank C, source A = 2D
     for (int i = 0; i < 3 && (REG_DISPCAPCNT & (1u << 31)); i++) swiWaitForVBlank();
     while (REG_DISPCAPCNT & (1u << 31)) swiWaitForVBlank();
-    const u16 *px = (const u16 *)0x06860000;
+    const u16 *px = (const u16 *)0x06840000;
     FILE *f = fopen(path, "wb");
     bool ok = false;
     if (f) {
@@ -512,7 +519,8 @@ bool gbav_shot(const char *path)
         ok = !ferror(f);
         fclose(f);
     }
-    vramSetBankD(VRAM_D_MAIN_BG_0x06020000);
+    memcpy((void *)0x06840000, save, 0x18000);
+    vramSetBankC(VRAM_C_SUB_BG);
     return ok;
 }
 #endif

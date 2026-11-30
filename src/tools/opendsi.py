@@ -106,7 +106,9 @@ def do(link, cmd):
         r = link.reply()
         if r != "READY":
             sys.exit(f"FAIL push: {r}")
+        link.sock.settimeout(300)              # large files: the DSi can stall on SD writes
         link.sock.sendall(data)
+        link.sock.settimeout(30)
         r = link.reply()
         want = f"{zlib.crc32(data):08x}"
         ok = r.startswith("OK") and f"crc={want}" in r

@@ -1293,8 +1293,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 g->ins_pending++;
                 { u32 fc_ = t_fetch16_inl(g, next); if (fc_ > 1) TCYC(fc_ - 1); }
                 IPROF(pc);
-                if (__builtin_expect(--bud <= 0, 0))
-                    { loop_sync(g); pc = next; goto thumb_tail_after; }
+                (void)bud;                      // M3 rule: no event check after a sequential instruction
                 pc = next;
                 if (__builtin_expect(g->brk, 0) || __builtin_expect(!--left, 0))
                     goto thumb_exit;
@@ -1350,6 +1349,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                     npc = jpc;
                     left -= jn;
                     IPCAUSE(jpc);
+                    if (g->xl_due) { g->xl_due = 0; loop_sync(g); }   // M3: event point after a native taken branch
                 }
             }
             pc = npc;
@@ -1365,7 +1365,6 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
                 if (shown2++ < 5) printf("HALT_MISS pc=%08x ins=%llu\n", pc, (unsigned long long)g->instructions);
             }
 #endif
-        thumb_tail_after:;
         } while (__builtin_expect(!g->brk, 1) && --left);
         thumb_exit:;
 fn_out:
@@ -1412,12 +1411,16 @@ GBA_NW static void run_arm(gba_t *g, rstate_t *st)
                 npc = exec_arm(g, pc, op);
                 IPROF(pc);
             g->ins_pending++;
+            // M3 rule: due events are processed only after a taken branch / pc
+            // write (the refill condition below), at syncing I/O accesses, and
+            // in halt / SWI; not after every sequential instruction.
+            bool taken_ = !(npc == pc + 4 && !(g->cpsr & F_T));
             {   // opcode fetch of the next instruction (sequential) or pipeline refill
                 u32 fc = t_fetch(g, pc + 8, true);                 // own pipeline fetch (S)
-                if (!(npc == pc + 4 && !(g->cpsr & F_T))) fc += t_branch(g, npc, g->cpsr & F_T);
+                if (taken_) fc += t_branch(g, npc, g->cpsr & F_T);
                 if (fc > 1) GBA_CYC(g, fc - 1);
             }
-            if (__builtin_expect(g->tick_pending + g->ins_pending >= g->next_event, 0))
+            if (__builtin_expect(taken_ && g->tick_pending + g->ins_pending >= g->next_event, 0))
                 loop_sync(g);
             // Spin-loop skip. A short backward branch came back to the same
             // target with the same registers and flags, no write and no event
@@ -1437,6 +1440,7 @@ GBA_NW static void run_arm(gba_t *g, rstate_t *st)
                     npc = jpc;
                     left -= jn;
                     IPCAUSE(jpc);
+                    if (g->xl_due) { g->xl_due = 0; loop_sync(g); }   // M3: event point after a native taken branch
                 }
             }
             pc = npc;
@@ -1468,6 +1472,10 @@ u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc)
     u64 c0 = g->cycles, i0 = g->instructions;
     fwin_t fw = { 0 };
     rstate_t st = { pc, 0, 0, fw, ~0ull, true, false };
+    // M3: the native run may pass a due event (it is processed right after
+    // the run's last taken branch); the replay must not process it inside.
+    u32 ne_saved = g->next_event;
+    g->next_event = 0xFFFFFFFFu;
     for (int guard = 0; guard < 64 && g->instructions - i0 < n; guard++) {
         g->brk = 0;
         st.left = n - (u32)(g->instructions - i0);
@@ -1475,6 +1483,7 @@ u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc)
         gba_fold(g);
         thumb = (g->cpsr & F_T) != 0;
     }
+    g->next_event = ne_saved;
     *end_pc = st.pc;
     return (u32)(g->cycles - c0);
 }
@@ -1504,6 +1513,7 @@ GBA_HOTREL static u32 jit_resume(gba_t *g, u32 *pc, bool thumb, u32 left)
     if (jx) GBA_CYC(g, jx);
     *pc = jpc;
     IPCAUSE(jpc);
+    if (g->xl_due) { g->xl_due = 0; loop_sync(g); }   // M3: event point after a native taken branch
     if (g->brk) return left;   // v68: native code switched state or mode (brk): the outer loop restarts (IRQ check, new state)
     return jn;
 }

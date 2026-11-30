@@ -95,7 +95,7 @@ typedef struct gba_s {
     u8 tn16[16], ts16[16], tn32[16], ts32[16];
     u8 pf_en, pf_c, t_nseq;   // prefetch on; credit = halfwords ready * S16 + cycles into the next one; next fetch N
     u8 pf_live;            // translator: running block is Game Pak code with prefetch (stubs update pf_c)
-    u8 pf_cap0, pf_nx0, t_reg, t_epoch;   // WS0: credit cap 8*S16, N16-S16; stub scratch; WAITCNT changes
+    u8 pf_cap0, pf_nx0, xl_seq, t_epoch;  // WS0: credit cap 8*S16, N16-S16; M3: last native exit sequential (no event point); WAITCNT changes
     u8 tns16[16];          // N16 + S16 per region (Thumb pipeline refill)
     u32 xvj_ptr, xvj_end;  // DEV XLVERIFY: native store journal (host addr, old value, width), 0 = off
     u32 xl_lo, xl_hi;      // translator: GBA source range of the running RAM block (stores into it exit: self-modifying code)
@@ -174,6 +174,7 @@ typedef struct gba_s {
     u32 ins_pending;       // instructions run but not yet added to cycles/instructions
     u32 rom_gen;           // +1 at each ROM page load (a page may be evicted)
     u8 in_loop_sync;       // 1: sync outside an instruction (DMA cycles then are not ticked)
+    u8 xl_due;             // M3: native code stopped at a taken branch with the event due: the caller processes it
     // Block translator hook (DS only; NULL = interpreter only). Runs native
     // code for pc if it ends within 'avail' cycles and 'left' instructions;
     // returns the next pc and sets *n (0 = not run) and *cyc.

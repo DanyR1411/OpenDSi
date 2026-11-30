@@ -1,5 +1,13 @@
 # OpenDSi handoff (2026-11-30 day, branch `timing`)
 
+## Latest (2026-11-30 night): magic v83c = M1 + M2b + M3 (main)
+- Events at taken branches (PLAN_MAGIC "M3 DESIGN"): DSi = Mac exact kept.
+  DSi v83c: Lazarus 82.0, FireRed 88.8, Mother 3 75.6, FE8 64.5, FE6 60.7,
+  AW2 40.8, GS2 34.2 (all EXACT). Remaining biggest costs (time split):
+  memory stubs (AW2 37 %), interpreter (GS2 28 %), dispatcher, I/O in C.
+- gba_t: xl_seq is the old t_reg byte (offset 138, < 4 KB for strb);
+  xl_due sits in the hole after in_loop_sync (C only).
+
 ## Latest (2026-11-30 evening): branch `magic` = fast timing model (M1, v80e)
 - Read PLAN_MAGIC.md (decision, fast model, course correction: native-first,
   verification rules, phases M2-M6). `timing` = archive of the exact model.

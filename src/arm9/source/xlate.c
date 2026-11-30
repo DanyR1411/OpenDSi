@@ -110,13 +110,13 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define OFF_EWRAM ((u32)offsetof(gba_t, ewram))
 #define OFF_IWRAM ((u32)offsetof(gba_t, iwram))
 #define OFF_KEYS ((u32)offsetof(gba_t, keys))
+#define OFF_XLSEQ ((u32)offsetof(gba_t, xl_seq))
 #define OFF_IOREADS ((u32)offsetof(gba_t, io_reads))
 #define OFF_IOMASK ((u32)offsetof(gba_t, io_mask))
 #define OFF_PFC ((u32)offsetof(gba_t, pf_c))
 #define OFF_PFLIVE ((u32)offsetof(gba_t, pf_live))
 #define OFF_PFCAP ((u32)offsetof(gba_t, pf_cap0))
 #define OFF_PFNX ((u32)offsetof(gba_t, pf_nx0))
-#define OFF_TREG ((u32)offsetof(gba_t, t_reg))
 #define OFF_XLIO ((u32)offsetof(gba_t, xl_io))
 #define OFF_TN16 ((u32)offsetof(gba_t, tn16))
 #define OFF_TN32 ((u32)offsetof(gba_t, tn32))
@@ -129,6 +129,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define OFF_XLHI ((u32)offsetof(gba_t, xl_hi))
 #define OFF_XVJEND ((u32)offsetof(gba_t, xvj_end))
 #define OFF_TS32 ((u32)offsetof(gba_t, ts32))
+_Static_assert(offsetof(gba_t, xl_seq) < 4096, "M3: xl_seq strb");
 _Static_assert(offsetof(gba_t, io_reads) < 4096 && offsetof(gba_t, io_mask) < 4096 && offsetof(gba_t, keys) < 0x10000, "M2b: KEYINPUT routine");
 _Static_assert(offsetof(gba_t, tn32) + 16 < 4096 && offsetof(gba_t, ts32) + 16 < 4096 && offsetof(gba_t, cpsr) < 4096 && offsetof(gba_t, jit_dyn_n) < 4096, "v68: ARM 12-bit immediates");
 _Static_assert(offsetof(gba_t, tns16) + 16 < 4096 && offsetof(gba_t, pf_c) < 4096, "timing offsets");
@@ -476,6 +477,11 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
 #ifdef ODSI_DEV
     if (g->xvj_ptr) return 0;           // XLVERIFY: keep these in the interpreter (not undoable)
 #endif
+    {   // M3: an event can be due inside a block now; the interpreter's I/O
+        // access syncs (processes it) there. Due at this access: miss.
+        u32 p = xl_pending(g, saved, site);
+        if (p == ~0u || p >= g->next_event) return 0;
+    }
     u32 insn = site[1], val = 0;
     s32 vc_val = -1;                     // VCOUNT load answered here
     bool unmapped = (insn & 0xFFFFF000) == 0xE59CE000;     // ldr lr, [r12, #reg]: stored value
@@ -567,7 +573,7 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
         // SRAM can cost more than the block's budget assumed per access: only
         // far from the next event (used: r10 = instructions + extra << 16).
         u32 used = (saved[9] + (saved[9] << 16)) >> 16;
-        if ((g->jit_dyn_lim >> 16) < used + XL_IO_MARGIN) return 0;
+        if ((s32)g->jit_dyn_lim >> 16 < (s32)(used + XL_IO_MARGIN)) return 0;   // (M3: lim may be negative)
     } else if (r < 5 || r > 7) {
         return 0;
     }
@@ -1429,7 +1435,11 @@ static int thumb_rec(const u16 *src, int i, int nsrc, u32 base, bool rom, rec_t 
 
 // --------------------------------------------------------- emission -----
 static u32 pn, px;                      // pending counts (since the last flush)
-static struct { u32 at, pc, n, x; } miss[3 * AMAX];   // memory misses + budget-check exits
+static struct { u32 at, pc, n, x; } miss[3 * AMAX];   // memory misses (sequential exits)
+// M3: taken-branch exits with the event due (branch-edge checks, linked-entry
+// checks): exit to the target, no xl_seq.
+static struct { u32 at, pc; } tex[3 * AMAX];
+static int ntex;
 static int nmiss;
 static struct { u32 at, cond, idx; } fwd[AMAX];
 static int nfwd;
@@ -1474,6 +1484,28 @@ static void add_miss(u32 pc)            // the next word: branch to the miss exi
     if (nmiss >= 3 * AMAX) { ovf = true; ovf_cap = true; return; }
     miss[nmiss].at = cn; miss[nmiss].pc = pc; miss[nmiss].n = pn; miss[nmiss].x = px; nmiss++;
     E(0);
+}
+static void add_tex(u32 pc)             // M3: the next word: branch to a taken-branch exit to pc (counts flushed)
+{
+    if (ntex >= 3 * AMAX) { ovf = true; ovf_cap = true; return; }
+    tex[ntex].at = cn; tex[ntex].pc = pc; ntex++;
+    E(0);
+}
+// M3: the event is due after this taken branch (used > lim): leave to target.
+// r10 must hold all counts (flush() first). Flags kept.
+static void due_check(u32 target)
+{
+    ldr_g(SB, OFF_DL);                  // ldr lr, [r12, #jit_dyn_lim]   (lim << 16)
+    E(0xE08AB80A);                      // add r11, r10, r10, lsl #16    (n + x in the top half)
+    E(0xE04EB00B);                      // sub r11, lr, r11
+    E(0xE1A0BFCB);                      // mov r11, r11, asr #31   (0: not due, -1: due)
+    E(0xE08FF10B);                      // add pc, pc, r11, lsl #2 (0: skip the next word, -1: run it)
+    add_tex(target);                    // b <exit to target> (out of line)
+}
+static void set_seq(void)               // M3: this exit is sequential (no event point)
+{
+    E(0xE3A0E001);                      // mov lr, #1
+    E(0xE5CCE000 | OFF_XLSEQ);          // strb lr, [r12, #xl_seq]
 }
 
 // ---- timing (gba_timing.h, same model as the interpreter) ----
@@ -1866,6 +1898,8 @@ static void emit_mem(const rec_t *rc, bool half)
     u32 imm = half ? (((op >> 4) & 0xF0) | (op & 0xF)) : (op & 0xFFF);
     u32 shbits = half ? 0 : (op & 0xFF0);
     u32 skip = 0;
+    flush();                                                     // M3: exact counts in r10 at the call (I/O paths check
+                                                                 // "due"); before the condition skip (both paths)
     if (cond != 0xE) { skip = cn; E(0); }
     u32 hb;
     if (rn == 15) { ldr_const(0xE, SA, rc->pcv); hb = SA; }
@@ -2323,7 +2357,7 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
     // (data abort, found with melonDS + GDB).
     if (to_itcm) { cb = tier_base + tier_used; climit = tier_used + 8 < tier_words ? tier_words - tier_used - 8 : 0; }   // the NWRAM tier
     else { cb = arena + aused; climit = evict_pos - aused - 8; }   // 8 words slack: live code behind evict_pos
-    cn = 0; nlit = 0; ovf = false; ovf_cap = false; nmiss = 0; nfwd = 0; pn = px = 0;
+    cn = 0; nlit = 0; ovf = false; ovf_cap = false; nmiss = 0; nfwd = 0; pn = px = 0; ntex = 0;
     // Budget segments: a check point at the block start, at labels that need
     // one and whenever the worst case since the last one would pass XL_SEG
     // cycles. A check exits (before the record, exact) if used + segment
@@ -2382,7 +2416,7 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
             b->lent = cb + cn;
             ldr_g(SB, OFF_DL);                               // ldr lr, [r12, #jit_dyn_lim]  (first: no load interlock)
             E(0xE08AB80A);                                   // add r11, r10, r10, lsl #16
-            if (seg_b0 < 256) E(0xE28BB800 | seg_b0);        // add r11, r11, #bound << 16
+            (void)seg_b0;                                    // M3: due check only (no segment bound)
             E(0xE04EB00B);                                   // sub r11, lr, r11
             if (gba_xloldchk) {                              // DEV A/B: the two-branch form
                 E(0xE1A0BFAB); E(0xE08FF10B); E(0xE1A00000);
@@ -2392,7 +2426,7 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
             } else {
                 E(0xE1A0BFCB);                               // mov r11, r11, asr #31   (0: fits, -1: not)
                 E(0xE08FF10B);                               // add pc, pc, r11, lsl #2 (0: on, -1: next word)
-                add_miss(start);                             // b <leave before the block> (out of line)
+                add_tex(start);                              // M3: b <leave: taken-branch exit to the block> (out of line)
             }
             E(0xE3A0E000);                                   // mov lr, #0
             str_g(0xE, SB, OFF_XLSLOT);                      // xl_slot = 0: the slot that led here is used up
@@ -2470,7 +2504,7 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         const rec_t *rc = &rec[i];
         u32 op = rc->op, cond = op >> 28, pc = rc->pc;
         if (target[i] || (seg_cp[i] && i)) { flush(); tseg(0); }  // label / check point: counts and credit settled
-        bool chk = seg_cp[i] && (i || target[i]);               // block start: only as a loop head
+        bool chk = false;                                        // M3: no straight-line / label checks (branch edges check)
         if (target[i]) T_CZERO = false;
         label_at[i] = (s32)cn;
         if (chk) {                                               // budget check (every path into a label runs it)
@@ -2524,6 +2558,7 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
             E(0xE1A00000);                                  // nop (always skipped)
             E(b_word(0xE, cn, epi_dyn_at));                 // b epi_dyn        (lr = 0: other target: refill, state)
             E(0xE3CBB003);                                  // bic r11, r11, #3 (equal: the next pc)
+            set_seq();                                      // M3: sequential flow: no event point
             E(epi_branch(0xE));                             // plain exit, no refill
             fall = false;
             continue;
@@ -2550,6 +2585,7 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
             E(0xE12FFF33);                                  // blx r3
             E(0xE1A0C004);                                  // mov r12, r4
             ldr_const(0xE, SA, (pc + 4) | 1);               // next pc, tagged: CPSR changed
+            set_seq();                                      // M3: MSR is no branch: no event point
             str_g(0xE, RC, OFF_DN);
             E(0xE1A0000B);                                  // mov r0, r11
             E(0xE8BD8FF0);                                  // pop {r4-r11, pc}
@@ -2682,13 +2718,14 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
                 continue;
             }
             int ti = (t >= start && t < end && !((t - start) % unit)) ? rec_at[(t - start) / unit] : -1;
-            if (ti >= 0 && t > pc) {    // forward: native branch (patched)
-                trefill_in(cond, t);
-                fwd[nfwd].at = cn; fwd[nfwd].cond = cond; fwd[nfwd].idx = (u32)ti; nfwd++;
-                E(0);
-            } else if (ti >= 0) {       // backward: to the label (its check does the budget)
-                trefill_in(cond, t);
-                E(b_word(cond, cn, (u32)label_at[ti]));
+            if (ti >= 0) {              // M3: internal taken branch: refill, due check (event point), jump
+                if (cond != 0xE) { skip = cn; E(0); }
+                trefill_in(0xE, t);
+                flush();
+                due_check(t);
+                if (t > pc) { fwd[nfwd].at = cn; fwd[nfwd].cond = 0xE; fwd[nfwd].idx = (u32)ti; nfwd++; E(0); }
+                else E(b_word(0xE, cn, (u32)label_at[ti]));
+                if (cond != 0xE) cb[skip] = b_word(inv(cond), skip, cn);
             } else {
                 if (cond != 0xE) { skip = cn; E(0); }
                 exit_branch(0xE, t);
@@ -2703,12 +2740,17 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         if (data || rc->kind == K_MUL || rc->kind == K_MULL) T_CZERO = false;   // the stub / tmul added to the credit
         tpost(rc->n, data);
     }
-    if (fall) { tseg(0); flush(); exit_link(end); }
-    for (int i = 0; i < nmiss && !ovf; i++) {                    // miss exits
+    if (fall) { tseg(0); flush(); set_seq(); exit_to(0xE, end); }   // M3: sequential, not linked
+    for (int i = 0; i < nmiss && !ovf; i++) {                    // miss exits (M3: sequential)
         cb[miss[i].at] = b_word(0xE, miss[i].at, cn);
         if (miss[i].n) E(0xE28AA000 | miss[i].n);
         if (miss[i].x) E(0xE28AA800 | miss[i].x);
+        set_seq();
         exit_to(0xE, miss[i].pc);
+    }
+    for (int i = 0; i < ntex && !ovf; i++) {                     // M3: taken-branch exits with the event due
+        cb[tex[i].at] = b_word(0xE, tex[i].at, cn);
+        exit_to(0xE, tex[i].pc);
     }
     for (int i = 0; i < nfwd; i++)
         cb[fwd[i].at] = b_word(fwd[i].cond, fwd[i].at, (u32)label_at[fwd[i].idx]);
@@ -2723,9 +2765,8 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         u32 nleave = 0, leave_b[8];
         ldr_g(SB, OFF_DL);                               // ldr lr, [r12, #jit_dyn_lim]
         E(0xE08AB80A);                                   // add r11, r10, r10, lsl #16
-        if (seg_b0 < 256) E(0xE28BB800 | seg_b0);        // add r11, r11, #bound << 16
-        E(0xE04EB00B);                                   // sub r11, lr, r11
-        E(0xE1A0BFCB);                                   // mov r11, r11, asr #31   (0: fits, -1: not)
+        E(0xE04EB00B);                                   // sub r11, lr, r11  (M3: due check only)
+        E(0xE1A0BFCB);                                   // mov r11, r11, asr #31   (0: not due, -1: due)
         E(0xE08FF10B);                                   // add pc, pc, r11, lsl #2
         leave_b[nleave++] = cn; E(0);                    // b leave
         for (u32 k = 0; k < anp; k++) {
@@ -2998,6 +3039,11 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
         // an event, which a native run never crosses). Everything else:
         // odsi_xl_io as before.
         u32 *kio = cb + cn;
+        E(0xE59C0000 | OFF_DL);                              // ldr r0, [r12, #jit_dyn_lim]  (M3: near the event -> C path)
+        E(0xE040000A);                                       // sub r0, r0, r10
+        E(0xE040080A);                                       // sub r0, r0, r10, lsl #16    (lim - used in the top half)
+        E(0xE3500000);                                       // cmp r0, #0   (exact counts: emit_mem flushes before the call)
+        u32 bg0 = cn; E(0);                                  // blt generic
         E(0xE3A00301);                                       // mov r0, #0x04000000
         E(0xE3800E13);                                       // orr r0, r0, #0x130
         E(0xE15B0000);                                       // cmp r11, r0
@@ -3022,6 +3068,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
         E(0xE128F000);                                       // msr cpsr_f, r0
         E(0xE49D0004);                                       // ldr r0, [sp], #4      (saved r0)
         E(0xE28EF004);                                       // add pc, lr, #4        (hit)
+        cb[bg0] = b_word(0xB, bg0, cn);
         cb[bg1] = b_word(0x1, bg1, cn);
         cb[bg2] = b_word(0x1, bg2, cn);
         E(0xE51FF004);                                       // ldr pc, [pc, #-4]     (generic)
@@ -3579,11 +3626,17 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             XE(2); break;
         }
         u32 used = tn + tx;
-        if (avail < used + 2 || left < tn + 2) { jita_stats.declined++; XE(3); break; }
-        u32 lim = avail - used - 1;
-        if (left - tn - 1 < lim) lim = left - tn - 1;
-        if (lim > CAP) lim = CAP;
-        if (b->maxc > lim && !gba_xlnocareful && !b->careful && (pc >> 24) >= 2) {
+        // M3: events are processed only after taken branches. After a taken
+        // exit with the event due: stop (the caller processes it: xl_due);
+        // after a sequential exit: go on (its first taken branch checks).
+        if (left < tn + 2) { XE(3); break; }
+        if (chain && !g->xl_seq && used >= avail) { XE(3); break; }
+        s32 slim = (s32)avail - (s32)used - 1;
+        if ((s32)(left - tn - 1) < slim) slim = (s32)(left - tn - 1);
+        if (slim > (s32)CAP) slim = (s32)CAP;
+        if (slim < -16384) slim = -16384;
+        u32 lim = (u32)slim;
+        if (0) {
             // Too close to the next event for the first segment: the same
             // code with a budget check before every instruction, which stops
             // exactly where the interpreter would (instead of interpreting
@@ -3598,7 +3651,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
                 break;
             }
         }
-        if (b->maxc > lim) {
+        if (0) {                                                 // M3: no worst-case refusal
             jita_stats.declined++;
             XE(4);
 #ifdef ODSI_DEV
@@ -3610,7 +3663,8 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #endif
             break;
         }
-        g->jit_dyn_lim = lim << 16;                         // checks: used + segment bound <= lim
+        g->jit_dyn_lim = lim << 16;                         // M3: due checks (lim - used < 0: due); lim may be < 0
+        g->xl_seq = 0;
         u32 npc;
 #ifdef XL_PROF
         u32 tb = cpuGetTiming();
@@ -3722,7 +3776,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         tn += n; tx += v >> 16;
         if (g->on_trace) g->on_trace(g->ctx, 3, pc | t, n, v >> 16);
 #ifdef ODSI_DEV
-        if (tn + tx > avail - 1 || tn > left - 1) {         // budget overshoot: must never happen
+        if (tn > left - 1) {                                 // instruction limit overshoot: must never happen (M3: cycles may pass the event)
             static int shown;
             if (shown++ < 20)
                 TRAPLOG("XL_OVERSHOOT", "key=%08lx n=%lu x=%lu run_cyc=%lu avail=%lu left=%lu maxc=%u lim_was=%lu chain=%d",
@@ -3753,6 +3807,9 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
     if (t) jita_stats.tinsns += tn;
     jita_stats.all_t += cpuGetTiming() - ta;
 #endif
+    // M3: the last exit was a taken branch with the event due: the caller
+    // processes it now (as the interpreter does after a taken branch).
+    if (tn && !g->xl_seq && tn + tx >= avail) g->xl_due = 1;
     *n_out = tn;
     *x_out = tx;
     g->phase = ph_in;

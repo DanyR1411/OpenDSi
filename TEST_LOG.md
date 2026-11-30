@@ -1035,3 +1035,15 @@ Translator fixes found with XLVERIFY on the way (each charged differently from t
 Stability: test runs restart the DSi after the run (AFTERRUN REBOOT, release too) and play mode restarts after the player exits a game: no radio rejoin after SD work (the ARM7 stops of today). Bench scripts empty the DSi TRAP logs before a run and print NO_RESULT for a lost run.
 M2a dead end (v81, not kept): guessed IWRAM/EWRAM loads inline (flag-free check, host address, cost; full stub out of line). Exact (XLVERIFY clean on Lazarus, stress, Monomyth; DSi all EXACT) but no gain: the memory-stub share fell and the translated-code share rose by the same amount (bigger blocks, 8 KB I-cache): Lazarus 76.8 -> 76.4, FireRed 84.9 -> 83.7, Mother 3 74.4 -> 71.7, FE6 57.1 -> 55.1, AW2 34.5 -> 34.2; only the stress mixer phase 107.4 -> 117.6. Lesson: an access costs ~10 instructions whether in a stub or inline; only native addresses (one host instruction, no check; M4) cut it.
 M2b (v82, kept): KEYINPUT fast path in front of odsi_xl_io (generated in arena_reset): a 16-bit load of 0x04000130 gets g->keys with io_reads++, io_mask |= 4 and the data cost, without the 13-register C call. DSi, all EXACT: AW2 34.5 -> 36.9 (I/O share 13.0 % -> 6.2 %), others unchanged (Lazarus 76.9, FireRed 84.9, GS2 28.1, FE8 61.2, FE6 56.9, Mother 3 74.2). melonDS iotest, stress sw4, Lazarus, BlindJump EXACT. DEV A/B: XLNOKIO.
+
+## 2026-11-30 night: M3 events at taken branches (v83c; DSi 8/8 and melonDS 11/11 EXACT vs the new refs.txt)
+Model rule (interpreter and translator): a due event is processed only after a taken branch / pc write, at a syncing I/O access, or in halt/SWI; not after every sequential instruction. Translator: no worst-case refusals and no careful variants; a due check on every taken internal branch edge (exit to the target); exits are "sequential" (miss, fall-through, MSR, ARM pc + 4: g->xl_seq) or "taken" (the dispatcher stops when due and the caller processes the event: g->xl_due). Native I/O fast paths miss when an event is due at the access (xl_pending, exact: counts flushed before every memory call, before the condition skip).
+| Game | v82 | v83c |
+|---|---|---|
+| Lazarus 12000 | 76.9 | 82.0 (96 %) |
+| FireRed bench | 84.9 | 88.8 (96 %) |
+| Mother 3 | 74.2 | 75.6 (98 % windows >= 59) |
+| FE8 / FE6 | 61.2 / 56.9 | 64.5 / 60.7 |
+| AW2 | 36.9 | 40.8 |
+| Golden Sun TLA | 28.1 | 34.2 |
+Bugs found on the way: (1) xl_seq first placed above 4 KB in gba_t (build failure); it replaces the unused stub scratch byte t_reg (offset 138). (2) The DEV verifier replay processed the due event inside the replay (DMA cycles counted, DMA writes not undone): the replay now ignores events. (3) The I/O "due" check used r10 without the unflushed counts (BlindJump DIFF): xl_pending + a flush before every memory call. (4) That flush first sat inside a conditional access's skip region (counts lost on the not-taken path; iotest DIFF): it is before the skip now.

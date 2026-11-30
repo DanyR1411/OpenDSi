@@ -337,6 +337,14 @@ static void autorun_one(const char *line)
         extern u32 gba_xlm4akeep;
         gba_xlm4akeep = 1;
     }
+    else if (!strcmp(line, "XLNOCONDM")) {               // A/B: conditional ARM LDM/STM leave native code (old)
+        extern u32 gba_xlnocondm;
+        gba_xlnocondm = 1;
+    }
+    else if (!strcmp(line, "XLNOMSRS")) {                // A/B: MSR SPSR leaves native code (old)
+        extern u32 gba_xlnomsrs;
+        gba_xlnomsrs = 1;
+    }
     else if (!strcmp(line, "XLNOALINK")) {               // A/B: ARM RAM blocks are not linked (old)
         extern u32 gba_xlnoalink;
         gba_xlnoalink = 1;

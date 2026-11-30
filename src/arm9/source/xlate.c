@@ -37,6 +37,8 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlnocondm;                      // A/B XLNOCONDM: conditional ARM LDM/STM leave native code (old)
+u32 gba_xlnomsrs;                       // A/B XLNOMSRS: MSR SPSR leaves native code (old)
 u32 gba_xlnoalink;                      // A/B XLNOALINK: ARM RAM blocks are not linked (old)
 u32 gba_xlnoloopstop;                   // A/B XLNOLOOPSTOP: ARM RAM store loops do not end the block (old)
 u32 gba_xlnoselfc;                      // A/B XLNOSELFC: self-updating registers are not loop counters (old)
@@ -85,6 +87,8 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnoselfc 0
 #define gba_xlnoloopstop 0
 #define gba_xlnoalink 0
+#define gba_xlnomsrs 0
+#define gba_xlnocondm 0
 #define gba_xlnomrs 0                  // v59: on (IRQ-heavy games: BlindJump 73 IRQs per frame, libgba IntrMain: 3 MRS per IRQ); v35 DSi Lazarus (2 IRQs per frame): no gain
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -994,7 +998,7 @@ static void emit_rstub(bool load, bool pf)
 }
 
 // ------------------------------------------------------------ records ---
-enum { K_NO, K_DP, K_MUL, K_MULL, K_LDST, K_HALF, K_B, K_BL, K_CONST, K_PUSH, K_POP, K_LDM, K_STM, K_AMULTI, K_BX, K_MRS };
+enum { K_NO, K_DP, K_MUL, K_MULL, K_LDST, K_HALF, K_B, K_BL, K_CONST, K_PUSH, K_POP, K_LDM, K_STM, K_AMULTI, K_BX, K_MRS, K_MSRS };
 
 typedef struct {
     u32 pc;                             // GBA pc of the (first) instruction
@@ -1037,6 +1041,9 @@ static int classify(u32 op, bool map)
     // 03001a38, 03001a64) was interpreted from each MRS on. MSR changes the
     // mode (banked registers): it stays an exit (K_NO below).
     if ((op & 0x0FBF0FFF) == 0x010F0000) return (cond == 0xE && rd != 15 && !gba_xlnomrs) ? K_MRS : K_NO;
+    // v62: MSR SPSR_<fields>, Rm (IRQ handlers end with msr spsr_fc, r0): a
+    // store into g->spsr, as the interpreter (every mode). MSR CPSR: K_NO.
+    if ((op & 0x0FF0FFF0) == 0x0160F000 && (op & 0x000F0000)) return (cond == 0xE && (op & 15) != 15 && !gba_xlnomsrs) ? K_MSRS : K_NO;
     if (is_dp(op)) {
         u32 opc = (op >> 21) & 15;
         bool test = opc >= 8 && opc <= 11, I = op & (1 << 25), regsh = !I && (op & 0x10);
@@ -1092,7 +1099,9 @@ static int classify(u32 op, bool map)
     if ((op & 0x0E000000) == 0x08000000) {          // LDM / STM (ARM): plain forms only
         u32 list = op & 0xFFFF;
         bool S = op & (1 << 22), W = op & (1 << 21);
-        if (cond != 0xE || S || !list || (list & 0x8000) || rn == 15 || (W && (list & (1u << rn)))) return K_NO;
+        // v63: conditional forms too (tonc-style memcpy32/memset32 loops:
+        // ldmge/stmiage, stmiacs, poplt), wrapped in a branch like emit_mem.
+        if ((cond != 0xE && (cond == 0xF || gba_xlnocondm)) || S || !list || (list & 0x8000) || rn == 15 || (W && (list & (1u << rn)))) return K_NO;
         return K_AMULTI;
     }
     return K_NO;
@@ -1117,6 +1126,7 @@ static void count_uses(const rec_t *r, u8 *use)
     case K_BL: use[14]++; break;
     case K_CONST: use[r->rd]++; break;
     case K_MRS: use[rd]++; break;
+    case K_MSRS: use[rm]++; break;
     case K_AMULTI:
         use[rn] += 2;
         for (int i = 0; i < 15; i++) if (op & (1u << i)) use[i]++;
@@ -1936,9 +1946,10 @@ static bool emit_multi(const rec_t *rc)
 // as exec_arm: registers ascending at ascending addresses.
 static void emit_arm_multi(const rec_t *rc)
 {
-    u32 op = rc->op, rn = (op >> 16) & 15, list = op & 0xFFFF;
+    u32 op = rc->op, rn = (op >> 16) & 15, list = op & 0xFFFF, cond = op >> 28, skip = 0;
     bool P = op & (1 << 24), U = op & (1 << 23), W = op & (1 << 21), L = op & (1 << 20);
     u32 n = (u32)__builtin_popcount(list), bytes = 4 * n;
+    if (cond != 0xE) { skip = cn; E(0); }                        // not taken: only the fetch (data cost is in the stub)
     u32 hb = get_reg(rn, SA);
     if (U) addsub_imm(SA, hb, P ? 4 : 0, true);                  // r11 = lowest address
     else addsub_imm(SA, hb, P ? bytes : bytes - 4, false);
@@ -1967,6 +1978,7 @@ static void emit_arm_multi(const rec_t *rc)
             str_g(0xE, SA, rn * 4);
         }
     }
+    if (cond != 0xE) cb[skip] = b_word(inv(cond), skip, cn);
 }
 
 // --------------------------------------------------------- translate ----
@@ -2426,6 +2438,16 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
                 E(0xE180000E | (h << 16) | (h << 12));      // orr h, h, lr
             }
             if (h == SA) str_g(0xE, SA, rd * 4);
+            break;
+        }
+        case K_MSRS: {                  // 1S, flags kept: spsr = spsr ^ ((v ^ spsr) & fields)
+            u32 h = get_reg(op & 15, SA);
+            ldr_g(SB, OFF_SPSR);
+            E(0xE020B00E | (h << 16));                      // eor r11, h, lr
+            for (u32 k = 0; k < 4; k++)
+                if (!(op & (1u << (16 + k)))) E(0xE3CBB0FF | (((16 - 4 * k) & 15) << 8));   // bic r11, r11, #0xFF << 8k
+            E(0xE02EE00B);                                  // eor lr, lr, r11
+            str_g(0xE, SB, OFF_SPSR);
             break;
         }
         case K_DP:

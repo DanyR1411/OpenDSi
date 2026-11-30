@@ -254,6 +254,10 @@ static void run_gba_inner(const char *path, bool examine_only, uint32_t frames)
         draw_top();
         if (play_wifi_off) net_pause();
         ok = gba_play(path, st, play_frames, &r);
+        // The save and the logs are on the SD now (run_common: save_flush,
+        // tm_defer). With the radio off during the game, restart instead of the
+        // radio rejoin (the ARM7 stops seen 2026-11-30 came in that rejoin).
+        if (play_wifi_off) afterrun_restart(ok);
         net_resume();
     }
     video_init();

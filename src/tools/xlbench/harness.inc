@@ -62,3 +62,6 @@ void xlb_classify(gba_t *g, u32 lo, u32 hi)
         if (k != K_NO && r.n == 2) i++;
     }
 }
+
+// gba_mem.c host builds call this probe hook (gbaprobe defines it)
+void gba_dbg_slow(u32 s, u32 d, u32 count, bool word, int sctl, int dctl) { (void)s; (void)d; (void)count; (void)word; (void)sctl; (void)dctl; }

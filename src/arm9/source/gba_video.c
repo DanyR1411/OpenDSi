@@ -29,6 +29,12 @@ void gba_render(const gba_t *g, u16 *fb, int stride, u16 or_mask);   // gba_ppu.
 #define DY 16
 
 static bool bitmap_shown;               // last frame used the bitmap fallback
+// Bitmap modes 3-5 on the DS engine (v60): BG blocks written since the last
+// bitmap copy (the 1 KB blocks 0-63 of the frame buffers), a full BG refresh
+// owed to the tile modes after a bitmap phase, and the copied picture.
+static u32 bm_pend[2];
+static bool bg_stale;
+static u32 bm_key = ~0u;                // mode | page << 4 of the copied picture
 static gba_t *prof_g;                   // phase sampling (3 samples per DS frame)
 u32 gbav_phase_hist[16];
 #define GBAV_MR_N 1536                 // also in gba_run.c
@@ -90,6 +96,7 @@ void gbav_start(gba_t *g)
     for (int i = 0; i < 128; i++) oam[i * 4] = 0x0200;      // all sprites hidden
     REG_DISPCNT = DISPLAY_SCREEN_OFF;
     bitmap_shown = false;
+    bm_pend[0] = bm_pend[1] = 0; bg_stale = false; bm_key = ~0u;
     REG_DISPSTAT = (u16)((REG_DISPSTAT & 0x003F) | ((160 + DY) << 8));
     irqSet(IRQ_VCOUNT, vcount_irq);
     irqEnable(IRQ_VCOUNT);
@@ -104,11 +111,13 @@ void gbav_start(gba_t *g)
     irqEnable(IRQ_VBLANK);
 }
 
-static void copy_vram(gba_t *g)
+static void copy_vram(gba_t *g, bool bitmap)
 {
+    if (!bitmap && bg_stale) { g->vram_dirty[0] = g->vram_dirty[1] = ~0u; bg_stale = false; }
     for (int w = 0; w < 3; w++) {
         u32 m = g->vram_dirty[w];
         g->vram_dirty[w] = 0;
+        if (bitmap && w < 2) { bm_pend[w] |= m; bg_stale = true; continue; }   // BG blocks: the bitmap path
         while (m) {
             int b = __builtin_ctz(m);
             m &= m - 1;
@@ -416,14 +425,49 @@ static void ln_build(gba_t *g, u16 dc, u32 mode)
     gbav_ln_frames++;
 }
 
+// GBA bitmap modes on DS BG2 as an extended-rotation bitmap (bank D,
+// 0x06020000, 256-pixel stride): mode 4 = 8-bit paletted (the BG palette),
+// modes 3 and 5 = 16-bit direct color (bit 15 set: opaque on the DS). The
+// rest is tile mode 2 (affine BG2 registers, sprites, windows, blending).
+// Only the shown page is copied, and only after a write into it or a page
+// change. gbav_soft = 1: the old software renderer.
+u32 gbav_soft;
+static void stage_bitmap_hw(gba_t *g, u16 dc, u32 mode)
+{
+    stage_tiles(g, dc, 2);
+    bitmap_shown = false;
+    u32 page = (mode != 3 && (dc & 0x10)) ? 1 : 0;
+    u32 w = mode == 5 ? 160 : 240, h = mode == 5 ? 128 : 160, bpp = mode == 4 ? 1 : 2;
+    u32 src = page ? 0xA000 : 0, bytes = (mode == 4 ? 240 * 160 : mode == 3 ? 240 * 160 * 2 : 160 * 128 * 2);
+    u32 b0 = src >> 10, b1 = (src + bytes - 1) >> 10, hit = 0;
+    for (u32 b = b0; b <= b1 && b < 64; b++) hit |= (bm_pend[b >> 5] >> (b & 31)) & 1;
+    u32 key = mode | page << 4;
+    if (hit || key != bm_key) {
+        for (u32 b = b0; b <= b1 && b < 64; b++) bm_pend[b >> 5] &= ~(1u << (b & 31));
+        bm_key = key;
+        const u8 *s = g->vram + src;
+        vu32 *d = (vu32 *)0x06020000;
+        for (u32 y = 0; y < h; y++, s += w * bpp, d += 256 * bpp / 4) {
+            const u32 *sw = (const u32 *)s;
+            u32 n = w * bpp / 4;
+            if (bpp == 1) for (u32 i = 0; i < n; i++) d[i] = sw[i];
+            else for (u32 i = 0; i < n; i++) d[i] = sw[i] | 0x80008000u;
+        }
+    }
+    SR(0x0C, (mode == 4 ? BG_BMP8_256x256 : BG_BMP16_256x256) | BG_BMP_BASE(8) | (io16(g, 0x0C) & 0x43));   // BG2CNT: priority, mosaic
+    st.dispcnt = (st.dispcnt & ~7u & ~(0xBu << 8)) | 5;       // DS mode 5, BG2 only (BG0/1/3 off)
+}
+
 GBA_NW void gbav_present(gba_t *g)
 {
     u16 dc = io16(g, 0);
     u32 mode = dc & 7;
-    copy_vram(g);                                             // also in bitmap modes (sprites)
+    copy_vram(g, mode >= 3 && !gbav_soft);                   // also in bitmap modes (sprites)
     st_busy = true;                                           // the IRQ skips a half-written stage
     memset(st.io, 0, sizeof(st.io));
-    if (mode >= 3) { stage_bitmap(g); gba_lnlog_n = 0; ln_st_w[0] = ln_st_w[1] = 0; ln_st_c = 0; }
+    if (mode >= 3 && gbav_soft) { stage_bitmap(g); gba_lnlog_n = 0; ln_st_w[0] = ln_st_w[1] = 0; ln_st_c = 0; }
+    else if (mode >= 3 && mode <= 5) { stage_bitmap_hw(g, dc, mode); ln_build(g, dc, mode); }
+    else if (mode >= 3) { stage_bitmap(g); gba_lnlog_n = 0; ln_st_w[0] = ln_st_w[1] = 0; ln_st_c = 0; }   // modes 6, 7: invalid
     else { stage_tiles(g, dc, mode); ln_build(g, dc, mode); }
     st_ready = true;
     st_busy = false;

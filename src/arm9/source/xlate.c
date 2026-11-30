@@ -1193,42 +1193,49 @@ static bool tloop_has_counter(const u16 *src, int from, int to)
         if (top >= 0xF0 || top == 0xB4 || top == 0xB5 || top == 0x47) return true;
     }
     if (gba_xlnoselfc) return false;
-    // v50: a register that updates itself (rd = rd op x: shifts, add/sub
-    // register, ALU ops) is progress too, unless the loop also loads it (a
-    // polling loop loads, masks and tests: ldr r0, [r1]; ands r0, r2). The
-    // shift-and-subtract division of agbcc-style libgcc, checksum and bit
-    // loops: before, they went to the interpreter (stress logic phase).
-    u32 loaded = 0, self = 0;
+    // v50/v52: a register that updates itself (rd = rd op x: shifts, add/sub
+    // register, ALU ops) and that nothing else in the loop sets is progress
+    // too (the shift-and-subtract division of agbcc-style libgcc, checksum
+    // and bit loops). A register the loop also sets otherwise (a load, a
+    // copy, mov #imm) is not: FireRed's IF wait 080008aa (ldrh r1, [r2, #28];
+    // adds r0, r3, #0; ands r0, r1; cmp; b) is a polling loop for the spin
+    // skip (v50 made it native: DSi FireRed DIFF, cycles split at frame 14).
+    u32 defd = 0, self = 0;
     for (int i = from; i < to; i++) {
         u16 op = src[i];
-        u32 rd = op & 7, rs = (op >> 3) & 7;
+        u32 rd = op & 7, rs = (op >> 3) & 7, r8 = (op >> 8) & 7;
         switch (op >> 11) {
         case 0x00: case 0x01: case 0x02:                     // LSL/LSR/ASR #imm
-            if (rd == rs && ((op >> 6) & 31)) self |= 1u << rd;
+            if (rd == rs && ((op >> 6) & 31)) self |= 1u << rd; else defd |= 1u << rd;
             break;
-        case 0x03:                                            // ADD/SUB register (imm3: above)
+        case 0x03:                                            // ADD/SUB register / imm3
             if (!(op & (1 << 10)) && (rd == rs || rd == ((op >> 6) & 7))) self |= 1u << rd;
+            else if (rd != rs) defd |= 1u << rd;
             break;
+        case 0x04: defd |= 1u << r8; break;                   // MOV #imm8
         case 0x08:
-            if ((op >> 10) == 0x10) {                         // ALU: AND EOR LSL LSR ASR ADC SBC ROR TST NEG CMP CMN ORR MUL BIC MVN
+            if ((op >> 10) == 0x10) {                         // ALU
                 u32 alu = (op >> 6) & 15;
-                if (alu != 8 && alu != 9 && alu != 10 && alu != 11 && alu != 15) self |= 1u << rd;
-            } else if ((op >> 8) == 0x44) {                   // ADD hi: rd += rm
+                if (alu == 8 || alu == 10 || alu == 11) break;            // TST CMP CMN: no write
+                if ((alu == 9 || alu == 15) && rd != rs) defd |= 1u << rd;  // NEG MVN: rd = f(rs)
+                else self |= 1u << rd;
+            } else {
                 u32 hd = (op & 7) | ((op >> 4) & 8);
-                if (hd < 8) self |= 1u << hd;
+                if ((op >> 8) == 0x44 && hd < 8) self |= 1u << hd;         // ADD hi: rd += rm
+                if ((op >> 8) == 0x46 && hd < 8) defd |= 1u << hd;         // MOV hi
             }
             break;
-        case 0x09: loaded |= 1u << ((op >> 8) & 7); break;    // LDR pc-relative
+        case 0x09: defd |= 1u << r8; break;                   // LDR pc-relative
         case 0x0A: case 0x0B:
-            if (((op >> 9) & 7) >= 3) loaded |= 1u << rd;     // LDRSB LDR LDRH LDRB LDRSH (register offset)
+            if (((op >> 9) & 7) >= 3) defd |= 1u << rd;       // loads (register offset)
             break;
-        case 0x0D: case 0x0F: case 0x11: loaded |= 1u << rd; break;   // LDR / LDRB / LDRH immediate
-        case 0x13: loaded |= 1u << ((op >> 8) & 7); break;    // LDR sp-relative
-        case 0x19: loaded |= op & 0xFF; break;                // LDMIA
-        case 0x17: if ((op >> 8) == 0xBC || (op >> 8) == 0xBD) loaded |= op & 0xFF; break;   // POP
+        case 0x0D: case 0x0F: case 0x11: defd |= 1u << rd; break;   // LDR / LDRB / LDRH immediate
+        case 0x13: case 0x14: case 0x15: defd |= 1u << r8; break;   // LDR sp-relative, ADD rd, pc / sp
+        case 0x19: defd |= op & 0xFF; break;                  // LDMIA
+        case 0x17: if ((op >> 8) == 0xBC || (op >> 8) == 0xBD) defd |= op & 0xFF; break;   // POP
         }
     }
-    return (self & ~loaded & 0xFF) != 0;
+    return (self & ~defd & 0xFF) != 0;
 }
 
 // One Thumb instruction (or a BL pair) -> record. i = index in src.

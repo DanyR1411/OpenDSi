@@ -948,3 +948,8 @@ A/B on the DSi (all EXACT): v65na = v65 without ARM links, v65nl = without the s
 | v65na | 63.8 | 71.6 | 72.5 / 100.7 / 96.0 / 17.7 / **9.9** / 41.7 |
 | v65nl | 64.0 | 72.3 | 72.6 / 101.3 / 93.6 / 17.6 / 8.6 / 42.0 |
 Neither explains the 1 % Lazarus/FireRed drop against v53. ARM links cost the Flash phase 15 % on the DSi only: melonDS DEV counters for sw6 are identical with and without links (no ARM links form there), so it is a hardware effect (likely cache pressure from the larger ARM blocks). Next: v65na on Unbound, Monomyth, Galactic Quest (what the links bring in games).
+No-link A/B in games (DSi, EXACT): Unbound v65na 45.2 (v65 46.9: links +3.8 %), Monomyth v65na 41.1 (v65 40.3: links -2 %), Galactic Quest v65na 19.3 (v65 23.6: links +22 %). Links stay on (ARM-heavy code gains; the Flash phase and Monomyth lose a little).
+Monomyth IPROF (v66, MRS on, frames 1000-3000): 837 interpreted instructions per frame (v53: 1,506); the mixer bucket 03001b00 fell from 1.275 M to 33 k. Left: after breaks 1.04 M, 03001c00 115 k, 03001800 92 k (MP2K Thumb part and its bx to ARM), the IRQ handler (MSR CPSR blocks 030027f8, 03002850-0300287c).
+BlindJump DEV counters: the libgba IntrMain blocks are entered ~64 times per frame; refused in release: bx r2 (030000bc), mov pc, lr to the BIOS (030000e8), msr cpsr_fc (030000ac, 030000d8); Thumb bx pc veneers into ARM division code in ROM (08049db5 etc.).
+DSi screenshots: the bitmap-mode picture was missing only in the screenshot (the capture used bank D, which holds the bitmap); captures now use bank C. Attack on Voxelburg mode 4 on the DS hardware: correct title screen.
+main fast-forwarded to v67 (release = v66).

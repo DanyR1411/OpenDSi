@@ -121,6 +121,7 @@ fewer refused resumes).
   jump tables (index 0); the translator must follow it.
 
 ### M2. Inline RAM paths and fast I/O (fast model, still exact)
+M2a RESULT (v81): no gain, reverted (see TEST_LOG): the check moved, the cost stayed. Go to M4 (native addresses) for memory; keep M2b.
 - M2a: guessed IWRAM/EWRAM loads/stores inline (flag-free range check,
   host address, static timing; miss -> the existing stub out of line). No
   call, no push/pop. Memory stubs are 13-29 % of DSi time on v80c.

@@ -196,6 +196,30 @@ static void run_gba(const char *path, bool examine_only, uint32_t frames)
     net_set_quiet(false);
 }
 
+// Autorun AFTERRUN REBOOT (test benches): after a GBAPROBE run the logs are
+// on the SD (gba_run_probe ends the deferred log); then restart instead of
+// net_resume. The ARM7 stopped three times on 2026-11-30 (red bottom screen)
+// in the radio rejoin right after a run (BOOT.LOG: resumed, retry, then
+// nothing), the "join during SD access" freeze class; a fresh boot joins on
+// the tested path. autorun.txt is deleted when read: no second run.
+static bool afterrun_reboot;
+static void afterrun_restart(bool ok)
+{
+    BOOTLOG("AFTERRUN", "reboot ok=%d", ok);
+    tm_flush();
+    for (int i = 0; i < 4; i++) {
+        systemReboot();
+        for (uint32_t t = tm_ms(); tm_ms() - t < 5000;) {
+            crash_main_beat++;
+            swiWaitForVBlank();
+        }
+        BOOTLOG("AFTERRUN", "reboot_retry try=%d", i + 1);
+        tm_flush();
+    }
+    while (1)
+        swiWaitForVBlank();
+}
+
 static void run_gba_inner(const char *path, bool examine_only, uint32_t frames)
 {
     set_msg("Examine the GBA file. Wait.");
@@ -223,6 +247,7 @@ static void run_gba_inner(const char *path, bool examine_only, uint32_t frames)
         draw_top();
         if (play_wifi_off) net_pause();                 // no Wi-Fi next to SD reads (ARM7 freeze class)
         ok = gba_run_probe(path, frames, st, &r);
+        if (afterrun_reboot) afterrun_restart(ok);      // test runs: restart, no radio rejoin (does not return)
         net_resume();
     } else {                                            // play
         set_msg("Exit: hold L+R+START+SELECT.");
@@ -342,6 +367,8 @@ static void autorun_one(const char *line)
         play_wifi_off = true;
     else if (!strcmp(line, "WIFIOFF OFF"))
         play_wifi_off = false;
+    else if (!strcmp(line, "AFTERRUN REBOOT"))          // test runs: restart after GBAPROBE (no radio rejoin)
+        afterrun_reboot = true;
     else if (!strcmp(line, "XLNOTIME")) {
         extern u32 gba_xlnotime;
         gba_xlnotime = 1;

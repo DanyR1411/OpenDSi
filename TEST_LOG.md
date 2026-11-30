@@ -970,3 +970,26 @@ main fast-forwarded to v67 (release = v66).
 v69: native ARM BX / MOV pc / MSR CPSR and Thumb BX to ARM (IRQ handler paths of libgba and the decomp IntrMain). v69 first wrote g->brk through an ARM 12-bit immediate (brk is at ~7.8 KB): melonDS DIFF on 3 games; v69b sets brk in C (xl_cpsr_changed), compile-time checks for the offsets. v70: a WAITCNT write that changes only the SRAM wait bits keeps the translations.
 
 ARM7 stop (red bottom screen, 2026-11-30 10:34, v69b, Galactic Quest): the run log ends at GBA_RUN_BEGIN (no audio start line, no frame line), no crash record (the ARM9 watchdog paints red when the ARM7 heartbeat stops; SD and restart go through the ARM7). melonDS: the same build runs Galactic Quest 600 EXACT. Same point as the earlier "ev3" hang (after the audio start). Likely cause: enableSound() (two SPI transactions to the power chip) ran in the ARM7 FIFO IRQ at the first SND_START / PSG command, while the VBlank IRQ reads the touch screen over SPI. Fix (v70b): enableSound() once at ARM7 start, before the VBlank IRQ is on. v70b: Galactic Quest 1800 EXACT on the DSi (one run; the hang was random).
+
+## 2026-11-30: new games sweep (v70c, DSi, 3600 frames, keys START@300/90*36:4,A@330/45*72:4; all EXACT vs Mac)
+| Game | avg fps | slowest 60-frame window | windows >= 59 fps |
+|---|---|---|---|
+| Pokemon Ruby (Rev 2) | 101.9 | 53.1 | 98 % |
+| Pokemon Sapphire (Rev 2) | 99.2 | 51.2 | 96 % |
+| Metroid Fusion | 90.2 | 49.3 | 98 % |
+| Pokemon Emerald | 89.1 | 35.1 | 94 % |
+| Ghost Grey 1.0.5 (hack) | 81.7 | 32.2 | 88 % |
+| Harvest Moon FoMT | 80.4 | 35.2 | 93 % |
+| Gaia 3.2 (hack) | 72.4 | 36.3 | 79 % |
+| Mother 3 (Tr) | 66.5 | 34.6 | 47 % |
+| Fire Emblem 8 | 52.3 | 12.7 | 72 % |
+| Fire Emblem 6 (T) | 48.1 | 14.7 | 74 % |
+| Advance Wars 2 | 29.2 | 11.4 | 0 % |
+| Golden Sun TLA | 26.5 | 20.2 | 3 % |
+Mac refs (3600 frames, those keys): mother3 0536fee6, fe6 990e1547, aw2 4d7e859a, fe8 4d230be6, gs2 c132714f, hmfomt 7cf8b632, mfusion dc7284f9, emerald e323b623, ruby 85ff1fb9, sapphire 951df66a, gaia 1fd7157a, ghostgry 38124008. Mother 3 600 frames (no keys): ed571256.
+
+Second ARM7 stop (11:06, v70b, Mother 3 start): the log ends at GBA_HEADER (inside the save-tag scan, before any sound command), 5 ms after NET state=paused. So the v70b sound change did not fix it. melonDS: Mother 3 600 EXACT. v70c: ARM7 stage markers (own cache line at mailbox + 0x1E0: VBlank stage, own FIFO command, libnds storage FIFO handler entries/exits, main loop, IME/IE) and the ARM9 watchdog writes them on the bottom screen when the ARM7 stops (rows 18-23, live; test command A7SHOW reads them back). Found with it in melonDS: the ARM7 VBlank handler runs with IME = 0 (no nested IRQs), so the v70b SPI-overlap idea is unlikely; after start, SD data does not pass the ARM7 storage handlers (6 calls in 60 s).
+
+Golden Sun TLA: Mac profile: the hot Thumb loop 0801353a is an idle poll (spin-skipped on the DSi); the work is the interpolating sound mixer (ARM, IWRAM 03000980-03000e40: conditional MUL/MLA, conditional LDRSB with writeback, 14 live registers). DSi IPROF: ~6.5k interpreted instructions per frame only; the native code is the cost (~95 DSi cycles per native GBA instruction).
+
+Dead end (not shipped): silent-write spin skip (a verify pass, interpreted, compares every RAM store; only unchanged memory -> skip). Exact (13 references unchanged) but it never fired: the Advance Wars 2 idle loop (08036dfe, 27-48 % of the instructions in frames 1550-3200) calls a task function that bumps epoch every pass (an I/O access that changes with time), so the passes are not identical. AW2 frame 3500 is real work (148k instructions, IWRAM Thumb pixel loop 03005d30).

@@ -274,6 +274,40 @@ static void wd7_publish(uint32_t armed)
 
 static volatile bool wd7_frozen;        // test: the published beat stops (ARM9 keeps running)
 
+// ARM7 stopped: no SD, no Wi-Fi, no restart. Show the ARM7 stage markers
+// (odsi_shared.h, ODSI_A7DIAG) and the ARM9 state on the bottom screen,
+// every watchdog tick (live values). IRQ context: direct map writes only.
+void bot_put(int row, const char *s);   // main.c
+static void hex_at(char *p, uint32_t v, int n)
+{
+    for (int i = n - 1; i >= 0; i--) { p[i] = "0123456789ABCDEF"[v & 15]; v >>= 4; }
+}
+static void a7_show(void)
+{
+    odsi_a7diag_t *d = ODSI_A7DIAG;
+    DC_InvalidateRange((void *)d, 32);
+    odsi_mbox_t *m = ODSI_MBOX;
+    char l[33];
+    //            0         1         2         3
+    //            01234567890123456789012345678901
+    memcpy(l,    "ARM7 STOP hb=........ v=........", 33); hex_at(l + 13, m->arm7_heartbeat, 8); hex_at(l + 24, d->vbl_n, 8); bot_put(18, l);
+    memcpy(l,    "V=. F=... M=. IE=........ c=..  ", 33);
+    hex_at(l + 2, d->vbl, 1); hex_at(l + 6, d->fifo, 3); hex_at(l + 12, d->main, 1); hex_at(l + 17, d->ime_ie, 8);
+    hex_at(l + 28, m->arm7_crash_valid == 0xC7A5C7A5u, 2); bot_put(19, l);
+    memcpy(l,    "SD in=........ out=........     ", 33); hex_at(l + 6, d->sd_in, 8); hex_at(l + 19, d->sd_out, 8); bot_put(20, l);
+    memcpy(l,    "SD last=........ fs9=. beat=....", 33);
+    hex_at(l + 8, d->sd_last, 8); hex_at(l + 21, tm_fs_busy ? 1 : 0, 1); hex_at(l + 28, crash_main_beat, 4); bot_put(21, l);
+    if (m->arm7_crash_valid == 0xC7A5C7A5u) {           // ARM7 exception: pc, lr, cpsr
+        memcpy(l, "A7 pc=........ lr=........ ..   ", 33);
+        hex_at(l + 6, m->arm7_regs[15], 8); hex_at(l + 18, m->arm7_regs[14], 8); hex_at(l + 27, m->arm7_regs[16], 2); bot_put(22, l);
+    }
+    const char *st = (const char *)crash_stage;
+    memcpy(l, "stage:                          ", 33);
+    for (int i = 0; i < 25 && st && st[i]; i++) l[7 + i] = st[i];
+    bot_put(23, l);
+}
+void crash_a7_show_test(void) { a7_show(); }   // autorun A7SHOW (main.c): draw, read back, log
+
 static void watchdog_tick(void)
 {
     if (!wd_enabled)
@@ -327,6 +361,7 @@ static void watchdog_tick(void)
             arm7_hang_flag = true;
             BG_PALETTE_SUB[0] = RGB15(31, 0, 0);    // bottom screen red: ARM7 stopped (no SD, no restart)
         }
+        if (wd_arm7_same >= WD_HANG_TICKS) a7_show();   // the markers, live
     } else {
         wd_last_arm7 = m->arm7_heartbeat;
         wd_arm7_same = 0;

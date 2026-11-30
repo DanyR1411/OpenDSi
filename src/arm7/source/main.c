@@ -29,12 +29,40 @@ static void power_button_cb(void)
     exit_loop = true;
 }
 
+// libnds storage (SD) FIFO handlers (installSystemFIFO: FIFO_STORAGE value32
+// and datamsg), wrapped: entry / exit counts in the ARM7 marker line (an
+// ARM7 stop inside an SD command shows there).
+extern void storageMsgHandler(int bytes, void *userdata);
+extern void storageValueHandler(u32 value, void *userdata);
+static void sd_msg_wrap(int bytes, void *userdata)
+{
+    odsi_a7diag_t *d = ODSI_A7DIAG;
+    d->sd_last = 0x80000000u | (u32)bytes;
+    d->sd_in++;
+    storageMsgHandler(bytes, userdata);
+    d->sd_out++;
+}
+static void sd_value_wrap(u32 value, void *userdata)
+{
+    odsi_a7diag_t *d = ODSI_A7DIAG;
+    d->sd_last = value & 0x7FFFFFFFu;
+    d->sd_in++;
+    storageValueHandler(value, userdata);
+    d->sd_out++;
+}
+
 static void vblank_handler(void)
 {
+    odsi_a7diag_t *d = ODSI_A7DIAG;
+    d->vbl = 1;
+    d->vbl_n++;
+    d->ime_ie = (REG_IME ? 0x80000000u : 0) | (REG_IE & 0x7FFFFFFFu);
     inputGetAndSend();
+    d->vbl = 2;
     // DSWiFi needs this each frame: it moves data between ARM7 and ARM9.
     // Without it a scan reports 0 networks (found by bisect, 2026-11-25).
     Wifi_Update();
+    d->vbl = 3;
     odsi_mbox_t *m = ODSI_MBOX;
     m->arm7_heartbeat++;
     // Watchdog of the ARM9 (odsi_shared.h): restart when its beat stops.
@@ -50,6 +78,7 @@ static void vblank_handler(void)
     } else if (wd_frames >= ODSI_WD7_S * 60 + 120) {
         wd7_reboot = true;              // main loop: I2C work outside the IRQ
     }
+    d->vbl = 0;
 }
 
 static bool sound_on;
@@ -60,9 +89,17 @@ static void master_volume(void)
     REG_SOUNDCNT = (u16)((REG_SOUNDCNT & ~0x7Fu) | (v ? (v & 0x7F) : 0x7F));
 }
 
+static void odsi_fifo_cmd(u32 value);
 static void odsi_fifo_handler(u32 value, void *userdata)
 {
     (void)userdata;
+    ODSI_A7DIAG->fifo = 0x100u | (value & 0xFF);
+    odsi_fifo_cmd(value);
+    ODSI_A7DIAG->fifo = value & 0xFF;
+}
+
+static void odsi_fifo_cmd(u32 value)
+{
     switch (value) {
     case ODSI_CMD_PING:
         fifoSendValue32(ODSI_FIFO, ODSI_MBOX->arm7_heartbeat);
@@ -180,6 +217,8 @@ int main(void)
     sound_on = true;
 
     fifoSetValue32Handler(ODSI_FIFO, odsi_fifo_handler, NULL);
+    fifoSetDatamsgHandler(FIFO_STORAGE, sd_msg_wrap, NULL);      // after installSystemFIFO: replaces its SD handlers
+    fifoSetValue32Handler(FIFO_STORAGE, sd_value_wrap, NULL);
 
     initClockIRQTimer(LIBNDS_DEFAULT_TIMER_RTC);
 
@@ -198,7 +237,9 @@ int main(void)
             // Execute an undefined ARM instruction to test the handler.
             __builtin_trap();
         }
+        ODSI_A7DIAG->main = 1;
         swiWaitForVBlank();
+        ODSI_A7DIAG->main = 2;
     }
     return 0;
 }

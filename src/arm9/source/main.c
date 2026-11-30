@@ -29,6 +29,19 @@ static u32 dpool_len, dpool_cap;
 static u16 *doff;
 
 static PrintConsole top, bot;
+
+// One text row on the bottom screen, written straight into the console map
+// (no printf state: safe in the watchdog IRQ, crash.c a7_show).
+void bot_put(int row, const char *s)
+{
+    u16 *map = bot.fontBgMap;
+    if (!map || row < 0 || row > 23) return;
+    for (int x = 0; x < 32 && s[x]; x++) {
+        int c = (unsigned char)s[x];
+        if (c < bot.font.asciiOffset || c >= bot.font.asciiOffset + bot.font.numChars) c = ' ';
+        map[row * 32 + x] = (u16)((bot.fontCurPal << 12) | (c + bot.fontCharOffset - bot.font.asciiOffset));
+    }
+}
 static int n_entries, cursor, scroll;
 static char cwd[256] = "/";
 static char message[160] = "";
@@ -657,6 +670,19 @@ static void autorun_one(const char *line)
         crash_test_arm9(0);
     else if (!strcmp(line, "CRASH arm9abort"))
         crash_test_arm9(1);
+    else if (!strcmp(line, "A7SHOW")) {                // test: the ARM7-stop text rows (drawn, read back from the map)
+        void crash_a7_show_test(void);
+        crash_a7_show_test();
+        for (int row = 18; row < 24; row++) {
+            char s[33];
+            for (int x = 0; x < 32; x++) {
+                int c = (bot.fontBgMap[row * 32 + x] & 0x3FF) - bot.fontCharOffset + bot.font.asciiOffset;
+                s[x] = (c >= 32 && c < 127) ? (char)c : '?';
+            }
+            s[32] = 0;
+            TRAPLOG("A7SHOW", "row=%d text=\"%s\"", row, s);
+        }
+    }
     else if (!strcmp(line, "CRASH arm7"))
         fifoSendValue32(ODSI_FIFO, ODSI_CMD_CRASHTEST);
     else if (!strcmp(line, "CRASH hang"))

@@ -43,6 +43,22 @@ typedef struct {
 } odsi_wd7_t;
 #define ODSI_WD7 ((odsi_wd7_t *)(ODSI_MBOX_ADDR + ODSI_WD7_OFFSET))
 #define ODSI_MBOX_MAGIC     0x4953444Fu  // "ODSI"
+// ARM7 stage markers (own 32-byte cache line; the ARM7 writes, the ARM9 only
+// invalidates and reads). When the ARM7 stops (red bottom screen) the ARM9
+// watchdog shows them on the bottom screen: SD and Wi-Fi need the ARM7, so
+// the screen is the only way out. 2026-11-30: ARM7 stops at game start.
+#define ODSI_A7DIAG_OFFSET  0x1E0u
+typedef struct {
+    volatile uint32_t vbl;         // VBlank handler: 1 in, 2 input done, 3 Wi-Fi done, 0 out
+    volatile uint32_t fifo;        // own FIFO command: 0x100 | cmd inside, cmd after
+    volatile uint32_t sd_in;       // libnds SD FIFO handlers: entries
+    volatile uint32_t sd_out;      //   and exits (sd_in != sd_out: stopped inside)
+    volatile uint32_t sd_last;     // last SD value32 / datamsg byte count (bit 31)
+    volatile uint32_t main;        // main loop: 1 before swiWaitForVBlank, 2 after
+    volatile uint32_t ime_ie;      // at VBlank: REG_IME << 31 | REG_IE (low bits)
+    volatile uint32_t vbl_n;       // VBlank handler count
+} odsi_a7diag_t;
+#define ODSI_A7DIAG ((odsi_a7diag_t *)(ODSI_MBOX_ADDR + ODSI_A7DIAG_OFFSET))
 
 enum {
     BOOT7_IDLE = 0,
@@ -82,8 +98,8 @@ typedef struct {
     struct { uint8_t on, restart, duty, vol, pan, pad; uint16_t timer; } psg[4] __attribute__((aligned(32)));
     uint32_t psg_wave_src, psg_noise_src[2];   // PCM8: 32 samples; 15-bit and 7-bit noise
 } odsi_mbox_t;
-// (checked on both CPUs: the mailbox must end before the watchdog line)
-_Static_assert(sizeof(odsi_mbox_t) <= ODSI_WD7_OFFSET, "mailbox size");
+// (checked on both CPUs: the mailbox must end before the ARM7 marker line)
+_Static_assert(sizeof(odsi_mbox_t) <= ODSI_A7DIAG_OFFSET, "mailbox size");
 
 #define ODSI_MBOX ((odsi_mbox_t *)ODSI_MBOX_ADDR)
 

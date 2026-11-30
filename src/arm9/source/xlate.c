@@ -37,6 +37,7 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlnoalink;                      // A/B XLNOALINK: ARM RAM blocks are not linked (old)
 u32 gba_xlnoloopstop;                   // A/B XLNOLOOPSTOP: ARM RAM store loops do not end the block (old)
 u32 gba_xlnoselfc;                      // A/B XLNOSELFC: self-updating registers are not loop counters (old)
 u32 gba_xlnomovpc;                      // A/B XLNOMOVPC: Thumb MOV/ADD pc, Rm leave native code (old)
@@ -83,6 +84,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnomovpc 0
 #define gba_xlnoselfc 0
 #define gba_xlnoloopstop 0
+#define gba_xlnoalink 0
 #define gba_xlnomrs 0                  // v59: on (IRQ-heavy games: BlindJump 73 IRQs per frame, libgba IntrMain: 3 MRS per IRQ); v35 DSi Lazarus (2 IRQs per frame): no gain
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -1544,8 +1546,23 @@ static void trefill_in(u32 cond, u32 t) { trefill_k(cond, t, T_PF); }
 // linked entry. The exit stores the address of its 'ldr pc' in g->xl_slot.
 static bool T_LINK;
 static bool xl_link_on = true;          // emit link slots and linked entries (Thumb Game Pak blocks)
+// v61: ARM RAM block links. An exit to a known target stores the GBA
+// registers and flags (the block's link epilogue), tags g->xl_slot with its
+// slot word (bit 0 set) and jumps through it: first to atx_exit (counts,
+// return to xlate_enter, which links the slot), then straight to the next
+// block's linked entry (budget, source pages, then its own register loads).
+static bool A_LINK;
+static u32 *atx_exit;                   // shared ARM exit: str r10 -> jit_dyn_n; r0 = r11; return
+static u32 epi_link_at;                 // the block's link epilogue (word index)
 static void exit_link(u32 t)
 {
+    if (A_LINK) {
+        ldr_const(0xE, SA, t);                   // r11 = target
+        E(0xE28FE000);                           // add lr, pc, #0   (lr = the slot word below)
+        E(b_word(0xE, cn, epi_link_at));         // b epi_link
+        E((u32)(uintptr_t)atx_exit);             // slot: atx_exit until linked
+        return;
+    }
     if (!T_LINK) { exit_to(0xE, t); return; }
     ldr_const(0xE, SA, t);                       // r11 = target (for the shared exit)
     E(0xE1A0E00F);                               // mov lr, pc        (= address of the ldr pc below)
@@ -1610,7 +1627,7 @@ static void exit_dyn(void)
 static void exit_branch(u32 cond, u32 t)
 {
     trefill(cond, t);
-    if (cond == 0xE && T_LINK) exit_link(t); else exit_to(cond, t);
+    if (cond == 0xE && (T_LINK || A_LINK)) exit_link(t); else exit_to(cond, t);
 }
 
 // Refill to the Thumb target in r11 (BX, POP {pc}): table lookup.
@@ -2280,6 +2297,16 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
     u32 seg_b0 = seg_b[0], body_at = 0;
     T_LINK = false;
     b->lent = NULL;
+    u32 ap0 = 0, anp = 0, abody = 0;                         // ARM link: first page, pages, body start
+    A_LINK = false;
+    if (!thumb && !rom && rm_ok && !xl_careful && !gba_xlnoalink && atx_exit
+#ifdef ODSI_DEV
+        && !gba_xlverify
+#endif
+       ) {
+        ap0 = rpage(start); anp = rpage(end - 1) - ap0 + 1;
+        A_LINK = anp <= 3;
+    }
     if (thumb) {
         epi_abs = tx_exit;                                   // body only (shared entry/exit)
         if (rom && xl_link_on) {
@@ -2325,7 +2352,17 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         str_g(0xE, 0, OFF_NZCV);
         E(0xE1A0000B);                  // mov r0, r11
         E(0xE8BD8FF0);                  // pop {r4-r11, pc}
+        if (A_LINK) {                   // link epilogue: lr = slot word, r11 = target
+            epi_link_at = cn;
+            for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) str_g(0xE, hmap[r], r * 4);
+            E(0xE10F0000);              // mrs r0, cpsr
+            str_g(0xE, 0, OFF_NZCV);
+            E(0xE38E0001);              // orr r0, lr, #1       (tag: an ARM slot)
+            str_g(0xE, 0, OFF_XLSLOT);
+            E(0xE59EF000);              // ldr pc, [lr]         (through the slot)
+        }
         cb[bbody] = b_word(0xE, bbody, cn);
+        abody = cn;
     }
 
     // MUL pairs by the same operand (see tmul): ARM, unconditional, no
@@ -2513,6 +2550,63 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
     }
     for (int i = 0; i < nfwd; i++)
         cb[fwd[i].at] = b_word(fwd[i].cond, fwd[i].at, (u32)label_at[fwd[i].idx]);
+    int gw_lit[3] = { -1, -1, -1 };
+    if (A_LINK && !ovf) {
+        // Linked entry (at the end: its literals stay near the pool). In: r12 =
+        // g, r10 = counts of the chain, GBA registers and flags in g (the
+        // link epilogue before). Budget for the first segment, then each
+        // source page: not written since its last check and the generation
+        // the block saw; else back to xlate_enter at the block start.
+        b->lent = cb + cn;
+        u32 nleave = 0, leave_b[8];
+        ldr_g(SB, OFF_DL);                               // ldr lr, [r12, #jit_dyn_lim]
+        E(0xE08AB80A);                                   // add r11, r10, r10, lsl #16
+        if (seg_b0 < 256) E(0xE28BB800 | seg_b0);        // add r11, r11, #bound << 16
+        E(0xE04EB00B);                                   // sub r11, lr, r11
+        E(0xE1A0BFCB);                                   // mov r11, r11, asr #31   (0: fits, -1: not)
+        E(0xE08FF10B);                                   // add pc, pc, r11, lsl #2
+        leave_b[nleave++] = cn; E(0);                    // b leave
+        for (u32 k = 0; k < anp; k++) {
+            ldr_const(0xE, SB, (u32)(uintptr_t)&gba_rdirty[ap0 + k]);
+            E(0xE5DEE000);                               // ldrb lr, [lr]
+            E(0xE35E0000);                               // cmp lr, #0       (0: written since)
+            leave_b[nleave++] = cn; E(0);                // beq leave
+            ldr_const(0xE, SB, (u32)(uintptr_t)&rpgen[ap0 + k]);
+            E(0xE59EE000);                               // ldr lr, [lr]
+            gw_lit[k] = nlit;
+            ldr_const(0xE, SA, 0);                       // r11 = &gw[k] (patched below)
+            E(0xE59BB000);                               // ldr r11, [r11]
+            E(0xE15E000B);                               // cmp lr, r11
+            leave_b[nleave++] = cn | 0x80000000u; E(0);  // bne leave
+        }
+        ldr_const(0xE, SA, start);
+        str_g(0xE, SA, OFF_XLLO);
+        ldr_const(0xE, SA, end);
+        str_g(0xE, SA, OFF_XLHI);
+        E(0xE3A0B000);                                   // mov r11, #0
+        E(0xE5CCB000 | OFF_PFLIVE);                      // strb r11, [r12, #pf_live]
+        str_g(0xE, SA, OFF_XLSLOT);                      // xl_slot = 0
+        if (has_store) {                                 // spin-skip guard (as the Thumb linked entry)
+            ldr_g(SB, OFF_MW);
+            E(0xE28EE001);                               // add lr, lr, #1
+            str_g(0xE, SB, OFF_MW);
+        }
+        ldr_g(SB, OFF_NZCV);
+        E(0xE128F00E);                                   // msr cpsr_f, lr
+        for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) ldr_g(hmap[r], r * 4);
+        E(b_word(0xE, cn, abody));                       // b body
+        u32 leave = cn;
+        ldr_const(0xE, SA, start);
+        E(0xEA000000 | (((s32)(reach(atx_exit) - (cb + cn + 2))) & 0x00FFFFFF));   // b atx_exit
+        for (u32 i = 0; i < nleave; i++) {
+            u32 at = leave_b[i] & 0x7FFFFFFF;
+            cb[at] = b_word(i == 0 ? 0xE : (leave_b[i] >> 31) ? 0x1 : 0x0, at, leave);   // b / bne / beq
+        }
+    }
+    if (A_LINK && !ovf) {                                // &gw[k]: after the pool and the source copy
+        u32 cw = cn + (u32)nlit, nsw = (end - start + (start & 2) + 3) / 4;
+        for (u32 k = 0; k < anp; k++) lit[gw_lit[k]].val = (u32)(uintptr_t)(cb + cw + nsw + k);
+    }
     for (int i = 0; i < nlit && !ovf; i++) {
         u32 at = lit[i].at, pos = cn;
         E(lit[i].val);
@@ -2711,6 +2805,10 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     e_cap = 4096;                                            // stubs (maybe) + shared entry/exit, one emission
     if (!itcm_stub_end) emit_stubs();                        // stubs in the main arena
     if (!tx_itcm) emit_tx();                                 // else in ITCM after the stubs (stubs_rebuild)
+    atx_exit = cb + cn;                                      // v61: shared ARM exit (unlinked ARM slots)
+    str_g(0xE, RC, OFF_DN);                                  // str r10, [r12, #jit_dyn_n]
+    E(0xE1A0000B);                                           // mov r0, r11
+    E(0xE8BD8FF0);                                           // pop {r4-r11, pc}
     e_cap = cap;
     aused = cn;
     ring_lo = aused;
@@ -2718,6 +2816,23 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     DC_FlushRange(arena, aused * 4);
     IC_InvalidateRange(arena, aused * 4);
     jita_stats.flushes++;
+}
+
+// Link an exit slot to block b (once per slot: NWRAM, out of the ITCM).
+GBA_NW __attribute__((noinline)) static void xl_link(ablock_t *b, u32 pc, u32 t, u32 *link_slot, u32 *link_pcw, bool link_arm)
+{
+    if (link_arm) {                                         // v61: ARM slot -> ARM block (not the MP2K mixer head)
+        if (!t && !b->fixed && pc != m4a_o && pc != m4a_o + 8) {
+            bool fresh = *link_slot == (u32)(uintptr_t)atx_exit;
+            *link_slot = (u32)(uintptr_t)b->lent;
+            if (fresh) slot_list[nslots++] = (u32 *)((uintptr_t)link_slot | 1);
+        }
+    } else if (!link_pcw || t) {                            // dynamic slot: Thumb targets only
+        bool fresh = *link_slot == (u32)(uintptr_t)tx_exit;   // not in the list yet
+        *link_slot = (u32)(uintptr_t)b->lent;
+        if (link_pcw) { *link_pcw = pc; dtab_put(pc, b->lent); }   // dynamic: the site's cache and the shared table
+        if (fresh) slot_list[nslots++] = link_slot;
+    }
 }
 
 typedef u32 (*ablock_fn)(gba_t *g);
@@ -2819,11 +2934,12 @@ static void slots_evict(const u32 *lo, const u32 *hi)
     }
     u32 k = 0;
     for (u32 i = 0; i < nslots; i++) {
-        u32 *sl = slot_list[i];
+        bool arm = (uintptr_t)slot_list[i] & 1;                     // v61: an ARM slot (unlinked: atx_exit)
+        u32 *sl = (u32 *)((uintptr_t)slot_list[i] & ~(uintptr_t)1);
         if (sl >= lo && sl < hi) continue;                          // the slot itself goes
         const u32 *t = (const u32 *)(uintptr_t)*sl;
-        if (t >= lo && t < hi) { *sl = (u32)(uintptr_t)tx_exit; continue; }   // its target goes: unlink
-        slot_list[k++] = sl;
+        if (t >= lo && t < hi) { *sl = (u32)(uintptr_t)(arm ? atx_exit : tx_exit); continue; }   // its target goes: unlink
+        slot_list[k++] = slot_list[i];
     }
     nslots = k;
 }
@@ -2839,7 +2955,7 @@ static void ensure_room(void)
         // Every block that overlaps the chunk (a block that starts before it
         // and ends inside it would run overwritten code: DSi crash, 1q).
         for (u32 i = 0; i < (1u << A_HASH_BITS); i++) {
-            const u32 *c = atab[i].lent ? atab[i].lent : atab[i].code;   // block start (linked entry first)
+            const u32 *c = (atab[i].lent && atab[i].lent < atab[i].code) ? atab[i].lent : atab[i].code;   // block start (Thumb: linked entry first; ARM: it is at the end)
             if (atab[i].code && c < chi && c + atab[i].nwords > clo && c >= arena + ring_lo) {
                 atab[i].code = NULL; atab[i].lent = NULL; atab[i].hits = 0; jita_stats.evicted++;
             }
@@ -2897,7 +3013,7 @@ __attribute__((long_call, noinline)) static void tier_move(gba_t *g, u32 key, ab
         tier_reset_frame = g->frames;
     }
     ablock_t old = *b;
-    const u32 *olo = old.lent ? old.lent : old.code;
+    const u32 *olo = (old.lent && old.lent < old.code) ? old.lent : old.code;   // block start (ARM linked entry: at the end)
     xl_careful = (key & XL_CAREFUL) != 0;
     u8 ph = g->phase;
     g->phase = GBA_PH_TRANSL;
@@ -2920,7 +3036,7 @@ u32 jita_block_at(u32 h, u32 *start)
     for (u32 i = 0; i < (1u << A_HASH_BITS); i++) {
         const ablock_t *b = &atab[i];
         if (!b->code) continue;
-        u32 lo = (u32)(uintptr_t)(b->lent ? b->lent : b->code), hi = lo + 4u * b->nwords;
+        u32 lo = (u32)(uintptr_t)((b->lent && b->lent < b->code) ? b->lent : b->code), hi = lo + 4u * b->nwords;
         if (h >= lo && h < hi) { *start = lo; return b->key; }
     }
     return 0;
@@ -3157,6 +3273,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
     u32 ta = cpuGetTiming();
 #endif
     u32 *link_slot = NULL, *link_pcw = NULL;
+    bool link_arm = false;                                        // v61: link_slot is an ARM slot word
 #ifdef ODSI_DEV
     xe_n[0]++;                                                    // calls
 #define XE(k) xe_n[k]++
@@ -3242,15 +3359,9 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #ifdef ODSI_DEV
             && !gba_xlverify
 #endif
-           ) {                                                       // link the previous exit to this block
-            if (!link_pcw || t) {                                   // dynamic slot: Thumb targets only
-                bool fresh = *link_slot == (u32)(uintptr_t)tx_exit;   // not in the list yet
-                *link_slot = (u32)(uintptr_t)b->lent;
-                if (link_pcw) { *link_pcw = pc; dtab_put(pc, b->lent); }   // dynamic: the site's cache and the shared table
-                if (fresh) slot_list[nslots++] = link_slot;
-            }
-        }
-        link_slot = NULL; link_pcw = NULL;
+           )                                                         // link the previous exit to this block
+            xl_link(b, pc, t, link_slot, link_pcw, link_arm);
+        link_slot = NULL; link_pcw = NULL; link_arm = false;
         g->xl_slot = 0;
         g->phase = GBA_PH_NATIVE;
         g->pf_live = b->pflive;
@@ -3278,7 +3389,10 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #ifdef XL_PROF
         { u32 dt = cpuGetTiming() - tb; jita_stats.nat_t += dt; b->natc += dt; }
 #endif
-        if (g->xl_slot) {                                             // left through a link slot: its literal
+        if (g->xl_slot & 1) {                                         // v61: an ARM slot word (tagged)
+            link_slot = (u32 *)(uintptr_t)(g->xl_slot & ~1u);
+            link_arm = true;
+        } else if (g->xl_slot) {                                      // left through a link slot: its literal
             u32 ins = *(const u32 *)(uintptr_t)g->xl_slot;            // ldr pc, [pc, #off]
             if (ins & (1u << 23)) link_slot = (u32 *)(uintptr_t)(g->xl_slot + 8 + (ins & 0xFFF));
             else { link_slot = (u32 *)(uintptr_t)(g->xl_slot + 4); link_pcw = (u32 *)(uintptr_t)(g->xl_slot - 32); }   // exit_dyn

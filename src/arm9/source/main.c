@@ -337,6 +337,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlm4akeep;
         gba_xlm4akeep = 1;
     }
+    else if (!strcmp(line, "XLNOALINK")) {               // A/B: ARM RAM blocks are not linked (old)
+        extern u32 gba_xlnoalink;
+        gba_xlnoalink = 1;
+    }
     else if (!strcmp(line, "XLNOLOOPSTOP")) {            // A/B: ARM RAM store loops do not end the block (old)
         extern u32 gba_xlnoloopstop;
         gba_xlnoloopstop = 1;

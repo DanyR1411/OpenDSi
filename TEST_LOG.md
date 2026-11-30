@@ -904,3 +904,20 @@ v51: gba_set_mode to NWRAM: __itcm_end 0x010069c8, stubs and the shared Thumb en
 FireRed DIFF cause (melonDS v50 DEV, MEMHASH2 per frame): split at frame 14 (registers, cycles, IWRAM; EWRAM same); XLVERIFY found no bad block; XLNOSELFC = EXACT. The new rule made FireRed's IF wait 080008aa-080008b2 native (ldrh r1, [r2, #28]; adds r0, r3, #0; ands r0, r1; cmp r0, #0; b): a polling loop that the reference spin-skips.
 v52: a self-updating register counts only if nothing else in the loop sets it (load, copy, mov #imm, mov hi, pop). melonDS FireRed 120 EXACT.
 DSi v52/v53 (all EXACT): FireRed 72.9 (v52), stress (v52) logic 71.6, all 42.4; v53 Lazarus 64.6, Unbound 44.2, Monomyth 37.8, Radical Red 70.9, FRLG+ 90.0. v53 adds the volume setting (/OpenDSi/volume.cfg; VOLUME 5 set on the DSi). main fast-forwarded to v53.
+
+### Homebrew sweep on the DSi (v53 release, 1,800 frames, no input; Mac references made the same way; all EXACT so far)
+| ROM | fps | full 60 | cause found (reference + DSi profile) |
+|---|---|---|---|
+| Apotris | 39.9 | 34 % | HBlank DMA into palette 0 every line (backdrop gradient): a line event per line; gradient not drawn (v56 draws it) |
+| Attack on Voxelburg | 11.3 | 0 % | bitmap mode 4 drawn in software (23 %), VBlank wait by DISPSTAT polling: 60 % of instructions spin-skipped, interpreter 55 % (v57, v60) |
+| BeatBeast | 31.3 | 0 % | 46 KB ROM -> VRAM DMA per frame over a 64 KB ROM page boundary: per-unit loop, dma_fast 38 % (v58) |
+| BlindJump | 29.8 | 6 % | 73 IRQs per frame (timers), libgba IntrMain with MRS/MSR/BX: run_arm 24 % (v59: MRS) |
+| Celeste Classic | 64.9 | 100 % | |
+| Galactic Quest | 16.1 | 0 % | 98 % ARM code in IWRAM: dispatcher (xlate_enter + get_block) 25 %, run_arm 12 %, bitmap rendering 13 % (v61: ARM RAM block links, v60) |
+| GBADEV Containers | 112.7 | 100 % | |
+| MeteoRain | 28.0 | 0 % | (not profiled yet) |
+| Minicraft | 232.4 | 100 % | |
+| piuGBA demo | 146.4 | 96 % | |
+Lazarus title (HBlank DMA to BG1HOFS each line): 64.1 fps at 66.7 k instructions per frame against the intro's 87.0 fps at 70.4 k: about 26 us per line event. A lazy HBlank DMA is not exact (the reference sets t_nseq after each DMA: the next CPU access is N, so the DMA's position in the instruction stream matters).
+v55 melonDS: Monomyth 900, Unbound 900, FireRed 300, Lazarus 600 EXACT. v57 reference change (VBlank polling skip) and v58 (paged DMA copies): all Mac references unchanged (stress, FireRed/Lazarus/Unbound/Monomyth/Radical Red benches, 17 homebrew).
+v61: ARM RAM block links (link epilogue + tagged slot word per exit to a known target; linked entry at the block end: budget, page marks and generations, xl_lo/hi, pf_live, flags, registers; the dispatcher links tagged slots, never to the MP2K mixer head; eviction resets ARM slots to the shared ARM exit; block start = the lower of code and linked entry). The link body moved out of ITCM (xl_link, NWRAM): __itcm_end 0x01006a18, stubs and the Thumb entry/exit in ITCM.

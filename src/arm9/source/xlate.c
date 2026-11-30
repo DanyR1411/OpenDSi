@@ -39,6 +39,7 @@ u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA add
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
 u32 gba_xlnoastate;                     // A/B XLNOASTATE: ARM BX / MOV pc / MSR CPSR leave native code (old)
 u32 gba_xlnoromarm;                     // A/B XLNOROMARM: ARM code in ROM stays interpreted (before M1)
+u32 gba_xlnokio;                        // A/B XLNOKIO: KEYINPUT loads through the C I/O helper (before M2b)
 u32 gba_xlnocondm;                      // A/B XLNOCONDM: conditional ARM LDM/STM leave native code (old)
 u32 gba_xlnomsrs;                       // A/B XLNOMSRS: MSR SPSR leaves native code (old)
 u32 gba_xlnoalink;                      // A/B XLNOALINK: ARM RAM blocks are not linked (old)
@@ -93,6 +94,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnocondm 0
 #define gba_xlnoastate 0
 #define gba_xlnoromarm 0
+#define gba_xlnokio 0
 #define gba_xlnomrs 0                  // v59: on (IRQ-heavy games: BlindJump 73 IRQs per frame, libgba IntrMain: 3 MRS per IRQ); v35 DSi Lazarus (2 IRQs per frame): no gain
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -107,6 +109,9 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define OFF_ROMSIZE ((u32)offsetof(gba_t, rom_size))
 #define OFF_EWRAM ((u32)offsetof(gba_t, ewram))
 #define OFF_IWRAM ((u32)offsetof(gba_t, iwram))
+#define OFF_KEYS ((u32)offsetof(gba_t, keys))
+#define OFF_IOREADS ((u32)offsetof(gba_t, io_reads))
+#define OFF_IOMASK ((u32)offsetof(gba_t, io_mask))
 #define OFF_PFC ((u32)offsetof(gba_t, pf_c))
 #define OFF_PFLIVE ((u32)offsetof(gba_t, pf_live))
 #define OFF_PFCAP ((u32)offsetof(gba_t, pf_cap0))
@@ -124,6 +129,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define OFF_XLHI ((u32)offsetof(gba_t, xl_hi))
 #define OFF_XVJEND ((u32)offsetof(gba_t, xvj_end))
 #define OFF_TS32 ((u32)offsetof(gba_t, ts32))
+_Static_assert(offsetof(gba_t, io_reads) < 4096 && offsetof(gba_t, io_mask) < 4096 && offsetof(gba_t, keys) < 0x10000, "M2b: KEYINPUT routine");
 _Static_assert(offsetof(gba_t, tn32) + 16 < 4096 && offsetof(gba_t, ts32) + 16 < 4096 && offsetof(gba_t, cpsr) < 4096 && offsetof(gba_t, jit_dyn_n) < 4096, "v68: ARM 12-bit immediates");
 _Static_assert(offsetof(gba_t, tns16) + 16 < 4096 && offsetof(gba_t, pf_c) < 4096, "timing offsets");
 _Static_assert(offsetof(gba_t, r) == 0, "r");
@@ -1587,6 +1593,9 @@ static u32 epi_link_at;                 // the block's link epilogue (word index
 // to Thumb: CPSR T, brk, the next pc tagged with bit 0 (xlate_enter).
 static u32 *atx_dyn;
 static u32 epi_dyn_at;
+#ifndef XLB_HOST
+void odsi_xl_io(void);                  // xl_io.s (M2b: the KEYINPUT routine falls back to it)
+#endif
 // v69: Thumb BX to ARM: bl ttx_arm (r11 = raw target; refill N32 + S32 at the
 // target, CPSR T clear, brk, r11 = target | 1 as the tag), then the epilogue.
 static u32 *ttx_arm;
@@ -2980,6 +2989,50 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     E(0xE38BB001);                                           // orr r11, r11, #1    (tag: CPSR changed)
     E(0xE8BD0003);                                           // ldmfd sp!, {r0, r1}
     E(0xE12FFF1E);                                           // bx lr
+#ifndef XLB_HOST
+    {   // M2b: KEYINPUT fast path in front of odsi_xl_io (same entry state:
+        // r11 = GBA address, r12 = g, lr = the miss word, the access after it,
+        // [sp] = saved CPSR, [sp, #4] = saved r0). A 16-bit load of 0x04000130
+        // gets what xl_io_do gives it (g->keys, io_reads++, io_mask |= 4, data
+        // cost tn16[4] + 1, no sync: the keys change only at a frame start,
+        // an event, which a native run never crosses). Everything else:
+        // odsi_xl_io as before.
+        u32 *kio = cb + cn;
+        E(0xE3A00301);                                       // mov r0, #0x04000000
+        E(0xE3800E13);                                       // orr r0, r0, #0x130
+        E(0xE15B0000);                                       // cmp r11, r0
+        u32 bg1 = cn; E(0);                                  // bne generic
+        E(0xE59E0004);                                       // ldr r0, [lr, #4]       (the access)
+        E(0xE3C00A0F);                                       // bic r0, r0, #0xF000   (any rd)
+        E(0xE22004E1);                                       // eor r0, r0, #0xE1000000
+        E(0xE22008DB);                                       // eor r0, r0, #0x00DB0000
+        E(0xE22000B0);                                       // eor r0, r0, #0xB0     (0: ldrh rd, [r11])
+        E(0xE3500000);                                       // cmp r0, #0
+        u32 bg2 = cn; E(0);                                  // bne generic
+        E(0xE28CBC00 | (OFF_KEYS >> 8));                     // add r11, r12, #(keys & 0xFF00)
+        E(0xE28BB000 | (OFF_KEYS & 0xFF));                   // add r11, r11, #(keys & 0xFF)
+        E(0xE59C0000 | OFF_IOREADS);                         // ldr r0, [r12, #io_reads]
+        E(0xE2800001);                                       // add r0, r0, #1
+        E(0xE58C0000 | OFF_IOREADS);                         // str r0, [r12, #io_reads]
+        E(0xE59C0000 | OFF_IOMASK);                          // ldr r0, [r12, #io_mask]
+        E(0xE3800004);                                       // orr r0, r0, #4
+        E(0xE58C0000 | OFF_IOMASK);                          // str r0, [r12, #io_mask]
+        E(0xE28AA800 | ((u32)tg->tn16[4] + 1u));             // add r10, r10, #(tn16[4] + 1) << 16
+        E(0xE49D0004);                                       // ldr r0, [sp], #4      (saved CPSR)
+        E(0xE128F000);                                       // msr cpsr_f, r0
+        E(0xE49D0004);                                       // ldr r0, [sp], #4      (saved r0)
+        E(0xE28EF004);                                       // add pc, lr, #4        (hit)
+        cb[bg1] = b_word(0x1, bg1, cn);
+        cb[bg2] = b_word(0x1, bg2, cn);
+        E(0xE51FF004);                                       // ldr pc, [pc, #-4]     (generic)
+        E((u32)(uintptr_t)odsi_xl_io);
+        bool kio_on = !gba_xlnokio && !gba_xlnoio && !gba_xlnoiox;
+#ifdef ODSI_DEV
+        if (gba_xlverify) kio_on = false;                    // XLVERIFY keeps I/O in the interpreter (xl_io_do)
+#endif
+        if (xg) xg->xl_io = (u32)(uintptr_t)(kio_on ? kio : (u32 *)odsi_xl_io);
+    }
+#endif
     atx_dyn = cb + cn;                                       // v68: dynamic ARM exit (registers and flags in g)
     E(0xE31B0001);                                           // tst r11, #1
     u32 bth = cn; E(0);                                      // bne thumb

@@ -306,6 +306,7 @@ void gba_core_bench(void);
 void gba_jit_poc(void);
 extern bool gba_jita_on;
 
+static void volume_set(u32 pct, bool save);
 static void autorun_one(const char *line)
 {
     BOOTLOG("AUTORUN", "cmd=\"%s\"", line);
@@ -608,6 +609,9 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "JITA ON"))
         gba_jita_on = true;
 #endif
+    else if (!strncmp(line, "VOLUME ", 7)) {             // sound volume in percent (saved: /OpenDSi/volume.cfg)
+        volume_set((u32)atoi(line + 7), true);
+    }
     else if (!strncmp(line, "PCPHASE ", 8)) {           // pc samples only in one phase (GBA_PH_* + 1; release too)
         extern uint32_t gbav_pc_phase;
         gbav_pc_phase = (uint32_t)strtoul(line + 8, NULL, 10);
@@ -693,6 +697,28 @@ static void autorun(void)
 
 // ---------------------------------------------------------------- main --
 
+// Sound volume (percent of full): /OpenDSi/volume.cfg holds one number.
+// gba_audio.c applies it as the DS master volume when a game's sound starts.
+static void volume_set(u32 pct, bool save)
+{
+    extern u32 gbaa_volume_pct;
+    if (pct > 100) pct = 100;
+    gbaa_volume_pct = pct;
+    if (save && tm_sd_ok) {
+        FILE *f = fopen(ODSI_DIR "/volume.cfg", "w");
+        if (f) { fprintf(f, "%lu\n", (unsigned long)pct); fclose(f); }
+    }
+    BOOTLOG("VOLUME", "pct=%lu saved=%d", (unsigned long)pct, (int)save);
+}
+static void volume_load(void)
+{
+    FILE *f = tm_sd_ok ? fopen(ODSI_DIR "/volume.cfg", "r") : NULL;
+    if (!f) return;
+    unsigned long v = 100;
+    if (fscanf(f, "%lu", &v) == 1) volume_set((u32)v, false);
+    fclose(f);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -720,6 +746,7 @@ int main(int argc, char **argv)
     crash_wd_pause = false;
     uint32_t fat_ms = tm_ms();
     tm_init(sd);
+    volume_load();
     tm_defer(true);                 // boot lines: one SD write per log
     t_boot0 = 0;
     crash_stage = "boot";

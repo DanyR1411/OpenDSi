@@ -74,6 +74,7 @@ typedef struct {
     uint32_t snd_words;        // ring length in words
     uint32_t snd_timer;        // DS channel timer value (0x10000 - period)
     uint8_t snd_vol[2], snd_pan[2];
+    uint8_t snd_master;        // DS master volume 1-127 (0: full, 127); ARM9 volume.cfg
     volatile uint32_t wd7_fired;   // ARM7 watchdog: set just before its restart (test: CRASH wd7probe)
     // GBA PSG channels 1-4 on DS channels 8, 9 (square), 2 (wave), 3 (noise).
     // Own cache lines: the ARM9 flushes only these (it writes them each frame;

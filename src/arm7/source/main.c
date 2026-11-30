@@ -53,6 +53,12 @@ static void vblank_handler(void)
 }
 
 static bool sound_on;
+// Master volume (mailbox snd_master; 0 = full): applied after enableSound.
+static void master_volume(void)
+{
+    u32 v = ODSI_MBOX->snd_master;
+    REG_SOUNDCNT = (u16)((REG_SOUNDCNT & ~0x7Fu) | (v ? (v & 0x7F) : 0x7F));
+}
 
 static void odsi_fifo_handler(u32 value, void *userdata)
 {
@@ -70,6 +76,7 @@ static void odsi_fifo_handler(u32 value, void *userdata)
     case ODSI_CMD_SND_START: {                     // two looped 8-bit PCM channels
         odsi_mbox_t *m = ODSI_MBOX;
         if (!sound_on) { enableSound(); sound_on = true; }
+        master_volume();
         for (int ch = 0; ch < 2; ch++) {
             SCHANNEL_CR(ch) = 0;
             SCHANNEL_SOURCE(ch) = m->snd_src[ch];
@@ -92,7 +99,7 @@ static void odsi_fifo_handler(u32 value, void *userdata)
         break;
     case ODSI_CMD_PSG: {                           // GBA PSG channels (arm9 psg.c)
         odsi_mbox_t *m = ODSI_MBOX;
-        if (!sound_on) { enableSound(); sound_on = true; }
+        if (!sound_on) { enableSound(); sound_on = true; master_volume(); }
         static const u8 chan[4] = { 8, 9, 2, 3 };  // 8, 9: the DS square-wave channels
         for (int c = 0; c < 4; c++) {
             int ch = chan[c];

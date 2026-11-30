@@ -16,6 +16,9 @@
 #include "../../gbacore/gba.h"
 #include "../../common/odsi_shared.h"
 #include "gba_audio.h"
+
+// Master volume in percent (main.c: /OpenDSi/volume.cfg, autorun VOLUME n).
+u32 gbaa_volume_pct = 100;
 #include "psg.h"
 #include "telemetry.h"
 
@@ -151,6 +154,7 @@ static void start(void)
     m->snd_vol[1] = rb ? ((h & 8) ? 127 : 64) : 0;
     m->snd_pan[0] = pan_of(h, 8, 9);
     m->snd_pan[1] = pan_of(h, 12, 13);
+    m->snd_master = gbaa_volume_pct >= 100 ? 0 : (u8)(gbaa_volume_pct * 127 / 100 ? gbaa_volume_pct * 127 / 100 : 1);
     DC_FlushRange(m, sizeof(*m));
     ticks = 0;
     last_t = cpuGetTiming();

@@ -941,3 +941,10 @@ v61 ARM links broke the variant cache for self-patching code (xv_save refused bl
 | Galactic Quest | 16.1 | **23.6** |
 Stress (v65): logic 72.5, mixer 100.2, self-patching mixer 93.0, calls 14.8, HBlank IRQ 17.5 (v52 15.5), DMA 105.1, Flash 8.4 (v52 9.8), all 41.6. A/B queued: v65na (no ARM links), v65nl (no store-loop stop) on Lazarus, FireRed, stress (Lazarus/FireRed -1 %, Flash -14 %).
 DSi screenshots (v65 DEV): Apotris backdrop gradient drawn; Attack on Voxelburg (mode 4) one flat color: the game never sets BG2PA-PD (write-only, zero in the core, 0100h on hardware after the BIOS); v66: a zero matrix in bitmap modes is drawn 1:1 (as the software renderer).
+A/B on the DSi (all EXACT): v65na = v65 without ARM links, v65nl = without the store-loop stop.
+| | Lazarus | FireRed | stress logic / mixer / smc mixer / HBlank IRQ / Flash / all |
+|---|---|---|---|
+| v65 | 63.7 | 72.0 | 72.5 / 100.2 / 93.0 / 17.5 / 8.4 / 41.6 |
+| v65na | 63.8 | 71.6 | 72.5 / 100.7 / 96.0 / 17.7 / **9.9** / 41.7 |
+| v65nl | 64.0 | 72.3 | 72.6 / 101.3 / 93.6 / 17.6 / 8.6 / 42.0 |
+Neither explains the 1 % Lazarus/FireRed drop against v53. ARM links cost the Flash phase 15 % on the DSi only: melonDS DEV counters for sw6 are identical with and without links (no ARM links form there), so it is a hardware effect (likely cache pressure from the larger ARM blocks). Next: v65na on Unbound, Monomyth, Galactic Quest (what the links bring in games).

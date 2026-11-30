@@ -379,6 +379,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlm4akeep;
         gba_xlm4akeep = 1;
     }
+    else if (!strcmp(line, "XLNOROMARM")) {              // A/B: ARM code in ROM stays interpreted (before M1)
+        extern u32 gba_xlnoromarm;
+        gba_xlnoromarm = 1;
+    }
     else if (!strcmp(line, "XLNOASTATE")) {              // A/B: ARM BX / MOV pc / MSR CPSR and Thumb BX to ARM leave native code (old)
         extern u32 gba_xlnoastate;
         gba_xlnoastate = 1;

@@ -326,8 +326,6 @@ done: __attribute__((unused));
     else if (fk == FL_OUTER) flags = sub_flags(r8 + 4, 4);
     else if (fk == FL_END) flags = sub_flags(r2 + lr, lr);
     g->nzcv = (g->nzcv & 0x0FFFFFFFu) | (flags & 0xF0000000u);
-    if (read_rom) g->pf_c = 0;                          // cartridge data: prefetch buffer lost
-    g->t_nseq = after_load;                             // fetch after a data access: N
     *n_out = n;
     *x_out = c - n;
     return exit_pc;
@@ -443,8 +441,6 @@ GBA_M4AFAST u32 gba_m4a_fast(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 
     else if (fk == FL_OUTER) flags = sub_flags(s.outer + 4, 4);
     else if (fk == FL_END) flags = sub_flags(s.count + s.lr, s.lr);
     g->nzcv = (g->nzcv & 0x0FFFFFFFu) | (flags & 0xF0000000u);
-    if (s.ptr != r3) g->pf_c = 0;                       // cartridge data: prefetch buffer lost
-    g->t_nseq = after_load;                             // fetch after a data access: N
     *n_out = n;
     *x_out = c - n;
     return exit_pc;

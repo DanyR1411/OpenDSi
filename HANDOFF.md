@@ -1,5 +1,18 @@
 # OpenDSi handoff (2026-11-30 day, branch `timing`)
 
+## Latest (2026-11-30 evening): branch `magic` = fast timing model (M1, v80e)
+- Read PLAN_MAGIC.md (decision, fast model, course correction: native-first,
+  verification rules, phases M2-M6). `timing` = archive of the exact model.
+- v80e (magic): DSi all EXACT vs src/tools/refs.txt (made by makerefs.sh):
+  Lazarus 76.8, FireRed 84.9, Mother 3 74.4, FE8 61.5, FE6 57.1, AW2 34.5,
+  GS2 28.2. Next: M2a inline RAM paths (memory stubs are 13-30 % of DSi time),
+  M2b KEYINPUT fast path (AW2), then M3 events at block boundaries.
+- Rule found three times today: the interpreter's ARM loop treats any pc
+  write to pc + 4 as sequential flow (no refill): the translator must too.
+- Emitted `add pc, pc, rX, lsl #2` reads pc + 8: always put a nop after it.
+- Benches restart the DSi after each run; `NO_RESULT` = the run was lost.
+- DEV A/B: XLNOROMARM (ARM code in ROM interpreted, as before M1).
+
 ## Latest (2026-11-30 day): v64-v70
 - main = v67 (release = v66). timing HEAD = v69b (DSi EXACT: Lazarus 65.6,
   FireRed 73.0, Monomyth 44.1, BlindJump 37.6, Unbound 47.2; stress calls

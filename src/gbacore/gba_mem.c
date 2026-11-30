@@ -106,8 +106,6 @@ GBA_HOTREL static void dma_time(gba_t *g, u32 s, u32 d, u32 count, bool word, in
     }
     g->cycles += c;
     g->tick_pending += c;
-    g->t_nseq = 1;
-    if (sr >= 8 || dr >= 8) g->pf_c = 0;
 }
 
 u32 gba_ev_nosplit;                     // A/B: next-event cache without the HBlank split (old)

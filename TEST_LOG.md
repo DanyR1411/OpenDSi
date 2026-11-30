@@ -1019,3 +1019,17 @@ v73 (t_nseq accepted for IWRAM/EWRAM code only, cart refused), DSi release, all 
 Lazarus 36a19c0d EXACT, FireRed 7b786801 EXACT. No gain (< 2 %): the t_nseq refusals are in Game Pak code. Dead end; code reverted. no_want: xl_want already counts every call of a resume pc in the same filter, so the "count resumes" option is already in effect.
 (One earlier v73 Lazarus run was lost to a DSi Wi-Fi/log failure and power cycle, not a result.)
 Kept: dsibench.sh passes EXTRA through; DEV GBA_JITA_IOHIT table (W3 step 1).
+
+## 2026-11-30 evening: M1 fast timing model (branch magic, v80e; DSi, all EXACT vs the fast-model refs.txt)
+Fast model (PLAN_MAGIC.md): Game Pak fetch with prefetch on = 1 cycle per halfword, otherwise S of the code region; no prefetch buffer, no "next fetch N" rule; data N/S, refills, MUL m unchanged. ARM code in ROM is translated now. References made by src/tools/makerefs.sh (M0 proved it reproduces every old reference on the exact model).
+| Test | v70c (exact model) | v80e (fast model) |
+|---|---|---|
+| Lazarus 12000 | 65.4 (60 fps windows 83 %) | 76.8 (96 %) |
+| FireRed bench | 73.0 (91 %) | 84.9 (95 %) |
+| Mother 3 | 66.5 (47 %) | 74.4 (84 %) |
+| Fire Emblem 8 / 6 | 52.3 / 48.1 | 61.5 / 57.1 |
+| Advance Wars 2 | 29.2 | 34.5 |
+| Golden Sun TLA | 26.5 | 28.2 |
+| Stress logic / calls / HBlank IRQ | 70.6 / 18.1 / 21.0 | 114.1 / 18.7 / 22.1 |
+Translator fixes found with XLVERIFY on the way (each charged differently from the interpreter): (1) the folded ROM literal load charged the next fetch as N (K_CONST: now T_SM1); (2) ARM B/BL to the next instruction: the interpreter sees sequential flow (npc == pc + 4 in ARM state, no refill), the translator charged a refill (BlindJump 08047b90); (3) the same for ARM BX/MOV pc jump tables at index 0 (Fire Emblem 8 03003df8): a flag-free compare with pc + 4 leaves through the plain epilogue. A v80d bug on the way: `add pc, pc, lr, lsl #2` reads pc + 8, so the next word is always skipped (a nop is needed): it took the wrong exit (Lazarus bad_pc at frame 1, melonDS and DSi). DEV verifier fix: XLVERIFY replays a block in the state it ran in (t_run), not the state after a BX/MSR (it reported false mismatches since v68).
+Stability: test runs restart the DSi after the run (AFTERRUN REBOOT, release too) and play mode restarts after the player exits a game: no radio rejoin after SD work (the ARM7 stops of today). Bench scripts empty the DSi TRAP logs before a run and print NO_RESULT for a lost run.

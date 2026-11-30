@@ -101,7 +101,7 @@ void gba_reset(gba_t *g)
     IO16(g, 0x000) = 0x0080;   // DISPCNT after BIOS boot: forced blank on (GBATEK)
     g->halted = false;
     gba_timing_update(g);
-    g->pf_c = 0; g->t_nseq = 1;
+    g->pf_c = 0; g->t_nseq = 0;
     gba_bios_init(g);
     if (g->rtc) gba_rtc_reset(g);
     gba_eeprom_reset();
@@ -127,7 +127,7 @@ void gba_soft_reset(gba_t *g, u32 entry)
     g->halted = false;
     g->intrwait_active = false;
     g->pipe_n = 0;
-    g->pf_c = 0; g->t_nseq = 1;
+    g->pf_c = 0; g->t_nseq = 0;
 }
 
 // ------------------------------------------------------------- flags ----
@@ -1428,7 +1428,7 @@ GBA_NW static void run_arm(gba_t *g, rstate_t *st)
                 spin_check(g, npc, max_instructions);
             // Native block (ARM, IWRAM/EWRAM) after a taken branch. It runs
             // only if it ends before the next event: same state as interpreting.
-            if (__builtin_expect(jit, 0) && npc != pc + 4 && ((npc >> 24) - 2) <= 1 && !g->brk && xl_want(g, npc)) {
+            if (__builtin_expect(jit, 0) && npc != pc + 4 && (((npc >> 24) - 2) <= 1 || ((npc >> 24) - 8) <= 1) && !g->brk && xl_want(g, npc)) {
                 u32 jn, jx;
                 u32 jpc = g->jit_arm(g, npc, g->next_event - g->tick_pending - g->ins_pending, left, &jn, &jx);
                 if (jn) {
@@ -1494,8 +1494,8 @@ u32 gba_dbg_breaks;                     // DEV: outer-loop passes (breaks), GBA_
 GBA_HOTREL static u32 jit_resume(gba_t *g, u32 *pc, bool thumb, u32 left)
 {
     u32 a = *pc, key = thumb ? a | 1 : a;
-    if (gba_jit_noresume || g->pipe_n || g->t_nseq || g->tick_pending >= g->next_event) return 0;
-    if (!thumb && ((a >> 24) - 2) > 1) return 0;
+    if (gba_jit_noresume || g->pipe_n || g->tick_pending >= g->next_event) return 0;
+    if (!thumb && ((a >> 24) - 2) > 1 && ((a >> 24) - 8) > 1) return 0;   // ARM: RAM or Game Pak WS0
     if (!xl_want(g, key) || (thumb && (rd16(g, a, a) & 0xF800) == 0xF800)) return 0;
     u32 jn, jx;
     u32 jpc = g->jit_arm(g, key, g->next_event - g->tick_pending, left, &jn, &jx);

@@ -38,6 +38,7 @@ u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
 u32 gba_xlnoastate;                     // A/B XLNOASTATE: ARM BX / MOV pc / MSR CPSR leave native code (old)
+u32 gba_xlnoromarm;                     // A/B XLNOROMARM: ARM code in ROM stays interpreted (before M1)
 u32 gba_xlnocondm;                      // A/B XLNOCONDM: conditional ARM LDM/STM leave native code (old)
 u32 gba_xlnomsrs;                       // A/B XLNOMSRS: MSR SPSR leaves native code (old)
 u32 gba_xlnoalink;                      // A/B XLNOALINK: ARM RAM blocks are not linked (old)
@@ -91,6 +92,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnomsrs 0
 #define gba_xlnocondm 0
 #define gba_xlnoastate 0
+#define gba_xlnoromarm 0
 #define gba_xlnomrs 0                  // v59: on (IRQ-heavy games: BlindJump 73 IRQs per frame, libgba IntrMain: 3 MRS per IRQ); v35 DSi Lazarus (2 IRQs per frame): no gain
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -625,7 +627,9 @@ GBA_NW __attribute__((used, noinline, target("arm"), optimize("O2"))) u64 gba_xl
 // data clears it and the next fetch is N (+ N16 - S16). r0 free, flags saved.
 static void stub_time(u32 D, bool pf, bool cart)
 {
-    if (!pf) { E(0xE28AA800 | D); return; }               // add r10, r10, #D << 16
+    (void)pf; (void)cart;
+    E(0xE28AA800 | D);                                    // fast model: no prefetch state, both variants equal
+    return;               // add r10, r10, #D << 16
     if (cart) {
         E(0xE28AA800 | (D + tg->pf_nx0));                 // add r10, r10, #(D + N-S) << 16
         E(0xE3A00000);                                    // mov r0, #0
@@ -1562,7 +1566,7 @@ static void trefill_k(u32 cond, u32 t, bool keep_credit)
     E(0xE3A0E000);                               // mov lr, #0
     E((cond << 28) | 0x05CCE000 | OFF_PFC);      // strb<cond> lr, [r12, #pf_c]
 }
-static void trefill(u32 cond, u32 t) { trefill_k(cond, t, true); }
+static void trefill(u32 cond, u32 t) { trefill_k(cond, t, false); }   // fast model: no credit
 // Branch inside the block: the credit matters only in Game Pak code.
 static void trefill_in(u32 cond, u32 t) { trefill_k(cond, t, T_PF); }
 // Exit to a known target through a link slot (Thumb Game Pak blocks): the
@@ -1670,8 +1674,6 @@ static void trefill_dyn(void)
     E(0xE08CE00E);                               // add lr, r12, lr
     E(0xE5DEE000 | OFF_TNS16);                   // ldrb lr, [lr, #tns16]
     E(0xE08AA80E);                               // add r10, r10, lr, lsl #16
-    E(0xE3A0E000);                               // mov lr, #0
-    E(0xE5CCE000 | OFF_PFC);                     // strb lr, [r12, #pf_c]
 }
 
 // Opcode fetch(es) after a record. data: it accessed memory (prefetch off:
@@ -2032,6 +2034,21 @@ static int rom_thumb(const gba_t *g, u32 pc, u16 *out, int max)
     return n;
 }
 
+static u32 asrc[AMAX + 2];
+// ARM source from ROM pages (stops at a page that is not loaded).
+static int rom_arm(const gba_t *g, u32 pc, u32 *out, int max)
+{
+    int n = 0;
+    for (; n < max; n++) {
+        u32 o = (pc + 4 * (u32)n) & 0x01FFFFFF;
+        if (o + 4 > g->rom_size) break;
+        const u8 *p = g->rom ? g->rom + o : (g->rom_pages[o >> 16] ? g->rom_pages[o >> 16] + (o & 0xFFFF) : NULL);
+        if (!p) break;
+        out[n] = *(const u32 *)p;
+    }
+    return n;
+}
+
 // Records for the block: number of records (0 = first not translatable).
 // Is a one of the two entry points of the native mixer loop (gba_m4a.c)?
 // 0: no, 1: a is the outer head O, 2: a is L (O + 8).
@@ -2163,7 +2180,14 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
     b->code = NULL;
     tg = g;
     if (rom) {
-        if (!thumb) { b->bad = 3; return true; }             // ARM in ROM: rare (0.1 %)
+        if (!thumb) {                                        // ARM in ROM (fast model: no per-halfword prefetch state)
+            if (gba_xlnoromarm) { b->bad = 3; return true; }  // A/B: interpreted, as before M1
+            if (start & 3) { b->bad = 4; return true; }
+            nunits = (u32)rom_arm(g, start, asrc, AMAX + 1);
+            if (!nunits) return true;                        // page not loaded: try later
+            src = asrc; src_pre = 0;
+            goto src_done;
+        }
         nunits = (u32)rom_thumb(g, start, tsrc, AMAX + 1);
         if (!nunits) return true;                            // page not loaded: try later
         src = tsrc;
@@ -2186,6 +2210,7 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         nunits = maxb / unit;
         if (nunits > AMAX + 1) nunits = AMAX + 1;
     }
+    src_done:
     // A careful copy only has to reach the event, which is inside the first
     // segment of the normal block: a short prefix (less arena, less eviction).
     if (xl_careful && nunits > gba_xlcarefuln) nunits = gba_xlcarefuln;
@@ -2234,13 +2259,13 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         bool cart = creg >= 8 && creg <= 13;
         if (cart && creg > 9) { b->bad = 7; return true; }        // Game Pak code outside WS0: interpreter
         T_THUMB = thumb;
-        T_PF = cart && g->pf_en;
-#ifdef ODSI_DEV
-        if (gba_xlnotime) T_PF = false;                    // MEASUREMENT ONLY (inexact): no dynamic credit code
-#endif
-        T_ROMNP = cart && !g->pf_en;
-        T_SM1 = (thumb ? g->ts16[creg] : g->ts32[creg]) - 1u;
-        T_CAP = g->pf_cap0; T_NX = g->pf_nx0;
+        // FAST MODEL (gba_timing.h): no credit code, no N after data.
+        // Fetch cost per instruction: Game Pak + prefetch 1 (Thumb) / 2 (ARM),
+        // else S of the region; T_SM1 = fetch cost - 1.
+        T_PF = false;
+        T_ROMNP = false;
+        T_SM1 = (cart && g->pf_en) ? (thumb ? 0u : 1u) : (thumb ? g->ts16[creg] : g->ts32[creg]) - 1u;
+        T_CAP = g->pf_cap0; T_NX = 0;
         T_K = 0; T_CZERO = false;
         b->pflive = T_PF;
         // Bounds only over what native code can reach: the stubs accept
@@ -2478,7 +2503,19 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
             u32 h = get_reg(op & 15, SA);                   // after the timing code (tseg can use r11)
             if (h != SA) E(0xE1A0B000 | h);                 // mov r11, h
             if ((op & 0x0FFFFFF0) == 0x01A0F000) E(0xE3CBB003);   // MOV pc: bic r11, r11, #3 (ARM)
-            E(b_word(0xE, cn, epi_dyn_at));                 // b epi_dyn
+            // ARM target = the next instruction (jump tables, index 0): the
+            // interpreter sees sequential flow (npc == pc + 4 in ARM state):
+            // no refill. Flag-free compare of (r11 with bit 1 cleared) and pc + 4.
+            ldr_const(0xE, 14, pc + 4);                     // ldr lr, =pc + 4
+            E(0xE02EE00B);                                  // eor lr, lr, r11
+            E(0xE3CEE002);                                  // bic lr, lr, #2   (ARM BX ignores bit 1)
+            E(0xE16FEF1E);                                  // clz lr, lr
+            E(0xE1A0E2AE);                                  // lsr lr, lr, #5   (1: equal)
+            E(0xE08FF10E);                                  // add pc, pc, lr, lsl #2  (pc reads + 8)
+            E(0xE1A00000);                                  // nop (always skipped)
+            E(b_word(0xE, cn, epi_dyn_at));                 // b epi_dyn        (lr = 0: other target: refill, state)
+            E(0xE3CBB003);                                  // bic r11, r11, #3 (equal: the next pc)
+            E(epi_branch(0xE));                             // plain exit, no refill
             fall = false;
             continue;
         }
@@ -2548,13 +2585,12 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
                 tpost(rc->n, false);
                 continue;
             }
-            // Game Pak literal: N32 + 1I, credit 0, next fetch N
+            // Game Pak literal: N32 + 1I (fast model: the next fetch is a normal one, T_SM1)
             tseg(0);
             emit_const(rc->rd, rc->aux);
             px += tg->tn32[8] + 1u;
-            if (T_PF) { E(0xE3A0E000); E(0xE5CCE000 | OFF_PFC); T_CZERO = true; }   // credit = 0
             pn += rc->n;
-            px += rc->n * (tg->tn16[8] - 1u);
+            px += rc->n * T_SM1;
             continue;
         case K_AMULTI:
             if (!(op & (1 << 20))) store = true;
@@ -2617,6 +2653,15 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
             tseg(0);
             flush();
             u32 skip = 0;
+            if (!thumb && t == pc + 4) {        // ARM B/BL to the next instruction: the interpreter sees
+                if (rc->kind == K_BL) {         // sequential flow (npc == pc + 4): no refill, go on
+                    if (cond != 0xE) { skip = cn; E(0); }
+                    if (mapped(14)) ldr_const(0xE, hmap[14], pc + 4);
+                    else { ldr_const(0xE, SA, pc + 4); str_g(0xE, SA, 14 * 4); }
+                    if (cond != 0xE) cb[skip] = b_word(inv(cond), skip, cn);
+                }
+                continue;                       // (blindjmp 08047b90: b to pc + 4 charged N32 + S32)
+            }
             if (rc->kind == K_BL) {
                 u32 lrv = thumb ? ((pc + 4) | 1) : pc + 4;
                 if (cond != 0xE) { skip = cn; E(0); }
@@ -3561,6 +3606,9 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         { u32 dt = cpuGetTiming() - tb; jita_stats.nat_t += dt; b->natc += dt; }
 #endif
         bool cstop = false;
+#ifdef ODSI_DEV
+        u32 t_run = t;                                            // the state the block ran in (XLVERIFY replays it)
+#endif
         if (__builtin_expect(npc & 1, 0)) { npc &= ~1u; cstop = xl_cpsr_changed(g, &t); }   // v68: state / mode switched
         if (g->xl_slot & 1) {                                         // v61: an ARM slot word (tagged)
             link_slot = (u32 *)(uintptr_t)(g->xl_slot & ~1u);
@@ -3585,7 +3633,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             for (u32 k = nj; k-- > 0; ) xv_wr(xvj_buf[3 * k], xvj_buf[3 * k + 2], xvj_buf[3 * k + 1]);
             memcpy(g->r, xv_r, sizeof(xv_r)); g->nzcv = xv_nzcv; g->cpsr = xv_cpsr; g->pf_c = xv_pfc; g->t_nseq = xv_ns;
             u32 epc = 0;
-            u32 cyc = gba_verify_steps(g, pc, t, n, &epc);
+            u32 cyc = gba_verify_steps(g, pc, t_run, n, &epc);
             int mbad = -1;
             for (u32 k = 0; k < nj && mbad < 0; k++)
                 if (xv_rd(xvj_buf[3 * k], xvj_buf[3 * k + 2]) != xvj_fin[k]) mbad = (int)k;
@@ -3596,17 +3644,17 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             if (rbad >= 0 || mbad >= 0) bad = true;
             if (jfull) bad = false;                                // journal overflow: cannot undo
             if (bad && mbad >= 0 && xv_bad < 40)
-                TRAPLOG("XL_VMEM", "key=%08lx host_addr=%08lx native=%08lx interp=%08lx w=%lu", (unsigned long)(pc | t),
+                TRAPLOG("XL_VMEM", "key=%08lx host_addr=%08lx native=%08lx interp=%08lx w=%lu", (unsigned long)(pc | t_run),
                         (unsigned long)xvj_buf[3 * mbad], (unsigned long)xvj_fin[mbad],
                         (unsigned long)xv_rd(xvj_buf[3 * mbad], xvj_buf[3 * mbad + 2]), (unsigned long)xvj_buf[3 * mbad + 2]);
-            if ((pc | t) == gba_xldump && xv_bad < 400) {
+            if ((pc | t_run) == gba_xldump && xv_bad < 400) {
                 xv_bad++;
-                TRAPLOG("XL_VK", "key=%08lx n=%lu native=%lu interp=%lu npc=%08lx ipc=%08lx store=%d", (unsigned long)(pc | t), (unsigned long)n,
+                TRAPLOG("XL_VK", "key=%08lx n=%lu native=%lu interp=%lu npc=%08lx ipc=%08lx store=%d", (unsigned long)(pc | t_run), (unsigned long)n,
                         (unsigned long)(n + (v >> 16)), (unsigned long)cyc, (unsigned long)npc, (unsigned long)epc, b->store);
             }
             if (bad && xv_bad++ < 40)
                 TRAPLOG("XL_VERIFY", "key=%08lx n=%lu native_cyc=%lu interp_cyc=%lu npc=%08lx ipc=%08lx pfc=%u/%u reg=%d nat=%08lx int=%08lx store=%d chain=%d",
-                        (unsigned long)(pc | t), (unsigned long)n, (unsigned long)(n + (v >> 16)), (unsigned long)cyc,
+                        (unsigned long)(pc | t_run), (unsigned long)n, (unsigned long)(n + (v >> 16)), (unsigned long)cyc,
                         (unsigned long)npc, (unsigned long)epc, p_pfc, g->pf_c, rbad, (unsigned long)(rbad >= 0 ? pr[rbad] : 0), (unsigned long)(rbad >= 0 ? g->r[rbad] : 0), b->store, chain);
             memcpy(g->r, pr, sizeof(pr)); g->nzcv = p_nzcv; g->cpsr = p_cpsr; g->pf_c = p_pfc; g->t_nseq = p_ns;
             g->cycles = c_cyc; g->instructions = c_ins; g->tick_pending = c_tp; g->ins_pending = c_ip;

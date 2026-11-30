@@ -55,7 +55,7 @@ for t in "${TESTS[@]}"; do
     if [ $# -gt 0 ]; then case " $* " in *" $id "*) ;; *) continue;; esac; fi
     [ -f "$rom" ] || { echo "$id: MISSING ROM $rom" >&2; continue; }
     hk=""; [ -n "$keys" ] && hk="$(python3 src/tools/keys2host.py "$keys")"
-    out=$(KEYS="$hk" $P "$rom" "$frames" 2>&1)
+    out=$(KEYS="$hk" $P "$rom" "$frames" 2>/dev/null)
     crc=$(echo "$out" | grep -o 'crc=[0-9a-f]*' | tail -1 | cut -d= -f2)
     stop=$(echo "$out" | grep -o 'stop=[a-z_]*' | tail -1)
     [ -n "$crc" ] || { echo "$id: NO CRC" >&2; continue; }

@@ -101,30 +101,44 @@ games behave normally.
 Expected: +15-30 % on AW2/FE/GS2 (no credit code, ARM-in-ROM native,
 fewer refused resumes).
 
-### M2. GBA RAM at native addresses, MPU-guarded native loads
-Design first (write it into this file, ask the planner before coding):
-- GBA IWRAM at host 0x03000000 (the DSi 32 KB shared WRAM mapped to the
-  ARM9) and GBA EWRAM at host 0x02000000 (our ARM9 program and heap moved
-  above 0x02040000: linker script / NDS header), so a translated load or
-  store with a guessed RAM region is one host instruction.
-- Wrong guesses: MPU regions make GBA-only addresses that are not RAM trap
-  (data abort) in the mode the translated code runs in; the abort handler
-  emulates the access, fixes the cycle count, and resumes. Measure the trap
-  cost first (microbenchmark).
-- Stores into translated RAM code (SMC): keep a cheap inline page mark for
-  stores, or another exact detection; loads need none.
-Expected: memory stubs 8-25 % -> ~2 %.
+### Course correction (audit 2026-11-30 evening, user: "proceed with what's best for success")
+- Stop 3-13 % micro-items in the old structure. The root cost is the
+  structure: native code leaves to C at every I/O access and every event;
+  the game's own translated code is only 10-20 % of the DSi time.
+- Target structure: **native-first**. GBA RAM at native DSi addresses,
+  translated instructions close to 1:1, the MPU traps wrong guesses, I/O
+  through short fast handlers, events at block boundaries, the
+  interpreter only for rare code.
+- Verification after M3 (when events move to block boundaries): (a) the
+  same DSi run gives the same state CRC every time (determinism); (b) per
+  block, the native result (registers, memory) equals the interpreter's
+  (XLVERIFY without cycles); (c) games: no hang or crash, scripted
+  checkpoints reached. Until then: cycle-equal to the Mac fast model.
+- Delegation: the light model only for mechanical work (bench runs,
+  references, logs). Core design and debugging stay with the planner.
+- M1 lessons: the interpreter's ARM rule "npc == pc + 4 -> no refill"
+  (sequential flow) also covers B/BL to the next instruction and BX/MOV pc
+  jump tables (index 0); the translator must follow it.
 
-### M3. Direct video memory
-GBA palette and OAM writes go straight to DS engine A palette/OAM (same
-layout), VRAM bank by bank; remove the per-frame staging where possible.
+### M2. Inline RAM paths and fast I/O (fast model, still exact)
+- M2a: guessed IWRAM/EWRAM loads/stores inline (flag-free range check,
+  host address, static timing; miss -> the existing stub out of line). No
+  call, no push/pop. Memory stubs are 13-29 % of DSi time on v80c.
+- M2b: KEYINPUT fast path in odsi_xl_io (AW2: 5.04 M of 5.6 M I/O calls),
+  then the next top I/O addresses (DEV hit table in xlate.c).
 
-### M4. Leftovers by the time split
-First: a KEYINPUT fast path in odsi_xl_io (AW2: 5.04 M of its 5.6 M native
-I/O calls per 3600 frames are KEYINPUT loads; see PLAN_SPEED W3 for the
-exact design). Then the other I/O fast paths (W3), dispatcher links (W5),
-events (W7), the Golden Sun ROM range loads (W6), the interpreter re-entry
-("not hot").
+### M3. Events at block boundaries (verification changes, see above)
+Deliver IRQs/events only between blocks (static per-block cycle count, no
+careful variants, no budget declines). Expected: interpreter and dispatcher
+shares fall (after-break re-entry, careful replays).
+
+### M4. GBA IWRAM at host 0x03000000 (DSi shared WRAM to the ARM9), MPU
+Loads/stores with a guessed IWRAM region become one host instruction;
+the MPU traps the rest. Measure the abort cost first. Check the ARM7's use
+of shared WRAM (BlocksDS default WRAMCNT) before taking it.
+
+### M5. GBA EWRAM at host 0x02000000 (ARM9 program moved up), M6. direct
+video memory (palette/OAM/VRAM), then the time-split leftovers.
 
 ## Merge rule for `magic`
 Release build, all tests EXACT vs the fast-model refs.txt, Lazarus >= 60

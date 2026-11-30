@@ -208,6 +208,7 @@ static void save_flush(run_t *r)
 
 #ifdef ODSI_DEV
 const char *gba_shot_frames;   // SHOTS autorun: ",600,1200,"
+u32 gba_crash_at;              // CRASHAT autorun: data abort test at this GBA frame (DEV)
 bool gba_no_save;              // NOSAVE autorun: play mode without .sav
 bool gba_memhash;              // MEMHASH autorun: state hash every 60 frames
 u32 gba_mh_lo, gba_mh_hi;      // MEMHASH2 lo hi: per frame, per region
@@ -312,6 +313,9 @@ static void on_frame_body(void *ctx, u32 frame)
     if (IO16(g, 0) & 0x80)
         r->forced_blank_frames++;
     if (frame % 600 == 0) { extern void jita_smc_sweep(gba_t *g); jita_smc_sweep(g); }   // XL_SMC_FRAMES (xlate.c)
+#ifdef ODSI_DEV
+    if (gba_crash_at && frame == gba_crash_at) crash_test_arm9(1);   // DEV CRASHAT: the crash handler inside a GBA run
+#endif
     u32 t_cb = tm_ms();
     {                                                   // picture: DS 2D engine (gba_video.c)
         u32 t_r = tm_ms();

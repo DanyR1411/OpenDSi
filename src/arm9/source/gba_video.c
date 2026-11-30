@@ -11,7 +11,11 @@
 // The 240x160 picture is centered on the 256x192 screen: BG scroll -8/-16,
 // sprite positions +8/+16, window edges and affine reference points moved
 // the same way. If the game uses no windows, window 0 masks the border.
-// Limits: register state per frame (no per-scanline effects yet).
+// Per-line effects (HBlank DMA or HBlank IRQ writes to scroll, affine,
+// window and blend registers): the core logs those writes (gba_lnlog), the
+// frontend builds a table of DS register values per line, and two DS DMA
+// channels in HBlank mode copy one table row per line. Not per line:
+// DISPCNT, BGxCNT (frame state), and the bitmap modes (software renderer).
 #include <nds.h>
 #include <string.h>
 
@@ -51,6 +55,20 @@ static void vcount_irq(void);
 static void vblank_irq(void);
 static volatile bool st_ready, st_busy;   // staged state (see vblank_irq)
 
+// Per-line tables, two buffers (staged / shown). Group A: registers
+// 0x10-0x3F (BG scroll, BG2/BG3 affine), group B: 0x40-0x57 (windows,
+// mosaic, blend); one DS DMA channel each. A row holds only the word range
+// of the registers the game wrote this frame (a wave: 1 word), rows packed:
+// row r = DS line r (the HBlank DMA of line r - 1 writes it).
+#define LN_ROWS 193
+#define LN_LOG 4096                     // logged writes per GBA frame (two words each)
+static u32 ln_log[2 * LN_LOG];
+static u32 ln_ta[2][LN_ROWS * 12] __attribute__((aligned(32)));
+static u32 ln_tb[2][LN_ROWS * 6] __attribute__((aligned(32)));
+static u8 ln_stage, ln_shown;           // buffer index
+static u8 ln_st_lo[2], ln_st_w[2], ln_sh_lo[2], ln_sh_w[2];   // per group: first offset, words (0: off)
+u32 gbav_ln_frames, gbav_ln_overflow;   // frames drawn with per-line tables; logs that overflowed
+
 void gbav_start(gba_t *g)
 {
     vramSetBankA(VRAM_A_MAIN_BG_0x06000000);
@@ -74,6 +92,11 @@ void gbav_start(gba_t *g)
     irqSet(IRQ_VCOUNT, vcount_irq);
     irqEnable(IRQ_VCOUNT);
     st_ready = false;
+    ln_st_w[0] = ln_st_w[1] = ln_sh_w[0] = ln_sh_w[1] = 0;
+    gbav_ln_frames = gbav_ln_overflow = 0;
+    gba_lnlog = ln_log;
+    gba_lnlog_max = 2 * LN_LOG;
+    gba_lnlog_n = 0;
     irqSet(IRQ_VBLANK, vblank_irq);
     irqEnable(IRQ_VBLANK);
 }
@@ -133,6 +156,10 @@ static void vcount_irq(void)
 void gbav_stop(void)
 {
     irqSet(IRQ_VBLANK, NULL);                                 // VBlank stays enabled (waits use it)
+    REG_DMA_CR(1) = 0;                                            // per-line DMA off
+    REG_DMA_CR(2) = 0;
+    gba_lnlog = NULL;
+    TRAPLOG("GBA_PERLINE", "frames=%lu overflow=%lu", (unsigned long)gbav_ln_frames, (unsigned long)gbav_ln_overflow);
     irqDisable(IRQ_VCOUNT);
 #ifdef ODSI_DEV
     TRAPLOG("GBA_BORDER", "vcount_irqs=%lu off_line=%lu", (unsigned long)vcount_n, (unsigned long)vcount_bad);
@@ -155,11 +182,19 @@ static struct {
 
 volatile u32 gbav_vblanks;              // DS VBlanks during the game (frame pacing)
 
+static void vblank_apply(void);
+static void ln_rearm(void);
 static void vblank_irq(void)
 {
     gbav_vblanks++;
     if (prof_g && (!gbav_pc_hi || prof_g->frames - gbav_pc_lo < gbav_pc_hi - gbav_pc_lo)) { gbav_phase_hist[prof_g->phase & 15]++; if (!gbav_pc_phase || (prof_g->phase & 15) == gbav_pc_phase - 1) pc_sample(); }
-    if (!st_ready || st_busy) return;
+    if (!st_ready || st_busy) { if (ln_sh_w[0] | ln_sh_w[1]) ln_rearm(); return; }
+    vblank_apply();
+    ln_rearm();
+}
+
+static void vblank_apply(void)
+{
     if (st.full) {
         vu32 *pd = (vu32 *)0x05000000, *od = (vu32 *)0x07000000;
         for (int i = 0; i < 256; i++) { pd[i] = st.pal[i]; od[i] = st.oam[i]; }
@@ -168,6 +203,27 @@ static void vblank_irq(void)
     for (int i = 0; i < 40; i++) io[i] = st.io[i];
     REG_DISPCNT = st.dispcnt;
     st_ready = false;
+    ln_shown = ln_stage;                                      // the staged per-line tables go with it
+    for (int k = 0; k < 2; k++) { ln_sh_lo[k] = ln_st_lo[k]; ln_sh_w[k] = ln_st_w[k]; }
+    ln_stage ^= 1;
+}
+
+// Restart the per-line DMA for the next DS frame (every DS VBlank: the
+// source walks through the table and must start again at row 1).
+static void ln_rearm(void)
+{
+    REG_DMA_CR(1) = 0;
+    REG_DMA_CR(2) = 0;
+    for (int k = 0; k < 2; k++) {
+        u32 w = ln_sh_w[k];
+        if (!w) continue;
+        const u32 *tab = k ? ln_tb[ln_shown] : ln_ta[ln_shown];
+        vu32 *d = (vu32 *)(0x04000000 + ln_sh_lo[k]);
+        for (u32 i = 0; i < w; i++) d[i] = tab[i];            // row 0 now
+        REG_DMA_SRC(1 + k) = (u32)(tab + w);
+        REG_DMA_DEST(1 + k) = 0x04000000 + ln_sh_lo[k];
+        REG_DMA_CR(1 + k) = DMA_ENABLE | DMA_START_HBL | DMA_REPEAT | DMA_32_BIT | DMA_SRC_INC | DMA_DST_RESET | w;
+    }
 }
 
 // Bitmap modes 3-5: software renderer into a 16-bit bitmap BG (bank D).
@@ -238,6 +294,103 @@ static void stage_tiles(gba_t *g, u16 dc, u32 mode)
     st.dispcnt = ds;
 }
 
+// Per-line tables from this frame's log (see above). A write logged on line
+// y takes effect from line y + 1 (HBlank DMA and HBlank IRQ writes are made
+// in the HBlank before the line they are for). The affine reference points
+// follow the GBA rule: reloaded on a write, else + PB / PD after each line.
+static s32 sx28(u32 lo, u32 hi) { return (s32)((lo | hi << 16) << 4) >> 4; }
+static void ln_build(gba_t *g, u16 dc, u32 mode)
+{
+    u32 n = gba_lnlog_n;
+    gba_lnlog_n = 0;
+    ln_st_w[0] = ln_st_w[1] = 0;
+    if (!n) return;
+    if (n >= gba_lnlog_max) { gbav_ln_overflow++; return; }  // too many writes: frame state only
+    const u32 *e = gba_lnlog;
+    u16 cur[0x2C];                                            // GBA registers 0x00-0x57 (halfwords)
+    for (u32 i = 8; i < 0x2C; i++) cur[i] = io16(g, i * 2);
+    u32 lo[2] = { 0x40, 0x58 }, hi[2] = { 0x10, 0x40 };     // written range per group
+    for (int i = (int)n - 2; i >= 0; i -= 2) {                // start values: old value of the first write
+        u32 off = (e[i] >> 16) & 0xFF, k = off >= 0x40;
+        cur[off >> 1] = (u16)e[i + 1];
+        if (off < lo[k]) lo[k] = off;
+        if (off + 2 > hi[k]) hi[k] = off + 2;
+    }
+    u32 w[2], sb = ln_stage, k = 0;
+    u16 *row[2];
+    for (int q = 0; q < 2; q++) {
+        lo[q] &= ~3u;
+        w[q] = hi[q] > lo[q] ? (hi[q] - lo[q] + 3) >> 2 : 0;
+    }
+    bool win = dc & 0xE000;
+    s32 rx[2], ry[2];                                         // BG2/BG3 internal reference points
+    for (int b = 0; b < 2; b++) {
+        u32 o = b ? 0x30 : 0x20;
+        rx[b] = sx28(cur[(o + 8) >> 1], cur[(o + 10) >> 1]);
+        ry[b] = sx28(cur[(o + 12) >> 1], cur[(o + 14) >> 1]);
+    }
+    for (u32 y = 0; y < 160; y++) {
+        if (y) {
+            s16 pb2 = (s16)cur[0x22 >> 1], pd2 = (s16)cur[0x26 >> 1];
+            s16 pb3 = (s16)cur[0x32 >> 1], pd3 = (s16)cur[0x36 >> 1];
+            u32 ref = 0;
+            while (k < n && (e[k] >> 24) < y) {
+                u32 off = (e[k] >> 16) & 0xFF;
+                cur[off >> 1] = (u16)e[k];
+                if (off >= 0x28 && off < 0x30) ref |= 1;
+                if (off >= 0x38 && off < 0x40) ref |= 2;
+                k += 2;
+            }
+            if (ref & 1) { rx[0] = sx28(cur[0x28 >> 1], cur[0x2A >> 1]); ry[0] = sx28(cur[0x2C >> 1], cur[0x2E >> 1]); }
+            else { rx[0] += pb2; ry[0] += pd2; }
+            if (ref & 2) { rx[1] = sx28(cur[0x38 >> 1], cur[0x3A >> 1]); ry[1] = sx28(cur[0x3C >> 1], cur[0x3E >> 1]); }
+            else { rx[1] += pb3; ry[1] += pd3; }
+        }
+        u32 r = y + DY;                                       // DS line of GBA line y
+        row[0] = (u16 *)(ln_ta[sb] + r * w[0]);
+        row[1] = (u16 *)(ln_tb[sb] + r * w[1]);
+        for (u32 q = 0; q < 2; q++) {
+            u16 *d = row[q];
+            for (u32 o = lo[q], end = lo[q] + 4 * w[q]; o < end; o += 2) {
+                u16 v;
+                if (o < 0x20) {                               // text BG scroll
+                    u32 i = (o - 0x10) >> 2;
+                    bool text = mode == 0 || (mode == 1 && i < 2);
+                    v = !text ? 0 : (o & 2) ? (u16)((cur[o >> 1] - DY) & 0x1FF) : (u16)((cur[o >> 1] - DX) & 0x1FF);
+                } else if (o < 0x40) {                        // affine: parameters, reference points
+                    u32 b = o >= 0x30, kk = o - (b ? 0x30 : 0x20);
+                    if (kk < 8) v = cur[o >> 1];
+                    else {
+                        s16 pa = (s16)cur[(b ? 0x30 : 0x20) >> 1], pc = (s16)cur[(b ? 0x34 : 0x24) >> 1];
+                        s32 x = kk < 12 ? rx[b] - DX * pa : ry[b] - DX * pc;   // DS line start = GBA pixel -DX
+                        v = (kk & 2) ? (u16)((u32)x >> 16) : (u16)x;
+                    }
+                } else if (o < 0x48) {                        // window edges (or the border mask)
+                    if (win) v = o < 0x44 ? win_h(cur[o >> 1]) : win_v(cur[o >> 1]);
+                    else v = o == 0x40 ? DX << 8 | (240 + DX) : o == 0x44 ? DY << 8 | (160 + DY) : 0;
+                } else if (o == 0x48) v = win ? cur[o >> 1] : 0x003F;
+                else if (o == 0x4A) v = win ? cur[o >> 1] : 0;
+                else if (o == 0x4E || o == 0x56) v = 0;
+                else v = cur[o >> 1];                         // mosaic, blend
+                *d++ = v;
+            }
+        }
+    }
+    for (u32 q = 0; q < 2; q++) {
+        if (!w[q]) continue;
+        u32 *tab = q ? ln_tb[sb] : ln_ta[sb], sz = w[q] * 4;
+        for (u32 r = 0; r < LN_ROWS; r++) {                  // border lines: the nearest picture line
+            if (r >= DY && r < DY + 160) continue;
+            u32 s = r < DY ? DY : DY + 159;
+            memcpy(tab + r * w[q], tab + s * w[q], sz);
+        }
+        DC_FlushRange(tab, LN_ROWS * sz);
+        ln_st_lo[q] = (u8)lo[q];
+        ln_st_w[q] = (u8)w[q];
+    }
+    gbav_ln_frames++;
+}
+
 GBA_NW void gbav_present(gba_t *g)
 {
     u16 dc = io16(g, 0);
@@ -245,8 +398,8 @@ GBA_NW void gbav_present(gba_t *g)
     copy_vram(g);                                             // also in bitmap modes (sprites)
     st_busy = true;                                           // the IRQ skips a half-written stage
     memset(st.io, 0, sizeof(st.io));
-    if (mode >= 3) stage_bitmap(g);
-    else stage_tiles(g, dc, mode);
+    if (mode >= 3) { stage_bitmap(g); gba_lnlog_n = 0; ln_st_w[0] = ln_st_w[1] = 0; }
+    else { stage_tiles(g, dc, mode); ln_build(g, dc, mode); }
     st_ready = true;
     st_busy = false;
 }

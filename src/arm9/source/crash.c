@@ -109,6 +109,23 @@ static void dump_words(uint32_t a, int n, char *out, size_t outlen)
 
 static volatile int exc_depth;
 
+// The handler body runs on its own stack in main RAM: it writes files (FAT,
+// printf), more than the small exception stack of libnds holds (2026-11-29:
+// a FireRed crash record came twice, without its CODE line, and the restart
+// never came: a stack overflow in the handler fits that).
+static uint8_t crash_stack[16 * 1024] __attribute__((aligned(8)));
+__attribute__((target("arm"), naked, noinline)) static void crash_on_stack(void (*fn)(void), void *top)
+{
+    asm volatile(
+        "mov r2, sp\n"
+        "mov sp, r1\n"
+        "push {r2, lr}\n"
+        "blx r0\n"
+        "pop {r2, lr}\n"
+        "mov sp, r2\n"
+        "bx lr\n");
+}
+static void arm9_exception_body(void);
 static void arm9_exception_handler(void)
 {
     if (exc_depth++) {                  // fault inside this handler: no logging, restart only
@@ -116,6 +133,11 @@ static void arm9_exception_handler(void)
         while (1)
             ;                           // the ARM7 watchdog restarts the console (beat stops)
     }
+    crash_on_stack(arm9_exception_body, crash_stack + sizeof(crash_stack));
+}
+
+static void arm9_exception_body(void)
+{
     uint32_t cpsr = getCPSR();
     uint32_t spsr = BIOS9_SPSR;
     uint32_t r[16];

@@ -332,6 +332,14 @@ static void autorun_one(const char *line)
         extern u32 gba_xlnotime;
         gba_xlnotime = 1;
     }
+    else if (!strcmp(line, "XLM4AKEEP")) {               // A/B: MP2K checks stay on in runs without that mixer (old)
+        extern u32 gba_xlm4akeep;
+        gba_xlm4akeep = 1;
+    }
+    else if (!strcmp(line, "XLNOSELFC")) {               // A/B: self-updating registers are not loop counters (old)
+        extern u32 gba_xlnoselfc;
+        gba_xlnoselfc = 1;
+    }
     else if (!strcmp(line, "XLNOMOVPC")) {               // A/B: Thumb MOV/ADD pc, Rm leave native code (old)
         extern u32 gba_xlnomovpc;
         gba_xlnomovpc = 1;
@@ -578,6 +586,10 @@ static void autorun_one(const char *line)
         gba_memhash = true;
     else if (!strcmp(line, "NOSAVE"))
         gba_no_save = true;
+    else if (!strncmp(line, "CRASHAT ", 8)) {            // DEV test: a data abort in the frame callback of GBA frame n
+        extern u32 gba_crash_at;
+        gba_crash_at = (u32)atoi(line + 8);
+    }
     else if (!strncmp(line, "SHOTS ", 6)) {
         static char sh[128];
         snprintf(sh, sizeof(sh), ",%s,", line + 6);

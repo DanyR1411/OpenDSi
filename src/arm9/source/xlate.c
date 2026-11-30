@@ -37,6 +37,7 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlnoselfc;                      // A/B XLNOSELFC: self-updating registers are not loop counters (old)
 u32 gba_xlnomovpc;                      // A/B XLNOMOVPC: Thumb MOV/ADD pc, Rm leave native code (old)
 u32 gba_xlnofwdstop;                    // A/B XLNOFWDSTOP: an unconditional forward branch's own target keeps the scan going (old)
 u32 gba_xlnovar;                        // A/B XLNOVAR: no saved translations of changing blocks (old)
@@ -79,6 +80,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnovar 0
 #define gba_xlnofwdstop 0
 #define gba_xlnomovpc 0
+#define gba_xlnoselfc 0
 #define gba_xlnomrs 1                  // v35 DSi: MRS native gave 62.8 fps vs 63.0 (IRQ handler not a cost): off
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -1190,7 +1192,43 @@ static bool tloop_has_counter(const u16 *src, int from, int to)
         // 0821d92a-0821d93c (bl, then a state compare): 41 k exits.
         if (top >= 0xF0 || top == 0xB4 || top == 0xB5 || top == 0x47) return true;
     }
-    return false;
+    if (gba_xlnoselfc) return false;
+    // v50: a register that updates itself (rd = rd op x: shifts, add/sub
+    // register, ALU ops) is progress too, unless the loop also loads it (a
+    // polling loop loads, masks and tests: ldr r0, [r1]; ands r0, r2). The
+    // shift-and-subtract division of agbcc-style libgcc, checksum and bit
+    // loops: before, they went to the interpreter (stress logic phase).
+    u32 loaded = 0, self = 0;
+    for (int i = from; i < to; i++) {
+        u16 op = src[i];
+        u32 rd = op & 7, rs = (op >> 3) & 7;
+        switch (op >> 11) {
+        case 0x00: case 0x01: case 0x02:                     // LSL/LSR/ASR #imm
+            if (rd == rs && ((op >> 6) & 31)) self |= 1u << rd;
+            break;
+        case 0x03:                                            // ADD/SUB register (imm3: above)
+            if (!(op & (1 << 10)) && (rd == rs || rd == ((op >> 6) & 7))) self |= 1u << rd;
+            break;
+        case 0x08:
+            if ((op >> 10) == 0x10) {                         // ALU: AND EOR LSL LSR ASR ADC SBC ROR TST NEG CMP CMN ORR MUL BIC MVN
+                u32 alu = (op >> 6) & 15;
+                if (alu != 8 && alu != 9 && alu != 10 && alu != 11 && alu != 15) self |= 1u << rd;
+            } else if ((op >> 8) == 0x44) {                   // ADD hi: rd += rm
+                u32 hd = (op & 7) | ((op >> 4) & 8);
+                if (hd < 8) self |= 1u << hd;
+            }
+            break;
+        case 0x09: loaded |= 1u << ((op >> 8) & 7); break;    // LDR pc-relative
+        case 0x0A: case 0x0B:
+            if (((op >> 9) & 7) >= 3) loaded |= 1u << rd;     // LDRSB LDR LDRH LDRB LDRSH (register offset)
+            break;
+        case 0x0D: case 0x0F: case 0x11: loaded |= 1u << rd; break;   // LDR / LDRB / LDRH immediate
+        case 0x13: loaded |= 1u << ((op >> 8) & 7); break;    // LDR sp-relative
+        case 0x19: loaded |= op & 0xFF; break;                // LDMIA
+        case 0x17: if ((op >> 8) == 0xBC || (op >> 8) == 0xBD) loaded |= op & 0xFF; break;   // POP
+        }
+    }
+    return (self & ~loaded & 0xFF) != 0;
 }
 
 // One Thumb instruction (or a BL pair) -> record. i = index in src.
@@ -1941,6 +1979,17 @@ static int rom_thumb(const gba_t *g, u32 pc, u16 *out, int max)
 // pages then: no page written since = the same code, no 108-byte compare
 // (v6 DSi samples: gba_m4a_at 1.1 %). jita_init forgets it.
 static u32 m4a_o, m4a_gen0, m4a_gen1;
+// v47: the MP2K checks (two per ARM IWRAM block entry) stop after the first
+// 600 frames of a run that found no MP2K mixer loop (Unbound, Monomyth: own
+// mixers; HBlank IRQ stress: 8 % of samples). The native loop gives the same
+// result as the interpreter, so a late mixer only loses speed. DEV XLM4AKEEP:
+// keep checking (old).
+u32 jita_m4a_on = 1, jita_m4a_found;
+#ifdef ODSI_DEV
+u32 gba_xlm4akeep;
+#else
+#define gba_xlm4akeep 0
+#endif
 #ifdef ODSI_DEV
 u32 gba_m4aold;                         // DEV M4AOLD: the old wrapper m4a_exec (C loop after the assembly)
 #endif
@@ -2856,6 +2905,10 @@ u32 jita_block_at(u32 h, u32 *start)
 // translated (and marked again if it still changes).
 GBA_NW void jita_smc_sweep(gba_t *g)
 {
+    if (!jita_m4a_found && !gba_xlm4akeep && jita_m4a_on) {   // v47: no MP2K mixer loop in this run
+        jita_m4a_on = 0;
+        TRAPLOG("GBA_M4A_OFF", "frame=%lu", (unsigned long)g->frames);
+    }
     if (!atab || !smc_marked) return;
     for (u32 i = 0; i < (1u << A_HASH_BITS); i++) {
         ablock_t *b = &atab[i];
@@ -3042,6 +3095,7 @@ __attribute__((optimize("Os"))) GBA_M4AFAST static bool m4a_try(gba_t *g, u32 *p
     if (avail <= used + 1 || left <= *tn + 1) return false;
     int at = m4a_head(g, *pc);
     if (!at) return false;
+    jita_m4a_found = 1;
 #ifdef ODSI_DEV
     if (gba_xlverify) return false;
 #endif
@@ -3087,7 +3141,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
     for (chain = 0; chain < 64; chain++) {
         u32 r = pc >> 24;
         if (r < 2 || r == 4 || r > 0xD || (r >= 5 && r <= 7)) { XE(1); break; }
-        if (__builtin_expect(gba_xlm4a && r == 3 && !t, 0) && m4a_try(g, &pc, key, chain, &tn, &tx, avail, left)) {
+        if (__builtin_expect(gba_xlm4a && jita_m4a_on && r == 3 && !t, 0) && m4a_try(g, &pc, key, chain, &tn, &tx, avail, left)) {
             link_slot = NULL;
             continue;
         }
@@ -3403,6 +3457,8 @@ bool jita_init(gba_t *g)
 #endif
     memset(exit_pc, 0, sizeof(exit_pc)); memset(exit_n, 0, sizeof(exit_n));
     m4a_o = 0;                                                // a new run: no known mixer loop
+    jita_m4a_on = 1;
+    jita_m4a_found = 0;
     tier_moved = 0; tier_resets = 0; tier_reset_frame = 0;
 #ifndef XLB_HOST
     if (gba_xltier) tier_init();

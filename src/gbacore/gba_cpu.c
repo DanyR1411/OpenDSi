@@ -35,7 +35,9 @@ static int bank_of(u32 mode)
     }
 }
 
-GBA_HOTREL void gba_set_mode(gba_t *g, u32 mode)
+// v51: NWRAM (was ITCM): the ITCM space goes to the translator stubs and the shared
+// Thumb entry/exit (v47-v50: stubs in main RAM, Lazarus 58.1 fps). Mode changes only.
+GBA_NW GBA_ARMFN __attribute__((noinline)) void gba_set_mode(gba_t *g, u32 mode)
 {
     g->brk = 1;
     u32 old = g->cpsr & 0x1F;

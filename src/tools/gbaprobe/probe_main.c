@@ -181,6 +181,27 @@ static void render_lines(gba_t *g, u16 *fb)
     *(u16 *)g->pal = save_bd;
 }
 
+// DMA bulk calls through the per-unit loop (gba_mem.c dma_fast): by kind.
+static struct { u32 s, d, count; u8 word, sctl, dctl; u64 n; } dslow[32];
+void gba_dbg_slow(u32 s, u32 d, u32 count, bool word, int sctl, int dctl)
+{
+    u32 key_s = s >> 24, key_d = d >> 24;
+    for (int i = 0; i < 32; i++) {
+        if (!dslow[i].n || ((dslow[i].s >> 24) == key_s && (dslow[i].d >> 24) == key_d && dslow[i].word == word &&
+                            dslow[i].sctl == sctl && dslow[i].dctl == dctl)) {
+            if (!dslow[i].n) { dslow[i].s = s; dslow[i].d = d; dslow[i].count = count; dslow[i].word = word; dslow[i].sctl = (u8)sctl; dslow[i].dctl = (u8)dctl; }
+            dslow[i].n += count;
+            return;
+        }
+    }
+}
+static void dslow_report(void)
+{
+    for (int i = 0; i < 32 && dslow[i].n; i++)
+        printf("DMA_SLOW src=%08x dst=%08x count=%u word=%u sctl=%u dctl=%u units=%llu\n", dslow[i].s, dslow[i].d, dslow[i].count,
+               dslow[i].word, dslow[i].sctl, dslow[i].dctl, (unsigned long long)dslow[i].n);
+}
+
 static u32 hash(const u8 *d, size_t n)
 {
     u32 h = 2166136261u;
@@ -480,6 +501,7 @@ int main(int argc, char **argv)
     { void gba_icsim_report(u32 frames); gba_icsim_report(csim_frames ? csim_frames : 1); }
 #endif
     if (getenv("M4A")) printf("M4A_STATS runs=%llu instructions=%llu\n", m4a_runs, m4a_ins);
+    dslow_report();
     if (getenv("SAVDUMP")) {                    // SAVDUMP=path: save memory at the end (test logs in SRAM)
         FILE *sf = fopen(getenv("SAVDUMP"), "wb");
         if (sf) { fwrite(g.sram, 1, GBA_SRAM_SIZE, sf); fclose(sf); }

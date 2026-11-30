@@ -950,8 +950,21 @@ GBA_NW static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, in
             u8 *sh = dh && (sa >> 24) < 0x08 ? plain_span(g, sa, sb, false, &vs) : NULL;
             bool overlap = sh && sh < dh + bytes && dh < sh + sb;
             if (dh && (sa >> 24) >= 0x08 && !overlap) sh = plain_span(g, sa, sb, true, &vs);
+            // A Game Pak source over 64 KB page boundaries (BeatBeast: 46 KB
+            // of tiles per frame from 086ee450): one copy per page (before:
+            // the per-unit loop, 38 % of the DSi time). Same bytes.
+            bool paged = false;
+            if (dh && !sh && ds && (sa >> 24) >= 0x08 && (sa & 0x01FFFFFF) + bytes <= g->rom_size) { sh = dh; paged = true; }
             if (dh && sh && !overlap) {
-                if (ds) memcpy(dh, sh, bytes);
+                if (paged) {
+                    u32 o = sa & 0x01FFFFFF;
+                    for (u32 done = 0; done < bytes; ) {
+                        u32 n = 0x10000 - ((o + done) & 0xFFFF);
+                        if (n > bytes - done) n = bytes - done;
+                        memcpy(dh + done, rom_at(g, o + done), n);
+                        done += n;
+                    }
+                } else if (ds) memcpy(dh, sh, bytes);
                 else if (word) { u32 v; memcpy(&v, sh, 4); for (u32 i = 0; i < count; i++) memcpy(dh + 4 * i, &v, 4); }
                 else { u16 v; memcpy(&v, sh, 2); for (u32 i = 0; i < count; i++) memcpy(dh + 2 * i, &v, 2); }
                 g->mem_writes += count * (word ? 3u : 1u);
@@ -963,6 +976,12 @@ GBA_NW static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, in
             }
         }
     }
+#if !defined(__NDS__)
+    {   // probe diagnostics: DMA bulk calls that take the per-unit loop
+        extern void gba_dbg_slow(u32 s, u32 d, u32 count, bool word, int sctl, int dctl);
+        gba_dbg_slow(s, d, count, word, sctl, dctl);
+    }
+#endif
     u32 sr = s >> 24, dr = d >> 24, smask = 0, dmask = 0;
     u8 *sp = (sr >= 8) ? NULL : sr == 6 ? g->vram : region(g, s, &smask);
     u8 *dp = dr == 6 ? g->vram : region(g, d, &dmask);

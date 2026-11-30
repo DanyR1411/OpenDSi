@@ -133,7 +133,20 @@ Deliver IRQs/events only between blocks (static per-block cycle count, no
 careful variants, no budget declines). Expected: interpreter and dispatcher
 shares fall (after-break re-entry, careful replays).
 
-### M4. GBA IWRAM at host 0x03000000 (DSi shared WRAM to the ARM9), MPU
+### M4 FINDING (2026-11-30): not feasible as written
+- The ARM7 program runs from the shared WRAM (.text at 0x037F8000, WRAMCNT = 3)
+  and its .twl part sits at 0x03000000 (ARM7 NWRAM window): no free 32 KB
+  there without moving the ARM7 program (Wi-Fi/SD risk).
+- A no-check native access needs the MPU to trap wrong guesses, but
+  translated code must reach main RAM itself (gba_t, the code arena, GBA
+  EWRAM): the 8-region MPU cannot separate them (no privilege split).
+- With a check kept, M2a measured no gain. So memory access stays ~10 host
+  instructions; the next gains are in M3 (events, declines, re-entry).
+Data for M3 (DSi XLPROF, v70c-era): runs declined because the block's worst
+cost exceeds the time to the next event: AW2 315k of 1.15M runs (27 %), GS2
+227k of 2.09M (11 %); each decline = interpretation up to the event.
+
+### M4 (old text). GBA IWRAM at host 0x03000000 (DSi shared WRAM to the ARM9), MPU
 Loads/stores with a guessed IWRAM region become one host instruction;
 the MPU traps the rest. Measure the abort cost first. Check the ARM7's use
 of shared WRAM (BlocksDS default WRAMCNT) before taking it.

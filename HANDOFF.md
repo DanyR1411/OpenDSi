@@ -1,5 +1,33 @@
 # OpenDSi handoff (2026-11-30, branch `timing`)
 
+## Latest (2026-11-30 night): v46-v63, homebrew sweep
+- main = v53 (DSi all EXACT: Lazarus 64.6, FireRed 72.9, Radical Red 70.9,
+  FRLG+ 90.0, Unbound 44.2, Monomyth 37.8). timing HEAD = v63 (not yet
+  DSi-tested beyond v53; melonDS: v55 4 games EXACT; v61 check running).
+- Test policy (user): DSi first; melonDS only for crash-risk changes.
+- Volume: /OpenDSi/volume.cfg (VOLUME n autorun); the DSi is set to 5 %.
+- Homebrew sweep (TEST_ROMS/public/homebrew, 17 ROMs, 1800 frames, v53):
+  all EXACT; 10 at full speed; slow: Attack on Voxelburg 11.3 (mode 4 +
+  DISPSTAT polling), Galactic Quest 16.1 (ARM IWRAM: dispatcher), Skyland
+  27.1 / MeteoRain 28.0 / BlindJump 29.8 (timer IRQs 40-73 per frame),
+  BeatBeast 31.3 (ROM DMA over page boundaries), Apotris 39.9 (HBlank DMA
+  backdrop, conditional LDM/STM memcpy). TEST_LOG has the table.
+- v55 store loops end ARM RAM blocks (self-patching mixers); v56 per-line
+  backdrop; v57 VBlank polling skip (reference change, exact); v58 paged DMA
+  bulk copy; v59 MRS on; v60 bitmap modes on DS hardware; v61 ARM RAM block
+  links; v62 native MSR SPSR; v63 conditional LDM/STM. DEV A/B switches:
+  XLNOLOOPSTOP, XLNOALINK, XLNOMSRS, XLNOCONDM; probe NOVBLSKIP.
+- ITCM: __itcm_end must stay <= ~0x01006b20 (stubs 1,327 words, climit =
+  words - 8) and <= ~0x01006a40 for the Thumb entry/exit too. v61 moved the
+  link body to NWRAM (xl_link): __itcm_end 0x01006a18.
+- Not exact, do not do: lazy HBlank DMA (dma_time sets t_nseq). ARM code in
+  ROM with prefetch on: the translator's credit model is per unit, the
+  interpreter's per halfword (only exact with prefetch off).
+- Crash handler (v49+): body on a 16 KB main-RAM stack; one record with CODE
+  lines, then restart (melonDS: Unlaunch menu). DEV CRASHAT n.
+- zsh pitfall: "$VAR:u..." is a modifier; write ${VAR}. pgrep -f matches the
+  waiting shell itself when its text contains the pattern.
+
 ## Latest (2026-11-30): romhack workloads, v45
 - HEAD release = v45 (Thumb `mov/add pc, rm` translated: switch tables).
   melonDS: all 7 games EXACT, Radical Red 1500 EXACT, FRLG+ 8600 EXACT.

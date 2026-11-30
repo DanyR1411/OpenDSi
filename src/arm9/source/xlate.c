@@ -3449,6 +3449,19 @@ __attribute__((long_call, noinline)) static void stubs_rebuild(gba_t *g)
         tx_itcm = !ovf;
     }
     itcm_stub_end = ovf ? 0 : cn;
+    static bool map_logged;             // stub entry offsets (bytes from the stub base), once per boot: pc buckets -> stub kinds
+    if (!ovf && !map_logged) {
+        map_logged = true;
+#define SO(p) ((p) ? (unsigned long)(((const u32 *)(p) - itcm_base) * 4) : 0ul)
+        TRAPLOG("GBA_STUBMAP", "base=%08lx tseg=%lx ld0=%lx/%lx/%lx st0=%lx/%lx/%lx r0=%lx/%lx ld1=%lx/%lx/%lx st1=%lx/%lx/%lx r1=%lx/%lx ldf=%lx stfe=%lx ldp=%lx tx=%lx end=%lx",
+                (unsigned long)(uintptr_t)itcm_base, SO(tseg_stub),
+                SO(stub_ld[0][0]), SO(stub_ld[0][1]), SO(stub_ld[0][3]), SO(stub_st[0][0]), SO(stub_st[0][1]), SO(stub_st[0][3]),
+                SO(rstub[0]), SO(rstub_ld[0]),
+                SO(stub_ld[1][0]), SO(stub_ld[1][1]), SO(stub_ld[1][3]), SO(stub_st[1][0]), SO(stub_st[1][1]), SO(stub_st[1][3]),
+                SO(rstub[1]), SO(rstub_ld[1]), SO(stub_ldf[0][0]), SO(stub_st0[0]), SO(stub_ldp[0][0]),
+                tx_itcm ? SO(tx_entry) : 0ul, (unsigned long)cn * 4);
+#undef SO
+    }
     drain_wb();
     jita_stub_lo = ovf ? 0 : (u32)(uintptr_t)itcm_base; jita_stub_hi = ovf ? 0 : (u32)(uintptr_t)(itcm_base + cn);
 }

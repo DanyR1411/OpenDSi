@@ -1,6 +1,28 @@
-# OpenDSi handoff (2026-11-30, branch `timing`)
+# OpenDSi handoff (2026-11-30 day, branch `timing`)
 
-## Latest (2026-11-30 night): v46-v63, homebrew sweep
+## Latest (2026-11-30 day): v64-v70
+- main = v67 (release = v66). timing HEAD = v69b (DSi EXACT: Lazarus 65.6,
+  FireRed 73.0, Monomyth 44.1, BlindJump 37.6, Unbound 47.2; stress calls
+  18.2, HBlank IRQ 21.0). v70 (built, DSi check queued): WAITCNT writes that
+  change only the SRAM wait bits keep the translations (same t_epoch).
+- v68/v69: state and mode switches stay native. ARM BX / MOV pc -> the
+  block's epi_dyn -> atx_dyn (refill, to Thumb: CPSR T). MSR CPSR -> call
+  gba_msr_cpsr, exit to pc + 4. Thumb BX to ARM -> bl ttx_arm + epilogue.
+  A tagged next pc (bit 0) tells xlate_enter: xl_cpsr_changed sets brk and
+  t; the chain stops when an IRQ can be taken. jit_resume restarts the outer
+  loop when native code set brk. DEV A/B: XLNOASTATE.
+- PITFALL: gba_t fields past 4 KB (brk at ~7.8 KB) cannot be ARM 12-bit
+  load/store immediates (v69 did that: silent DIFF). New offsets used in
+  emitted code need the _Static_assert next to the OFF_ defines.
+- Still interpreted: the BIOS IRQ stub (0x18/0x128/0x138), linker veneers
+  (Thumb `bx pc` + ARM code in ROM: ARM-in-ROM with prefetch is not exact
+  in the translator's model), ARM division code in ROM (BlindJump).
+- Real limit for ITCM end: tx fits while cn(stubs 1,327) + 40 < words - 8,
+  i.e. __itcm_end <= ~0x01006a80 (v69: 0x01006a50).
+- DEV screenshots capture into bank C (bank D holds the bitmap modes).
+- xlbench/dump.sh works again (ROM, frames, pc -> emitted code listing).
+
+## Earlier (2026-11-30 night): v46-v63, homebrew sweep
 - main = v53 (DSi all EXACT: Lazarus 64.6, FireRed 72.9, Radical Red 70.9,
   FRLG+ 90.0, Unbound 44.2, Monomyth 37.8). timing HEAD = v63 (not yet
   DSi-tested beyond v53; melonDS: v55 4 games EXACT; v61 check running).

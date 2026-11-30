@@ -953,3 +953,20 @@ Monomyth IPROF (v66, MRS on, frames 1000-3000): 837 interpreted instructions per
 BlindJump DEV counters: the libgba IntrMain blocks are entered ~64 times per frame; refused in release: bx r2 (030000bc), mov pc, lr to the BIOS (030000e8), msr cpsr_fc (030000ac, 030000d8); Thumb bx pc veneers into ARM division code in ROM (08049db5 etc.).
 DSi screenshots: the bitmap-mode picture was missing only in the screenshot (the capture used bank D, which holds the bitmap); captures now use bank C. Attack on Voxelburg mode 4 on the DS hardware: correct title screen.
 main fast-forwarded to v67 (release = v66).
+
+## 2026-11-30 day: v68-v70b (DSi, all EXACT)
+| Test | v65 | v69b | v70b |
+|---|---|---|---|
+| Lazarus 12000 | 63.7 (60 fps 76 %) | 65.6 (82 %) | 65.4 (83 %) |
+| FireRed bench | 72.0 | 73.0 | 73.0 |
+| Monomyth 12000 | 40.3 | 44.1 | - |
+| Unbound 12000 | 46.9 | 47.2 | - |
+| BlindJump 1800 | 33.7 | 37.6 | - |
+| Attack on Voxelburg / BeatBeast / Apotris | 30.5 / 47.7 / 38.8 | 31.3 / 48.2 / 39.5 | - |
+| MeteoRain / Skyland | 32.2 / 28.0 | 35.6 / 29.2 | - |
+| Galactic Quest 1800 | 23.6 | ARM7 stop (see below) | 23.8 |
+| Stress calls / HBlank IRQ / Flash | 14.8 / 17.5 / 8.4 | 18.2 / 21.0 / 9.7 | 18.1 / 21.0 / 10.4 |
+
+v69: native ARM BX / MOV pc / MSR CPSR and Thumb BX to ARM (IRQ handler paths of libgba and the decomp IntrMain). v69 first wrote g->brk through an ARM 12-bit immediate (brk is at ~7.8 KB): melonDS DIFF on 3 games; v69b sets brk in C (xl_cpsr_changed), compile-time checks for the offsets. v70: a WAITCNT write that changes only the SRAM wait bits keeps the translations.
+
+ARM7 stop (red bottom screen, 2026-11-30 10:34, v69b, Galactic Quest): the run log ends at GBA_RUN_BEGIN (no audio start line, no frame line), no crash record (the ARM9 watchdog paints red when the ARM7 heartbeat stops; SD and restart go through the ARM7). melonDS: the same build runs Galactic Quest 600 EXACT. Same point as the earlier "ev3" hang (after the audio start). Likely cause: enableSound() (two SPI transactions to the power chip) ran in the ARM7 FIFO IRQ at the first SND_START / PSG command, while the VBlank IRQ reads the touch screen over SPI. Fix (v70b): enableSound() once at ARM7 start, before the VBlank IRQ is on. v70b: Galactic Quest 1800 EXACT on the DSi (one run; the hang was random).

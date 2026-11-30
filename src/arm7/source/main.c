@@ -171,6 +171,14 @@ int main(void)
 
     setExceptionHandler(arm7_exception_handler);
 
+    // Sound power on here, once, before the VBlank IRQ (touch reads over SPI)
+    // is on: enableSound() talks to the power chip over SPI. In the FIFO
+    // handler (IRQ context, first SND_START / PSG) it could meet the VBlank
+    // IRQ's touch read on the same bus: the ARM7 stopped at a game's audio
+    // start (red bottom screen; Galactic Quest 2026-11-30, the "ev3" hang).
+    enableSound();
+    sound_on = true;
+
     fifoSetValue32Handler(ODSI_FIFO, odsi_fifo_handler, NULL);
 
     initClockIRQTimer(LIBNDS_DEFAULT_TIMER_RTC);

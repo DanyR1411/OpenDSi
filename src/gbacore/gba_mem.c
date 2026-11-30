@@ -744,8 +744,15 @@ GBA_NW GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
         // same value changes nothing (and keeps the translated code, which
         // a new t_epoch throws away). The Flash save library writes the
         // same value twice per sector: 64 times in Lazarus' save.
+        // v70: SRAM wait bits only (Flash libraries switch them per access):
+        // the translated code does not contain SRAM costs (xl_io reads the
+        // tables at run time), so the translations stay (same t_epoch).
         IO16(g, off) = v & 0x5FFF;
-        if ((v & 0x5FFF) != old) gba_timing_update(g);
+        if ((v & 0x5FFF) != old) {
+            u8 e = g->t_epoch;
+            gba_timing_update(g);
+            if (!((v ^ old) & 0x5FFC)) g->t_epoch = e;
+        }
         return;
     case 0x0A0: case 0x0A2: snd_push(g, 0, v); return;              // FIFO A
     case 0x0A4: case 0x0A6: snd_push(g, 1, v); return;              // FIFO B

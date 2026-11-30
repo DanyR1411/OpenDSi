@@ -128,7 +128,32 @@ M2a RESULT (v81): no gain, reverted (see TEST_LOG): the check moved, the cost st
 - M2b: KEYINPUT fast path in odsi_xl_io (AW2: 5.04 M of 5.6 M I/O calls),
   then the next top I/O addresses (DEV hit table in xlate.c).
 
-### M3. Events at block boundaries (verification changes, see above)
+### M3 DESIGN (2026-11-30): events at taken branches (keeps DSi = Mac bit-exact)
+Model rule (interpreter and translator alike): a due event (next_event
+reached: lines, timers, DMA, frame end, IRQ raise) is processed only
+(a) after a taken branch / pc write (the interpreter's thumb_done and the
+ARM loop's npc != pc + 4 path), (b) at an I/O access that syncs (as now),
+(c) in halt / SWI. Sequential instructions no longer check (the Thumb tail's
+`--bud <= 0 -> loop_sync` and the ARM loop's per-instruction check go).
+Events are late by at most one straight-line run.
+Translator, to stay equal:
+- B1: every xl_io_do fast path (VCOUNT, KEYINPUT, DISPCNT, IRQ-register,
+  DMA-address, BG-register stores, SRAM) and the M2b KEYINPUT routine: if
+  an event is due at this access (tick_pending + pending >= next_event) ->
+  miss (the interpreter runs the access, its sync processes the event).
+- B2: a block runs when the event is not due at entry (no maxc > lim
+  decline, no careful variants); keep the instruction limit `left`.
+- B3: a budget check at every internal taken branch target (backward
+  labels already have one; add forward targets): due -> exit at the target.
+- B4: dispatcher: after a taken-branch exit stop when due; after a
+  fall-through exit (block size limit) go on (the interpreter would too).
+  Linked entries: the same check.
+- B5: label/budget checks test "due" (used >= avail), not "room for the
+  next segment".
+Order: A (interpreter rule; makerefs; every test reaches frame_limit on the
+Mac), then B1-B5, XLVERIFY on melonDS (cycles too), melonDS set, DSi bench.
+
+### M3 (old text). Events at block boundaries (verification changes, see above)
 Deliver IRQs/events only between blocks (static per-block cycle count, no
 careful variants, no budget declines). Expected: interpreter and dispatcher
 shares fall (after-break re-entry, careful replays).

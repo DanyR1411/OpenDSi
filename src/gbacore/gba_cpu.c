@@ -863,6 +863,60 @@ static bool spin_timer(gba_t *g, u32 npc, u64 max_instructions)
     return true;
 }
 
+// VBlank wait by polling (Thumb): ldrh rd,[rb,#i]; tst rd,rm (or rm,rd);
+// beq/bne back to the ldrh, rb + i = DISPSTAT, rm = 1 (the VBlank flag).
+// The general skip stops at every HBlank bit change (two per line, the
+// read value changes); here each pass sees the same flag until the flag
+// flips at line 160 / 227. Same rule as spin_timer: the measured pass
+// changed nothing but its one read (epoch + 1), every skipped pass costs
+// the same, one real pass remains before the flip and before the next
+// event (it overwrites rd and the flags). Attack on Voxelburg: 60 % of its
+// instructions are this wait.
+u32 gba_spin_novbl;                     // A/B: VBlank polling loops use the general skip only (old)
+u32 gba_vbl_dist(gba_t *g, bool set);   // gba_mem.c
+static bool spin_vblank(gba_t *g, u32 npc, u64 max_instructions)
+{
+    if (!(g->cpsr & F_T) || gba_spin_novbl) return false;
+    u32 op = rd16(g, npc, npc);
+    if ((op & 0xF800) != 0x8800) return false;              // LDRH rd, [rb, #imm]
+    u32 rd = op & 7, rb = (op >> 3) & 7;
+    u32 ts = rd16(g, npc, npc + 2), br = rd16(g, npc, npc + 4);
+    if ((ts & 0xFFC0) != 0x4200 || (br != 0xD0FC && br != 0xD1FC)) return false;   // TST; BEQ/BNE to the LDRH
+    u32 t1 = ts & 7, t2 = (ts >> 3) & 7, rm;
+    if (t1 == rd && t2 != rd) rm = t2;
+    else if (t2 == rd && t1 != rd) rm = t1;
+    else return false;
+    if (rd == rb || rm == rb) return false;
+    if (g->r[rb] + ((op >> 6) & 31) * 2 != 0x04000004 || g->r[rm] != 1) return false;
+    bool one = g->spin_pc == npc && g->instructions - g->spin_ins == 3 &&
+               g->epoch - g->spin_epoch == 1 && g->mem_writes == g->spin_writes;
+    u32 C = (u32)(g->cycles - g->spin_cycles);
+    g->spin_pc = npc;                                        // next pass: measured from here
+    g->spin_epoch = g->epoch;
+    g->spin_writes = g->mem_writes;
+    g->spin_cycles = g->cycles;
+    g->spin_ins = g->instructions;
+    u32 t_exit = gba_vbl_dist(g, br == 0xD0FC);              // BEQ: loops while the flag is 0
+    if (!one || !C || !t_exit) return true;
+    u32 p = g->tick_pending;
+    if (p + 1 >= t_exit || p + 2 * C >= g->next_event) return true;
+    u32 k = (t_exit - 1 - p) / C;                            // pass k reads before p + k*C < t_exit
+    u32 ke = (g->next_event - 1 - p) / C - 1;                // one real pass left before the event
+    if (ke < k) k = ke;
+    u64 room = max_instructions - g->instructions;
+    if ((u64)(k + 1) * 3 >= room) k = room > 6 ? (u32)((room - 1) / 3) - 1 : 0;
+    if (!k) return true;
+    if (g->on_trace) g->on_trace(g->ctx, 2, npc, k, C);
+    g->cycles += (u64)k * C;
+    g->instructions += (u64)k * 3;
+    g->tick_pending += k * C;
+    g->spin_skipped += (u64)k * 3;
+    g->spin_cycles = g->cycles;
+    g->spin_ins = g->instructions;
+    g->brk = 1;                                              // 'left' is stale now
+    return true;
+}
+
 // Spin-loop skip (called on a short backward branch). A loop that came back
 // to the same target with the same registers and flags, no write and no
 // event in between, repeats identically until the next event: add whole
@@ -871,6 +925,7 @@ GBA_NW GBA_WARM static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
 {
     gba_fold(g);
     if (spin_timer(g, npc, max_instructions)) return;
+    if (spin_vblank(g, npc, max_instructions)) return;
     bool same = npc == g->spin_pc && g->epoch == g->spin_epoch &&
                 g->mem_writes == g->spin_writes && cpsr_full(g) == g->spin_cpsr;
     for (int i = 0; i < 15 && same; i++)

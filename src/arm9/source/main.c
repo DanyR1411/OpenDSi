@@ -337,6 +337,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlm4akeep;
         gba_xlm4akeep = 1;
     }
+    else if (!strcmp(line, "XLNOLOOPSTOP")) {            // A/B: ARM RAM store loops do not end the block (old)
+        extern u32 gba_xlnoloopstop;
+        gba_xlnoloopstop = 1;
+    }
     else if (!strcmp(line, "XLNOSELFC")) {               // A/B: self-updating registers are not loop counters (old)
         extern u32 gba_xlnoselfc;
         gba_xlnoselfc = 1;

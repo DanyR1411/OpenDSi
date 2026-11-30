@@ -138,8 +138,10 @@ static void render_lines(gba_t *g, u16 *fb)
     const u32 *e = gba_lnlog;
     u8 save[0x58];
     memcpy(save, g->io, 0x58);
-    u16 cur[0x2C];
+    u16 save_bd = *(const u16 *)g->pal;
+    u16 cur[0x2D];                                  // [0x2C]: backdrop color (log offset 0x58)
     for (u32 i = 0; i < 0x2C; i++) cur[i] = IO16(g, i * 2);
+    cur[0x2C] = save_bd;
     for (int i = (int)n - 2; i >= 0; i -= 2) cur[((e[i] >> 16) & 0xFF) >> 1] = (u16)e[i + 1];
     s32 rx[2], ry[2];
     for (int b = 0; b < 2; b++) {
@@ -171,10 +173,12 @@ static void render_lines(gba_t *g, u16 *fb)
             IO16(g, o + 8) = (u16)x0; IO16(g, o + 10) = (u16)((u32)x0 >> 16 & 0x0FFF);
             IO16(g, o + 12) = (u16)y0; IO16(g, o + 14) = (u16)((u32)y0 >> 16 & 0x0FFF);
         }
+        *(u16 *)g->pal = cur[0x2C];
         gba_render(g, tmp, 240, 0);
         memcpy(fb + y * 240, tmp + y * 240, 240 * 2);
     }
     memcpy(g->io, save, 0x58);
+    *(u16 *)g->pal = save_bd;
 }
 
 static u32 hash(const u8 *d, size_t n)
@@ -446,6 +450,7 @@ int main(int argc, char **argv)
         if (getenv("EVNOCACHE")) gba_evcache_off = 1;    // next event always computed in full
         extern u32 gba_spin_notimer;
         if (getenv("NOTSKIP")) gba_spin_notimer = 1;     // timer delay loops: every pass
+        if (getenv("NOVBLSKIP")) { extern u32 gba_spin_novbl; gba_spin_novbl = 1; }   // VBlank polling: general skip only
         if (getenv("M4A")) { g.jit_arm = m4a_jit; g.xl_thr = 2; }
         if (getenv("EVCHECK")) gba_evcache_check = 1;    // cached next event compared with the full computation
     }

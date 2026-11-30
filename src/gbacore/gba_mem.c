@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "gba.h"
+extern u32 gba_hbpal;                   // per-line backdrop log (see lnlog_hbpal)
+static void lnlog_hbpal(gba_t *g, bool pre);
 #include "gba_timing.h"
 
 #if defined(ARM9) && defined(__NDS__)
@@ -180,6 +182,10 @@ static void dma_trigger(gba_t *g, int timing)
 
 static void dma_control_write(gba_t *g, int n, u16 old, u16 v)
 {
+    // Per-line backdrop log (frontend): an HBlank DMA into palette RAM.
+    // Set on enable, never cleared in the run (a stale flag only costs a
+    // compare per line).
+    if ((v & 0x8000) && ((v >> 12) & 3) == 2 && ((*(const u32a *)&g->io[0xB4 + 12 * n] >> 24) & 0xF) == 5) gba_hbpal = 1;
     if ((v & 0x8000) && !(old & 0x8000)) {                  // enable edge: latch
         u32 sad, dad;
         sad = *(const u32a *)&g->io[0xB0 + 12 * n];
@@ -306,8 +312,11 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
             g->epoch++;
             if (*stat & 0x10)
                 irq_raise(g, 1);
-            if (g->vcount < 160)
+            if (g->vcount < 160) {
+                if (gba_hbpal && gba_lnlog) lnlog_hbpal(g, true);    // per-line backdrop (frontend)
                 dma_trigger(g, 2);
+                if (gba_hbpal && gba_lnlog) lnlog_hbpal(g, false);
+            }
         }
         if (g->line_cycle < CYC_LINE)
             break;
@@ -361,6 +370,20 @@ GBA_HOTREL u32 gba_obs_dist(gba_t *g)
         if (t < d) d = (u32)t;
     }
     return d ? d : 1;
+}
+
+// Cycles after the last sync until the DISPSTAT VBlank flag becomes 'set'
+// (set at the start of line 160, clear at the start of line 227); 0: it
+// already has that value.
+GBA_NW u32 gba_vbl_dist(gba_t *g, bool set)
+{
+    u32 v = g->vcount, lc = g->line_cycle;
+    bool now = IO16(g, 0x004) & 1;
+    if (now == set) return 0;
+    u32 target = set ? 160 : 227;
+    u32 n = target + LINES - v - 1;                         // line ends after the current one, mod LINES
+    if (n >= LINES) n -= LINES;
+    return (CYC_LINE - lc) + n * CYC_LINE;
 }
 
 // Cycles to the next line end, or to the next HBlank start too. A loop that
@@ -660,6 +683,21 @@ GBA_NW GBA_ARMFN __attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 
 }
 
 u32 *gba_lnlog, gba_lnlog_n, gba_lnlog_max;   // per-line display effects (gba.h)
+// Backdrop color (palette entry 0) changed by an HBlank DMA: logged as
+// offset 0x58 (after the display registers) when it differs after the
+// line's DMAs. pre: remember the value; post: log a change.
+u32 gba_hbpal;
+GBA_NW __attribute__((noinline)) static void lnlog_hbpal(gba_t *g, bool pre)
+{
+    static u16 before;
+    u16 v = *(const u16a *)&g->pal[0];
+    if (pre) { before = v; return; }
+    if (v != before && gba_lnlog_n + 2 <= gba_lnlog_max) {
+        gba_lnlog[gba_lnlog_n] = (u32)g->vcount << 24 | 0x58u << 16 | v;
+        gba_lnlog[gba_lnlog_n + 1] = before;
+        gba_lnlog_n += 2;
+    }
+}
 // The same log for DMA into display registers (gba_write16/32 fast path:
 // HBlank DMA), before the write: n halfwords from off.
 GBA_NW __attribute__((noinline)) static void lnlog_dma(gba_t *g, u32 off, u32 v, int n)

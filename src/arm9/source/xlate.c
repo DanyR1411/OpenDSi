@@ -37,6 +37,7 @@ u32 gba_xlcareful, gba_xltseginl, gba_xlnocareful, gba_xlnowg, gba_xlwgcheck, xl
 u32 gba_xltxarena;                      // A/B XLTXARENA: the shared Thumb entry/exit in the arena (old)
 u32 gba_xlnoiox;                        // A/B XLNOIOX: VCOUNT loads and DMA address stores leave native code (old)
 u32 gba_xlnodt;                         // A/B XLNODT: no shared table for dynamic exits (old)
+u32 gba_xlnoloopstop;                   // A/B XLNOLOOPSTOP: ARM RAM store loops do not end the block (old)
 u32 gba_xlnoselfc;                      // A/B XLNOSELFC: self-updating registers are not loop counters (old)
 u32 gba_xlnomovpc;                      // A/B XLNOMOVPC: Thumb MOV/ADD pc, Rm leave native code (old)
 u32 gba_xlnofwdstop;                    // A/B XLNOFWDSTOP: an unconditional forward branch's own target keeps the scan going (old)
@@ -81,6 +82,7 @@ u32 gba_xlnolink, gba_xlnotime, gba_xlramchain, gba_xlnodyn, gba_xlnoloopw, gba_
 #define gba_xlnofwdstop 0
 #define gba_xlnomovpc 0
 #define gba_xlnoselfc 0
+#define gba_xlnoloopstop 0
 #define gba_xlnomrs 1                  // v35 DSi: MRS native gave 62.8 fps vs 63.0 (IRQ handler not a cost): off
 #define gba_xlnopend 1                  // release: off (DSi with the tier: 56.1 fps with it, 56.9 without; TEST_LOG "DSi results 2026-11-29")
 #endif
@@ -2048,6 +2050,23 @@ GBA_NW static int scan(const gba_t *g, u32 start, bool thumb, bool rom, const vo
             if (maxfwd <= r->pc) break;
         }
         if (k == K_B && r->aux > r->pc && r->aux > maxfwd && !(term && !gba_xlnofwdstop)) maxfwd = r->aux;
+        // v55: an ARM RAM loop that stores ends the block at its back edge.
+        // Self-patching mixers (Monomyth 03001b8c, Unbound 030061e4: ipatix-
+        // style) store new instruction words into the code just after their
+        // patch loop; in one block with it, every store left the block, the
+        // interpreter ran the loop, and each half-patched state was a new
+        // source (retranslations, then the interpreter for good). Alone, the
+        // loop runs natively and the mixer block sees only finished patches.
+        if (!thumb && !rom && k == K_B && r->aux <= r->pc && r->aux >= start && !gba_xlnoloopstop) {
+            bool st = false;
+            for (int q = (int)((r->aux - start) / 4); q < nr && !st; q++) {
+                u32 o = rec[q].op;
+                u8 kq = rec[q].kind;                          // as has_store (xtranslate)
+                if (((kq == K_LDST || kq == K_HALF) && !(o & (1u << 20))) || kq == K_PUSH || kq == K_STM ||
+                    (kq == K_AMULTI && !(o & (1u << 20)))) st = true;
+            }
+            if (st) break;
+        }
     }
     return nr;
 }

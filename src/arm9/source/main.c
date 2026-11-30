@@ -367,8 +367,6 @@ static void autorun_one(const char *line)
         play_wifi_off = true;
     else if (!strcmp(line, "WIFIOFF OFF"))
         play_wifi_off = false;
-    else if (!strcmp(line, "AFTERRUN REBOOT"))          // test runs: restart after GBAPROBE (no radio rejoin)
-        afterrun_reboot = true;
     else if (!strcmp(line, "XLNOTIME")) {
         extern u32 gba_xlnotime;
         gba_xlnotime = 1;
@@ -669,6 +667,8 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "JITA ON"))
         gba_jita_on = true;
 #endif
+    else if (!strcmp(line, "AFTERRUN REBOOT"))          // test runs: restart after GBAPROBE (no radio rejoin); release too
+        afterrun_reboot = true;
     else if (!strncmp(line, "VOLUME ", 7)) {             // sound volume in percent (saved: /OpenDSi/volume.cfg)
         volume_set((u32)atoi(line + 7), true);
     }

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/img/opendsi_cards3.svg" alt="GBA and DS games and romhacks; fast native ARM translator; light, no bloat; free and open" width="100%">
+  <img src="docs/img/opendsi_cards4.svg" alt="GBA and DS games and romhacks; fast native ARM translator; light, no bloat; free and open; science-backed" width="100%">
 </p>
 
 ## What is OpenDSi?
@@ -14,6 +14,7 @@ as efficiently as possible.** Put your games on the SD card, pick one, and play.
 - **Minimal and light.** No themes, no extras, no bloat. Every byte and every millisecond goes to the game.
 - **Fast.** A custom translator turns game code into native ARM code for the DSi's processor. Big fan-made romhacks included.
 - **Open.** Free, open source, and written from scratch.
+- **Science-backed.** The translator is built on the latest research papers on ARM code translation ([reading list](RESEARCH_PAPERS/research.md)).
 
 The DSi has no slot for GBA games, so OpenDSi plays them in software. Your progress is saved on the SD card.
 

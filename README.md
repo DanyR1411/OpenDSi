@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/img/opendsi_banner3.svg" alt="OpenDSi: Your DSi, Modernized. Minimal, fast, light, open source." width="100%">
+  <img src="docs/img/opendsi_banner4.svg" alt="OpenDSi. Your DSi, Modernized. Minimal, fast, light, open source." width="100%">
 </p>
 
 <p align="center">

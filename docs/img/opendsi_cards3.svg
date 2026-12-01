@@ -9,7 +9,7 @@
   <circle cx="482" cy="66" r="36" fill="#31B1D5"/>
   <polygon points="487,45 469,69 481,69 476,87 495,62 483,62" fill="#FFFFFF"/>
   <text x="482" y="148" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#3D3D3D">Fast</text>
-  <text x="482" y="184" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#5B6E74">Our own translator runs</text>
+  <text x="482" y="184" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#5B6E74">Custom translator runs</text>
   <text x="482" y="210" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#5B6E74">games as native ARM code.</text>
   <rect x="652" y="6" width="292" height="238" rx="22" fill="#F5FCFE" stroke="#CAEDF3" stroke-width="2.5"/>
   <circle cx="798" cy="66" r="36" fill="#31B1D5"/>

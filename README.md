@@ -65,3 +65,7 @@ GBA progress is saved next to the game as a `.sav` file.
 ```sh
 source env.sh
 cd src && make        # makes OpenDSi.nds
+```
+
+**Clean-room:** our own code, no code from GBARunner2/3, TWiLight Menu++, nds-bootstrap, hiyaCFW, mGBA or other emulators.
+BlocksDS provides the SD, FAT and Wi-Fi drivers. Design: [ARCHITECTURE.md](ARCHITECTURE.md) · Plan: [PLAN_MAGIC.md](PLAN_MAGIC.md) · Measurements: [TEST_LOG.md](TEST_LOG.md)

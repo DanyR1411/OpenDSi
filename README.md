@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/img/banner.svg" alt="OpenDSi: play Game Boy Advance and Nintendo DS games on your DSi" width="100%">
+  <img src="docs/img/opendsi_banner.svg" alt="OpenDSi: play Game Boy Advance and Nintendo DS games on your DSi" width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/img/features.svg" alt="GBA and DS, fast, light with no bloat, free and open" width="100%">
+  <img src="docs/img/opendsi_features.svg" alt="GBA and DS, fast, light with no bloat, free and open" width="100%">
 </p>
 
 ## What is OpenDSi?

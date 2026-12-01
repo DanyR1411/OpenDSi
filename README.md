@@ -1,21 +1,29 @@
 <p align="center">
-  <img src="docs/img/banner.svg" alt="OpenDSi: play Game Boy Advance games on your Nintendo DSi" width="100%">
+  <img src="docs/img/banner.svg" alt="OpenDSi: play Game Boy Advance and Nintendo DS games on your DSi" width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/img/features.svg" alt="Smooth play, romhacks too, keeps your saves, free and open" width="100%">
+  <img src="docs/img/features.svg" alt="GBA and DS, fast, light with no bloat, free and open" width="100%">
 </p>
 
 ## What is OpenDSi?
 
-The Nintendo DSi has no slot for Game Boy Advance games. **OpenDSi adds that ability in software.**
-Put your GBA games on the DSi's SD card, choose one from the list, and play.
+OpenDSi is a small, fast loader for the Nintendo DSi with **one job: play Game Boy Advance and Nintendo DS games
+as efficiently as possible.** Put your games on the SD card, pick one, and play.
 
-Our goal is simple: **every GBA game and romhack should play smoothly, at a steady 60 frames per second.**
+- **Minimal and light.** No themes, no extras, no bloat. Every byte and every millisecond goes to the game.
+- **Fast.** The goal is a steady 60 frames per second in every game, including big fan-made romhacks.
+- **Open.** Free, open source, and written from scratch.
+
+The DSi has no slot for GBA games, so OpenDSi plays them in software. Your progress is saved on the SD card.
 
 ## How well does it run?
 
 Tested on a real DSi. Anything at 60 fps or more plays at full speed.
+
+**Nintendo DS:** homebrew `.nds` games start and run ✅. Commercial DS games: 🛠️ in progress.
+
+**Game Boy Advance:**
 
 | Game | Speed | |
 |---|---|---|
@@ -32,10 +40,10 @@ OpenDSi is still in development. It gets faster every week.
 ## Get started
 
 1. Copy the `dist/sd/` folder to your DSi's SD card.
-2. Put your own `.gba` game files in `/roms/gba/`.
-3. Start OpenDSi on the DSi and pick a game. To go back to the list, press **L + R + START + SELECT**.
+2. Put your own `.gba` and `.nds` files in the `/roms` folder (subfolders are fine).
+3. Start OpenDSi on the DSi and pick a game. To leave a GBA game, press **L + R + START + SELECT**.
 
-Your progress is saved next to the game as a `.sav` file.
+GBA progress is saved next to the game as a `.sav` file.
 
 > OpenDSi does not include any games. Use copies of games that you own.
 

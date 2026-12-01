@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/img/opendsi_banner.svg" alt="OpenDSi: play Game Boy Advance and Nintendo DS games on your DSi" width="100%">
+  <img src="docs/img/opendsi_banner2.svg" alt="OpenDSi: Your DSi, Modernized. Play GBA and DS games. Minimal, fast, light, open source." width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/img/opendsi_features.svg" alt="GBA and DS, fast, light with no bloat, free and open" width="100%">
+  <img src="docs/img/opendsi_cards2.svg" alt="GBA and DS games and romhacks; fast native ARM translator; light, no bloat; free and open" width="100%">
 </p>
 
 ## What is OpenDSi?
@@ -12,7 +12,7 @@ OpenDSi is a small, fast loader for the Nintendo DSi with **one job: play Game B
 as efficiently as possible.** Put your games on the SD card, pick one, and play.
 
 - **Minimal and light.** No themes, no extras, no bloat. Every byte and every millisecond goes to the game.
-- **Fast.** The goal is a steady 60 frames per second in every game, including big fan-made romhacks.
+- **Fast.** Our own translator turns game code into native ARM code for the DSi's processor. Big fan-made romhacks included.
 - **Open.** Free, open source, and written from scratch.
 
 The DSi has no slot for GBA games, so OpenDSi plays them in software. Your progress is saved on the SD card.

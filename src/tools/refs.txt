@@ -45,3 +45,4 @@ emu_sw4_600 600 2f0b878d
 emu_blindjmp_600 600 c905d617
 emu_galquest_600 600 34752c32
 emu_mother3_600 600 94a2b00d
+seaglass 12000 8121a678

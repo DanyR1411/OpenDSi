@@ -15,6 +15,7 @@ TESTS=(
 "lazarus|12000|$H/Pokemon Lazarus v2.0.gba|$LZK"
 "unbound|12000|$H/Pokemon Unbound.gba|$LZK"
 "monomyth|12000|$H/Pokemon Monomyth.gba|$LZK"
+"seaglass|12000|$H/Pokemon Seaglass.gba|$LZK"
 "rred|8600|TEST_ROMS/hacks/radicalred41.gba|$FK"
 "frlgplus|8600|TEST_ROMS/hacks/frlgplus.gba|$FK"
 "aw2|3600|$T/Advance Wars 2 - Black Hole Rising (USA).gba|$K"

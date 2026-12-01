@@ -25,6 +25,7 @@ GAMES='
 lazarus|Pokemon Lazarus v2.0.gba|12000||
 unbound|Pokemon Unbound.gba|12000||
 monomyth|Pokemon Monomyth.gba|12000||
+seaglass|Pokemon Seaglass.gba|12000||
 rred|rred.gba|8600|FK|
 frlgplus|frlgplus.gba|8600|FK|
 aw2|Advance Wars 2 - Black Hole Rising (USA).gba|3600|K|

@@ -27,13 +27,13 @@ Tested on a real DSi. Anything at 60 fps or more plays at full speed.
 
 | Game | Speed | |
 |---|---|---|
-| Pokémon FireRed | 89 fps | ✅ Full speed |
+| Pokémon FireRed | 96 fps | ✅ Full speed |
 | Pokémon Lazarus *(romhack)* | 82 fps | ✅ Full speed |
 | Mother 3 | 76 fps | ✅ Full speed |
 | Fire Emblem: The Sacred Stones | 66 fps | ✅ Full speed (a few slow scenes) |
 | Fire Emblem: The Binding Blade | 62 fps | ✅ Full speed (a few slow scenes) |
 | Advance Wars 2 | 47 fps | 🛠️ Not yet, in progress |
-| Golden Sun: The Lost Age | 35 fps | 🛠️ Not yet, in progress |
+| Golden Sun: The Lost Age | 39 fps | 🛠️ Not yet, in progress |
 
 OpenDSi is still in development. It gets faster every week.
 

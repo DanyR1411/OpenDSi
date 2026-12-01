@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="250" viewBox="0 0 1280 250">
+  <rect x="20" y="6" width="292" height="238" rx="22" fill="#F5FCFE" stroke="#CAEDF3" stroke-width="2.5"/>
+  <circle cx="166" cy="66" r="36" fill="#31B1D5"/>
+  <text x="166" y="76" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="28" font-weight="800" fill="#FFFFFF">60</text>
+  <text x="166" y="148" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#3D3D3D">Smooth play</text>
+  <text x="166" y="184" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#5B6E74">Made to run every game</text>
+  <text x="166" y="210" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#5B6E74">at a steady 60 fps.</text>
+  <rect x="336" y="6" width="292" height="238" rx="22" fill="#F5FCFE" stroke="#CAEDF3" stroke-width="2.5"/>
+  <circle cx="482" cy="66" r="36" fill="#31B1D5"/>
+  <polygon points="482.0,47.0 487.0,60.1 501.0,60.8 490.1,69.6 493.8,83.2 482.0,75.5 470.2,83.2 473.9,69.6 463.0,60.8 477.0,60.1" fill="#FFFFFF"/>
+  <text x="482" y="148" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#3D3D3D">Romhacks too</text>
+  <text x="482" y="184" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#5B6E74">Big fan-made hacks, like</text>
+  <text x="482" y="210" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#5B6E74">Pokémon romhacks.</text>
+  <rect x="652" y="6" width="292" height="238" rx="22" fill="#F5FCFE" stroke="#CAEDF3" stroke-width="2.5"/>
+  <circle cx="798" cy="66" r="36" fill="#31B1D5"/>
+  <path d="M781 49 h28 l6 6 v28 a2 2 0 0 1 -2 2 h-32 a2 2 0 0 1 -2 -2 v-32 a2 2 0 0 1 2 -2 z" fill="#FFFFFF"/><rect x="788" y="49" width="17" height="11" fill="#31B1D5"/><rect x="787" y="69" width="22" height="12" rx="1.5" fill="#31B1D5"/>
+  <text x="798" y="148" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#3D3D3D">Keeps your saves</text>
+  <text x="798" y="184" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#5B6E74">Your progress is saved</text>
+  <text x="798" y="210" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#5B6E74">on the SD card.</text>
+  <rect x="968" y="6" width="292" height="238" rx="22" fill="#F5FCFE" stroke="#CAEDF3" stroke-width="2.5"/>
+  <circle cx="1114" cy="66" r="36" fill="#31B1D5"/>
+  <path d="M1114 83 C 1088 66, 1094 46, 1114 58 C 1134 46, 1140 66, 1114 83 Z" fill="#FFFFFF"/>
+  <text x="1114" y="148" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#3D3D3D">Free and open</text>
+  <text x="1114" y="184" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#5B6E74">Open source and made</text>
+  <text x="1114" y="210" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#5B6E74">from scratch.</text>
+</svg>

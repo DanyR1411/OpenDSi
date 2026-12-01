@@ -1,85 +1,67 @@
 <p align="center">
-  <img src="LOGO_GRAPHICS/OpenDSi_logo_transparent.png" alt="OpenDSi" width="360">
+  <img src="docs/img/banner.svg" alt="OpenDSi: play Game Boy Advance games on your Nintendo DSi" width="100%">
 </p>
 
-<p align="center"><b>Game Boy Advance games and romhacks on the Nintendo DSi, at full speed.</b></p>
-
----
+<p align="center">
+  <img src="docs/img/features.svg" alt="Smooth play, romhacks too, keeps your saves, free and open" width="100%">
+</p>
 
 ## What is OpenDSi?
 
-OpenDSi is a clean-room loader and GBA emulator for the **Nintendo DSi and DSi XL**.
-You put `.gba` files on the SD card, pick one, and play. It also starts homebrew `.nds` files.
+The Nintendo DSi has no slot for Game Boy Advance games. **OpenDSi adds that ability in software.**
+Put your GBA games on the DSi's SD card, choose one from the list, and play.
 
-The DSi has no GBA slot and no GBA hardware. OpenDSi emulates the GBA in software
-on the DSi's own CPU, and uses the DSi's 2D graphics hardware and sound chip for the output.
+Our goal is simple: **every GBA game and romhack should play smoothly, at a steady 60 frames per second.**
 
-## Goals
+## How well does it run?
 
-1. **Every GBA game and romhack at a steady 60 fps.** Not "most games, most of the time".
-2. **Correct.** Each result on the DSi is checked bit-for-bit against a reference run on a computer.
-3. **No crashes.** If something fails, OpenDSi writes the exact place to a log file on the SD card.
-4. **Clean-room.** Our own code. No code from other emulators or loaders.
+Tested on a real DSi. Anything at 60 fps or more plays at full speed.
 
-Romhacks are a first-class target. Large decomp-based hacks (for example Pokémon hacks)
-often run badly on older DSi solutions. OpenDSi is tested on them every day.
+| Game | Speed | |
+|---|---|---|
+| Pokémon FireRed | 89 fps | ✅ Full speed |
+| Pokémon Lazarus *(romhack)* | 82 fps | ✅ Full speed |
+| Mother 3 | 76 fps | ✅ Full speed |
+| Fire Emblem: The Sacred Stones | 66 fps | ✅ Full speed (a few slow scenes) |
+| Fire Emblem: The Binding Blade | 62 fps | ✅ Full speed (a few slow scenes) |
+| Advance Wars 2 | 47 fps | 🛠️ Not yet, in progress |
+| Golden Sun: The Lost Age | 35 fps | 🛠️ Not yet, in progress |
 
-## Status
+OpenDSi is still in development. It gets faster every week.
 
-In development. Measured on a real DSi (average fps over a scripted run, all results exact):
+## Get started
 
-| Game | fps | Game | fps |
-|---|---|---|---|
-| Pokémon FireRed | 89 | Fire Emblem: The Sacred Stones | 66 |
-| Pokémon Lazarus (romhack) | 82 | Fire Emblem: The Binding Blade | 62 |
-| Mother 3 | 76 | Advance Wars 2 | 47 |
-| | | Golden Sun: The Lost Age | 35 |
+1. Copy the `dist/sd/` folder to your DSi's SD card.
+2. Put your own `.gba` game files in `/roms/gba/`.
+3. Start OpenDSi on the DSi and pick a game. To go back to the list, press **L + R + START + SELECT**.
 
-Above 60 = headroom: the game plays at full speed. The last two still have slow scenes; they are the current work.
+Your progress is saved next to the game as a `.sav` file.
 
-## What makes it fast
+> OpenDSi does not include any games. Use copies of games that you own.
 
-- **Native code, not interpretation.** Hot GBA code (ARM and Thumb) is translated into native DSi ARM9 code
-  in blocks. The blocks link directly to each other, so the CPU rarely returns to the emulator loop.
-- **The DSi's fast memories are used.** The most-used emulator code runs from ITCM
-  (zero-wait memory inside the CPU), the next part from the DSi's extra WRAM.
-- **A lean timing model.** GBA timing is modelled simply and deterministically, and events
-  (scanlines, timers, sound DMA) are checked only at branches, not after every instruction.
-- **Waiting is skipped.** When a game waits in a loop for the next frame, OpenDSi detects the loop
-  and jumps over it, with the same result as running it.
-- **Fast paths for the common cases.** Stack pushes and pops, button reads and frequent
-  hardware registers are handled inline, without a call into C.
-- **Hardware does the drawing.** The GBA picture is shown with the DS 2D engine, not drawn pixel by pixel by the CPU.
+<details>
+<summary><b>For developers: what makes it fast</b></summary>
 
-## What makes it modern
+<br>
 
-- **Built with [BlocksDS](https://blocksds.skylyrac.net/)** (current, open toolchain) for DSi mode: 134 MHz, 16 MB RAM.
-- **Wireless development loop.** New builds go to the DSi over Wi-Fi; logs come back the same way.
-  No SD card swapping.
-- **Measured, not guessed.** A built-in profiler shows where the DSi spends its time.
-  Each change is kept only if it is faster *and* gives the exact same result.
-- **Crash handler and watchdog** with the exact program counter and registers.
+- **Native code:** hot GBA code (ARM and Thumb) is translated into DSi ARM9 code in linked blocks.
+- **Fast memories:** the busiest emulator code runs from ITCM (zero-wait memory) and the DSi's extra WRAM.
+- **Lean timing model:** deterministic, with events (scanlines, timers, sound DMA) checked at branches only.
+- **Idle-loop skip:** wait loops are detected and skipped, with the exact same result as running them.
+- **Inline fast paths:** stack push/pop, button reads and common hardware registers without a call into C.
+- **Hardware output:** the picture uses the DS 2D engine; the CPU does not draw pixels.
+- **Verified:** every DSi result is checked bit-for-bit against a reference run on a computer.
+- **Modern tools:** built with [BlocksDS](https://blocksds.skylyrac.net/) in DSi mode (134 MHz, 16 MB); new builds
+  go to the DSi over Wi-Fi and logs come back the same way; crash handler with exact registers.
 
-## Build
-
-macOS, with the Wonderful toolchain and BlocksDS:
+**Build** (macOS, Wonderful toolchain + BlocksDS):
 
 ```sh
 source env.sh
 cd src && make        # makes OpenDSi.nds
 ```
 
-## Install and play
+**Clean-room:** our own code, no code from GBARunner2/3, TWiLight Menu++, nds-bootstrap, hiyaCFW, mGBA or other emulators.
+BlocksDS provides the SD, FAT and Wi-Fi drivers. Design: [ARCHITECTURE.md](ARCHITECTURE.md) · Plan: [PLAN_MAGIC.md](PLAN_MAGIC.md) · Measurements: [TEST_LOG.md](TEST_LOG.md)
 
-1. Copy `dist/sd/` to the root of the SD card, then copy `src/OpenDSi.nds` over `OpenDSi.nds`.
-2. Put your `.gba` files in `/roms/gba/`.
-3. Start OpenDSi, pick a game. Saves go next to the game as `<game>.sav`.
-   To exit a game: **L + R + START + SELECT**.
-
-## Policy
-
-- The repository contains **no ROMs, BIOS files or console dumps**. Use your own legally made copies.
-- Clean-room: no code from GBARunner2/3, TWiLight Menu++, nds-bootstrap, hiyaCFW, mGBA or other emulators.
-  BlocksDS provides the SD, FAT and Wi-Fi drivers.
-
-More detail: [ARCHITECTURE.md](ARCHITECTURE.md) (design), [PLAN_MAGIC.md](PLAN_MAGIC.md) (speed plan), [TEST_LOG.md](TEST_LOG.md) (every measurement).
+</details>

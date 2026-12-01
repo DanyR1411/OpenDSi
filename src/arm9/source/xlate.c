@@ -231,6 +231,7 @@ static u32 xvar_rr, xvar_hits, xvar_saves;
 static const gba_t *tg;                 // core during translation (ROM literals, timing tables)
 static u32 *stub_ld[2][4], *stub_st[2][4], *rstub[2], *rstub_ld[2], *tseg_stub, *tseg_k, *tseg_a;   // [prefetch variant]
 static u32 *stub_ldf[3][4];             // fast load front-ends (no prefetch): [guess IW, EW, ROM][amask], NULL: none
+static u32 *stub_stf[2][4];             // fast ROM-block store front-ends [guess IW, EW][amask]: 1 reg, no SMC check
 static u32 *stub_ldp[2][4], *stub_stp[2][4], *stub_st0[4];   // fast RAM front-ends: prefetch loads/stores [IW, EW], no-prefetch IWRAM stores
 #ifdef ODSI_DEV
 extern u32 gba_xlverify;
@@ -778,7 +779,9 @@ static void emit_stub(bool load, u32 amask, bool pf)
 // full stub charges there. Any other address: the full stub (after its push).
 // reg: 0 IWRAM, 1 EWRAM, 2 Game Pak WS0 (rom_size a multiple of 64 KB: pages
 // past the end stay NULL, so a non-NULL page is in range).
-static void emit_ldf(u32 reg, u32 amask, const u32 *full)
+// Shared region + alignment prefix for 1-register fast stubs (emit_ldf / emit_stf).
+// Pushes r0; on miss jumps to full + 1 (r0 already on stack).
+static void emit_fast_prefix(u32 reg, u32 amask, const u32 *full)
 {
     static const u32 eor_r[3] = { 0xE22B0403, 0xE22B0402, 0xE22B0302 };   // eor r0, r11, #0x03/0x02/0x08000000
     static const u32 lsr_r[3] = { 0xE1A007A0, 0xE1A00920, 0xE1A00CA0 };   // mov r0, r0, lsr #15/18/25
@@ -792,6 +795,11 @@ static void emit_ldf(u32 reg, u32 amask, const u32 *full)
     E(0xE08FF100);                      // add pc, pc, r0, lsl #2
     E(0xE1A00000);                      // nop
     E(0xEA000000 | (((s32)((full + 1) - (cb + cn + 2))) & 0x00FFFFFF));   // b full stub (r0 pushed)
+}
+
+static void emit_ldf(u32 reg, u32 amask, const u32 *full)
+{
+    emit_fast_prefix(reg, amask, full);
     u32 D, jat = 0;
     if (reg == 0) {
         ldr_g(0, OFF_IWRAM);
@@ -827,6 +835,30 @@ static void emit_ldf(u32 reg, u32 amask, const u32 *full)
         E(0xE49D0004);                  // miss: ldr r0, [sp], #4
         E(0xE1A0F00E);                  // mov pc, lr
     }
+}
+
+// Fast ROM-block store front-end (1 saved register r0, no CPSR save, no SMC check:
+// ROM blocks cannot modify themselves). reg: 0 IWRAM, 1 EWRAM. Exactness: same host
+// address, data cost, and written-page mark as stub_st[0][amask]; misses go to full + 1.
+static void emit_stf(u32 reg, u32 amask, const u32 *full)
+{
+    emit_fast_prefix(reg, amask, full);
+    u32 D;
+    if (reg == 0) {
+        ldr_g(0, OFF_IWRAM);
+        E(0xE1A0B88B);                  // mov r11, r11, lsl #17
+        E(0xE080B8AB);                  // add r11, r0, r11, lsr #17
+        D = 1;
+    } else {
+        ldr_g(0, OFF_EWRAM);
+        E(0xE1A0B70B);                  // mov r11, r11, lsl #14
+        E(0xE080B72B);                  // add r11, r0, r11, lsr #14
+        D = amask == 3 ? 6 : 3;
+    }
+    E(0xE28AA800 | D);                  // add r10, r10, #D << 16
+    emit_mark(0, 11);                   // written-page mark (r0 free, flags untouched)
+    E(0xE49D0004);                      // ldr r0, [sp], #4
+    E(0xE28EF004);                      // add pc, lr, #4
 }
 
 // Fast RAM front-end, two saved registers, flag-free: one guessed region
@@ -1925,6 +1957,7 @@ static void emit_mem(const rec_t *rc, bool half)
         if (!store && !T_PF && reg >= 0) f = stub_ldf[reg][am];
         else if (!store && T_PF && reg >= 0 && reg < 2) f = stub_ldp[reg][am];
         else if (store && !XV_JR && T_PF && reg >= 0 && reg < 2) f = stub_stp[reg][am];
+        else if (store && !XV_JR && !T_PF && T_ROMBLK && reg >= 0 && reg < 2) f = stub_stf[reg][am];
         else if (store && !XV_JR && !T_PF && reg == 0) f = stub_st0[am];
         if (f) stub = f;
     }
@@ -2947,74 +2980,28 @@ static void emit_stubs_body(void)
     xv_journal = gba_xlverify != 0;
 #endif
     static const u32 am[3] = { 0, 1, 3 };
-    // Credit update helper (gba_timing.h prefetch credit), flags kept.
-    // in: r11 = K | add << 8 (K: savings limit, add: cycles off the bus).
-    // c -= s, x -= s with s = min(c, K); then c = min(c + add, cap).
-    tseg_stub = cb + cn;
-    E(0xE92D0003);                      // stmfd sp!, {r0, r1}
-    E(0xE5DC0000 | OFF_PFC);            // ldrb r0, [r12, #pf_c]
-    E(0xE20B10FF);                      // and r1, r11, #255          (K)
-    E(0xE0401001);                      // sub r1, r0, r1             (c - K)
-    E(0xE1C11FC1);                      // bic r1, r1, r1, asr #31    (max(c - K, 0))
-    E(0xE0401001);                      // sub r1, r0, r1             (s = min(c, K))
-    E(0xE0400001);                      // sub r0, r0, r1
-    E(0xE04AA801);                      // sub r10, r10, r1, lsl #16
-    E(0xE080042B);                      // add r0, r0, r11, lsr #8    (+ add)
-    E(0xE5DC1000 | OFF_PFCAP);          // ldrb r1, [r12, #pf_cap0]
-    E(0xE040B001);                      // sub r11, r0, r1
-    E(0xE00BBFCB);                      // and r11, r11, r11, asr #31
-    E(0xE081000B);                      // add r0, r1, r11            (min(c, cap))
-    E(0xE5CC0000 | OFF_PFC);            // strb r0, [r12, #pf_c]
-    E(0xE8BD0003);                      // ldmfd sp!, {r0, r1}
-    E(0xE1A0F00E);                      // mov pc, lr
-    tseg_k = tseg_a = NULL;
-    if (!gba_xltseg1) {
-        // use credit only, in: r11 = K. s = min(c, K): c -= s, x -= s.
-        tseg_k = cb + cn;
-        E(0xE52D0004);                  // str r0, [sp, #-4]!
-        E(0xE5DC0000 | OFF_PFC);        // ldrb r0, [r12, #pf_c]
-        E(0xE06BB000);                  // rsb r11, r11, r0          (c - K)
-        E(0xE1CBBFCB);                  // bic r11, r11, r11, asr #31 (new c = max(c - K, 0))
-        E(0xE040000B);                  // sub r0, r0, r11           (s)
-        E(0xE5CCB000 | OFF_PFC);        // strb r11, [r12, #pf_c]
-        E(0xE04AA800);                  // sub r10, r10, r0, lsl #16
-        E(0xE49D0004);                  // ldr r0, [sp], #4
-        E(0xE1A0F00E);                  // mov pc, lr
-        // add credit only, in: r11 = add. c = min(c + add, cap).
-        tseg_a = cb + cn;
-        E(0xE52D0004);                  // str r0, [sp, #-4]!
-        E(0xE5DC0000 | OFF_PFC);        // ldrb r0, [r12, #pf_c]
-        E(0xE080000B);                  // add r0, r0, r11
-        E(0xE240B000 | tg->pf_cap0);    // sub r11, r0, #cap
-        E(0xE00BBFCB);                  // and r11, r11, r11, asr #31
-        E(0xE28B0000 | tg->pf_cap0);    // add r0, r11, #cap
-        E(0xE5CC0000 | OFF_PFC);        // strb r0, [r12, #pf_c]
-        E(0xE49D0004);                  // ldr r0, [sp], #4
-        E(0xE1A0F00E);                  // mov pc, lr
+    // Fast model (M1): T_PF is always false, so pf=1 stubs and tseg_* are unused.
+    tseg_stub = tseg_k = tseg_a = NULL;
+    memset(stub_ld, 0, sizeof(stub_ld)); memset(stub_st, 0, sizeof(stub_st));
+    memset(rstub, 0, sizeof(rstub)); memset(rstub_ld, 0, sizeof(rstub_ld));
+    for (int i = 0; i < 3; i++) {
+        stub_ld[0][am[i]] = cb + cn; emit_stub(true, am[i], 0);
+        rm_lit(); stub_st[0][am[i]] = cb + cn; emit_stub(false, am[i], 0);
     }
-    for (int pf = 0; pf < 2; pf++) {
-        for (int i = 0; i < 3; i++) {
-            stub_ld[pf][am[i]] = cb + cn; emit_stub(true, am[i], pf);
-            rm_lit(); stub_st[pf][am[i]] = cb + cn; emit_stub(false, am[i], pf);
-        }
-        rm_lit(); rstub[pf] = cb + cn; emit_rstub(false, pf);
-        rstub_ld[pf] = cb + cn; emit_rstub(true, pf);
-    }
+    rm_lit(); rstub[0] = cb + cn; emit_rstub(false, 0);
+    rstub_ld[0] = cb + cn; emit_rstub(true, 0);
     memset(stub_ldf, 0, sizeof(stub_ldf));
     if (gba_xlnoldf) return;
     for (u32 reg = 0; reg < 3; reg++) {
-        if (reg == 1) continue;                              // EWRAM guesses: rare (pc samples), ITCM space
         if (reg == 2 && (tg->rom_size & 0xFFFF)) continue;
         for (int i = 0; i < 3; i++) { stub_ldf[reg][am[i]] = cb + cn; emit_ldf(reg, am[i], stub_ld[0][am[i]]); }
     }
-    memset(stub_ldp, 0, sizeof(stub_ldp)); memset(stub_stp, 0, sizeof(stub_stp)); memset(stub_st0, 0, sizeof(stub_st0));
+    memset(stub_ldp, 0, sizeof(stub_ldp)); memset(stub_stp, 0, sizeof(stub_stp));
+    memset(stub_st0, 0, sizeof(stub_st0)); memset(stub_stf, 0, sizeof(stub_stf));
     if (gba_xlnofe2) return;
     for (int i = 0; i < 3; i++) { rm_lit(); stub_st0[am[i]] = cb + cn; emit_fe(0, am[i], false, false, stub_st[0][am[i]]); }
     for (u32 reg = 0; reg < 2; reg++)
-        for (int i = 0; i < 3; i++) {
-            stub_ldp[reg][am[i]] = cb + cn; emit_fe(reg, am[i], true, true, stub_ld[1][am[i]]);
-            rm_lit(); stub_stp[reg][am[i]] = cb + cn; emit_fe(reg, am[i], false, true, stub_st[1][am[i]]);
-        }
+        for (int i = 0; i < 3; i++) { rm_lit(); stub_stf[reg][am[i]] = cb + cn; emit_stf(reg, am[i], stub_st[0][am[i]]); }
 }
 
 // Shared Thumb entry and exit (every Thumb run passes both). In ITCM after

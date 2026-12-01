@@ -48,10 +48,7 @@ GBA progress is saved next to the game as a `.sav` file.
 
 > OpenDSi does not include any games. Use copies of games that you own.
 
-<details>
-<summary><b>For developers: what makes it fast</b></summary>
-
-<br>
+## For developers: what makes it fast
 
 - **Native code:** hot GBA code (ARM and Thumb) is translated into DSi ARM9 code in linked blocks.
 - **Fast memories:** the busiest emulator code runs from ITCM (zero-wait memory) and the DSi's extra WRAM.
@@ -68,9 +65,3 @@ GBA progress is saved next to the game as a `.sav` file.
 ```sh
 source env.sh
 cd src && make        # makes OpenDSi.nds
-```
-
-**Clean-room:** our own code, no code from GBARunner2/3, TWiLight Menu++, nds-bootstrap, hiyaCFW, mGBA or other emulators.
-BlocksDS provides the SD, FAT and Wi-Fi drivers. Design: [ARCHITECTURE.md](ARCHITECTURE.md) · Plan: [PLAN_MAGIC.md](PLAN_MAGIC.md) · Measurements: [TEST_LOG.md](TEST_LOG.md)
-
-</details>

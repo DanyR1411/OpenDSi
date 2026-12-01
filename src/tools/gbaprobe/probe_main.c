@@ -94,11 +94,17 @@ static const char *io_name(u32 off)
 // (VCOUNT < 160): the per-line effects a frame-based renderer misses.
 static int linew_on;
 static u32 linew_n, linew_frames, linew_lastf = ~0u, linew_reg[0x2B], linew_dmaf, linew_dmareg[0x2B];
+extern u32 gba_iorh[0x200], gba_iorh_on;
+extern u32 gba_sck_pc[64], gba_sck_n[64], gba_sck_on;
+static u32 ioh_lo, ioh_hi, ioh_n[0x400], ioh_pc[0x400];  // IOHIST=lo,hi: I/O writes per register in frames [lo, hi)
 static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
 {
     probe_t *p = ctx;
     u32 off = addr & 0x3FF;
     p->io_writes++;
+    if (ioh_hi && p->g->frames >= ioh_lo && p->g->frames < ioh_hi) { ioh_n[off & ~1u]++; ioh_pc[off & ~1u] = pc; }
+    if (ioh_hi && p->g->frames == ioh_lo && getenv("IOHLOG"))     // IOHLOG: every write of the first window frame
+        printf("IOWW line=%u cyc=%u pc=%08x off=%03x size=%d value=%08x\n", p->g->vcount, p->g->line_cycle, pc, off, size, value);
     if (linew_on && off < 0x56 && p->g->vcount < 160) {
         linew_n++;
         linew_reg[off >> 1]++;
@@ -224,6 +230,8 @@ extern int gba_csim_on; void gba_cachesim_report(u32 frames); static u32 csim_fr
 #endif
 static void on_frame(void *ctx, u32 frame)
 {
+    gba_iorh_on = ioh_hi && frame >= ioh_lo && frame < ioh_hi;
+    gba_sck_on = gba_iorh_on;   // frames [lo, hi): on_frame runs at each frame end
 #ifdef GBA_CACHESIM
     if (frame == csim_from) gba_csim_on = 1;
     if (gba_csim_on) csim_frames++;
@@ -446,6 +454,7 @@ int main(int argc, char **argv)
         trace_left = getenv("TRACE_N") ? (u32)atoi(getenv("TRACE_N")) : 2000;
         g.on_insn = on_insn;
     }
+    if (getenv("IOHIST")) { ioh_lo = (u32)atoi(getenv("IOHIST")); ioh_hi = (u32)atoi(strchr(getenv("IOHIST"), ',') + 1); }
     if (getenv("PROFILE")) {
         prof_from = (u32)atoi(getenv("PROFILE"));
         prof_hist = calloc(2u << 24, 4);
@@ -500,6 +509,14 @@ int main(int argc, char **argv)
     gba_cachesim_report(csim_frames ? csim_frames : 1);
     { void gba_icsim_report(u32 frames); gba_icsim_report(csim_frames ? csim_frames : 1); }
 #endif
+    for (int i = 0; i < 64 && ioh_hi; i++)
+        if (gba_sck_n[i]) printf("SPINCK pc=%08x calls=%u per_frame=%u\n", gba_sck_pc[i], gba_sck_n[i], gba_sck_n[i] / (ioh_hi - ioh_lo));
+    for (u32 o = 0; o < 0x400 && ioh_hi; o += 2)
+        if (gba_iorh[o >> 1]) printf("IORHIST off=%03x reg=%s reads=%u per_frame=%u\n", o, io_name(o) ? io_name(o) : "?",
+                                     gba_iorh[o >> 1], gba_iorh[o >> 1] / (ioh_hi - ioh_lo));
+    for (u32 o = 0; o < 0x400 && ioh_hi; o += 2)
+        if (ioh_n[o]) printf("IOHIST off=%03x reg=%s writes=%u per_frame=%u last_pc=%08x\n", o, io_name(o) ? io_name(o) : "?",
+                             ioh_n[o], ioh_n[o] / (ioh_hi - ioh_lo), ioh_pc[o]);
     if (getenv("M4A")) printf("M4A_STATS runs=%llu instructions=%llu\n", m4a_runs, m4a_ins);
     dslow_report();
     if (getenv("SAVDUMP")) {                    // SAVDUMP=path: save memory at the end (test logs in SRAM)

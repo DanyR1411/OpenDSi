@@ -379,6 +379,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlm4akeep;
         gba_xlm4akeep = 1;
     }
+    else if (!strcmp(line, "SPINOLD8")) {                // A/B: spin skip re-detection after memory-only changes as before v86
+        extern u32 gba_spin_old8;
+        gba_spin_old8 = 1;
+    }
     else if (!strcmp(line, "XLNOINPP")) {                // A/B: SP PUSH/POP in ROM blocks call the range stub (before M2c)
         extern u32 gba_xlnoinpp;
         gba_xlnoinpp = 1;

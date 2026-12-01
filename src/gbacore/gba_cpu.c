@@ -935,15 +935,22 @@ static bool spin_vblank(gba_t *g, u32 npc, u64 max_instructions)
 // to the same target with the same registers and flags, no write and no
 // event in between, repeats identically until the next event: add whole
 // iterations (cycles + instructions) up to just before it. Identical state.
+#ifdef GBA_IORHIST
+u32 gba_sck_pc[64], gba_sck_n[64], gba_sck_on;  // Mac probe: spin_check calls per loop address
+#endif
+u32 gba_spin_old8;                      // A/B: a mismatch keeps the old snapshot up to 8 passes also when only memory changed (old)
 GBA_NW GBA_WARM static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
 {
+#ifdef GBA_IORHIST
+    if (gba_sck_on) for (int i = 0; i < 64; i++) if (gba_sck_pc[i] == npc || !gba_sck_n[i]) { gba_sck_pc[i] = npc; gba_sck_n[i]++; break; }
+#endif
     gba_fold(g);
     if (spin_timer(g, npc, max_instructions)) return;
     if (spin_vblank(g, npc, max_instructions)) return;
-    bool same = npc == g->spin_pc && g->epoch == g->spin_epoch &&
-                g->mem_writes == g->spin_writes && cpsr_full(g) == g->spin_cpsr;
-    for (int i = 0; i < 15 && same; i++)
-        same = g->r[i] == g->spin_r[i];
+    bool regs = npc == g->spin_pc && cpsr_full(g) == g->spin_cpsr;
+    for (int i = 0; i < 15 && regs; i++)
+        regs = g->r[i] == g->spin_r[i];
+    bool same = regs && g->epoch == g->spin_epoch && g->mem_writes == g->spin_writes;
     if (same) {
         u32 C = (u32)(g->cycles - g->spin_cycles), n = (u32)(g->instructions - g->spin_ins);
         // A loop that reads I/O can see line/timer changes: stop
@@ -983,7 +990,13 @@ GBA_NW GBA_WARM static void spin_check(gba_t *g, u32 npc, u64 max_instructions)
     // m passes still matches it, and skipping whole periods is exact). New
     // snapshot for a new loop or every 8th miss. Saves the 15-register copy
     // on most passes of counted loops.
-    if (!same && npc == g->spin_pc && ++g->spin_miss < 8)
+    // The same registers and flags but other memory/I/O state (an event or
+    // DMA came between the passes, e.g. a sound FIFO refill): a new
+    // snapshot now, so the next pass can skip again (was: up to 8 more
+    // passes; Golden Sun 2: 632 checks per frame in its VBlank wait).
+    if (!same && !regs && npc == g->spin_pc && ++g->spin_miss < 8 && !gba_spin_old8)
+        return;
+    if (!same && npc == g->spin_pc && gba_spin_old8 && ++g->spin_miss < 8)
         return;
     g->spin_miss = 0;
     g->spin_pc = npc;

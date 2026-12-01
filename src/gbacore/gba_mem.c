@@ -650,8 +650,14 @@ static bool io_open(u32 off)
 // ranges read 0. Write-only registers (scroll, affine, windows, mosaic, BLDY,
 // FIFO, DMA addresses) keep their old behaviour (real hardware: open bus).
 // Internal users (byte writes) use io_read16 unmasked.
+#ifdef GBA_IORHIST
+u32 gba_iorh[0x200], gba_iorh_on;               // Mac probe: CPU I/O reads per halfword register
+#endif
 GBA_NW GBA_ARMFN __attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 off)
 {
+#ifdef GBA_IORHIST
+    if (gba_iorh_on) gba_iorh[(off & 0x3FE) >> 1]++;
+#endif
     if (io_open(off & 0x3FE)) return open_bus16(g, off);
     u16 v = io_read16(g, off);
     off &= 0x3FE;

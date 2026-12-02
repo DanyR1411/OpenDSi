@@ -383,6 +383,18 @@ static void autorun_one(const char *line)
         extern u32 gba_spin_old8;
         gba_spin_old8 = 1;
     }
+    else if (!strcmp(line, "XLMISSRETRY")) {             // A/B: block entry at a missed instruction (before v90)
+        extern u32 gba_xlmissretry;
+        gba_xlmissretry = 1;
+    }
+    else if (!strcmp(line, "XLNOBLSUF")) {               // A/B: lone BL low half untranslated (before v89)
+        extern u32 gba_xlnoblsuf;
+        gba_xlnoblsuf = 1;
+    }
+    else if (!strcmp(line, "XLNOROMLDM")) {              // A/B: range loads from ROM miss (before v88)
+        extern u32 gba_xlnoromldm;
+        gba_xlnoromldm = 1;
+    }
     else if (!strcmp(line, "XLNOINPP")) {                // A/B: SP PUSH/POP in ROM blocks call the range stub (before M2c)
         extern u32 gba_xlnoinpp;
         gba_xlnoinpp = 1;

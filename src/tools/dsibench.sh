@@ -77,7 +77,7 @@ for set in "$@"; do
         echo "$out" | head -1
         d=$(echo "$out" | tail -1); [ -f "$d/after/TRAP.LOG" ] && python3 src/tools/stressphases.py "$d/after/TRAP.LOG" "   phases"
         ;;
-    slow) for g in aw2 gs2 gs2p fe8 fe6 mother3; do run_game $g; done ;;
+    slow) for g in aw2 gs2p fe8 fe6 mother3; do run_game $g; done ;;
     fast) for g in emerald ruby sapphire mfusion hmfomt gaia ghostgry; do run_game $g; done ;;
     hacks) for g in unbound monomyth rred frlgplus; do run_game $g; done ;;
     homebrew) for g in aov beatbeast blindjump apotris meteorain skyland galquest; do run_game $g; done ;;

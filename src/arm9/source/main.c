@@ -383,6 +383,14 @@ static void autorun_one(const char *line)
         extern u32 gba_spin_old8;
         gba_spin_old8 = 1;
     }
+    else if (!strcmp(line, "XLBADKEEP")) {               // A/B: refusals of RAM code are permanent (before v92)
+        extern u32 gba_xlbadkeep;
+        gba_xlbadkeep = 1;
+    }
+    else if (!strcmp(line, "XLNOCABX")) {                // A/B: conditional ARM BX / MOV pc untranslated (before v91)
+        extern u32 gba_xlnocabx;
+        gba_xlnocabx = 1;
+    }
     else if (!strcmp(line, "XLMISSRETRY")) {             // A/B: block entry at a missed instruction (before v90)
         extern u32 gba_xlmissretry;
         gba_xlmissretry = 1;

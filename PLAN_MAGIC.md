@@ -215,7 +215,10 @@ fast-forwards to `magic`.
 5. Benchmarks were not checked on screen: the GS2 run sat in the password menu.
 
 ### Solutions, in order of gain per risk
-A. Coverage sweep (now): v88 LDM/POP from ROM (GS2 +13 %), v89 lone BL low half; next: no
+A. Coverage sweep: DONE v88 LDM/POP from ROM, v89 lone BL low half, v90 no second entry
+   after a miss, v91 conditional ARM BX/MOV pc, v92 refusals of RAM code expire (overlays).
+   NEXT (TEST_LOG 'Open coverage gaps'): ARM LDR pc jump tables, add pc forms, MRS in release,
+   SWI inside blocks, Thumb bx pc, reason-8 RAM blocks. (old text: v88 LDM/POP from ROM (GS2 +13 %), v89 lone BL low half; next: no
    second entry after a miss (go straight to the interpreter), SWI inside blocks (call the
    HLE), BX pc, reason-8 RAM blocks. Tool: a per-game "why native code was left" table.
 B. Constant-address propagation: track registers that hold translate-time constants

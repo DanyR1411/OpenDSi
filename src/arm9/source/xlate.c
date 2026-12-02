@@ -2398,7 +2398,7 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
     } else {
         nr = scan(g, start, thumb, rom, src, nunits, false);
 #ifdef ODSI_DEV
-        if (!nr) { static int shown; if (shown++ < 12) TRAPLOG("XL_BAD5", "key=%08lx op=%08lx nunits=%lu frame=%lu", (unsigned long)start, (unsigned long)((const u32 *)src)[0], (unsigned long)nunits, (unsigned long)g->frames); }
+        if (!nr) { static int shown; if (shown++ < 40) TRAPLOG("XL_BAD5", "key=%08lx op=%08lx nunits=%lu frame=%lu", (unsigned long)start, (unsigned long)((const u32 *)src)[0], (unsigned long)nunits, (unsigned long)g->frames); }
 #endif
         if (!nr) { b->bad = 5; return true; }
         // uses weighted by loop depth: x8 per backward branch in the block
@@ -2427,6 +2427,9 @@ GBA_NW __attribute__((long_call, noinline)) static bool xtranslate(gba_t *g, u32
         u32 last = rec[nr - 1].pc + unit * rec[nr - 1].n;
         nr = scan(g, start, thumb, rom, src, (last - start) / unit, true);
     }
+#ifdef ODSI_DEV
+    if (!nr && thumb) { static int shown6; if (shown6++ < 60) TRAPLOG("XL_BAD6", "key=%08lx op=%04x op2=%04x frame=%lu", (unsigned long)(start | 1), ((const u16 *)src)[0], ((const u16 *)src)[1], (unsigned long)g->frames); }
+#endif
     if (!nr) { b->bad = 6; return true; }
     u32 end = rec[nr - 1].pc + unit * rec[nr - 1].n;
     {   // timing context (gba_timing.h): code region costs

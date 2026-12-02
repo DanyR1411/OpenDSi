@@ -234,3 +234,18 @@ E. Sound mixer HLE to the 16 DS hardware channels (no software mixing at all). L
    buffer is not computed). Decision for the user; measure the mixer share first.
 F. Bench hygiene: every scripted run gets a screenshot check on the Mac (SNAP) before its
    reference is made.
+
+### BREAKTHROUGH TARGET (2026-12-02 night): the IRQ fast path
+Measured (TEST_LOG "IRQ PATH"): the scenes that fall to 17-28 fps (FE8, FE6, AW2, stress
+hbl-irq) take an IRQ per scanline. Per IRQ the DSi runs: BIOS entry + exit in the
+interpreter (424 k of 553 k interpreted instructions in FE8's slow scene), CPU mode switches,
+IE/IF/IME accesses through the generic I/O path, and 2-3 chain ends. ~228 IRQs per frame.
+Plan (exact: same state and cycles as the interpreted BIOS code, so references do not change):
+1. IRQ entry in C: mode switch, push {r0-r3, r12, lr} on the IRQ stack, lr = BIOS return
+   address, pc = [0x03007FFC], + the constant cycle cost of the BIOS instructions it replaces.
+2. IRQ exit in C when pc reaches the BIOS return address: pop, restore CPSR from SPSR, + cost.
+3. IntrWait / VBlankIntrWait / Halt loops of the BIOS the same way (no interpreted BIOS code).
+4. The user handler: keep it native end to end (IE/IF/IME handlers in asm, MSR mode switch
+   without leaving the dispatcher), then link "IRQ return -> interrupted block".
+5. Bench: stress hbl-irq phase (23 fps now), FE8 frames 660-900, AW2 frames 1740-1920.
+Then: coverage items (LDR pc jump tables, pop {.., pc}, swi wrappers, bx pc), item B.

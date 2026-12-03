@@ -1,0 +1,301 @@
+T=127 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=59 arm9_scfg_ext=8307b100
+T=168 NET state=scan mode=dsi ssid=wfc_saved init_ms=30
+T=168 BOOT_DONE boot_ms=168 menu_ms=133
+T=6185 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-43 security=3 group=4 pair=4 auth=2
+T=6207 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-41 security=3 group=4 pair=4 auth=2
+T=6250 NET_AP ssid="!!" len=2 channel=7 rssi=-76 security=3 group=4 pair=4 auth=2
+T=6272 NET_AP ssid="" len=0 channel=7 rssi=-77 security=0 group=1 pair=1 auth=0
+T=6306 NET_AP ssid="" len=0 channel=7 rssi=-76 security=3 group=4 pair=4 auth=2
+T=6319 NET_AP ssid="2GB" len=3 channel=6 rssi=160 security=3 group=4 pair=4 auth=2
+T=6328 NET state=assoc ssid=wfc_saved aps_seen=6
+T=7606 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=1261
+T=12637 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=1
+T=16632 NET quiet=1 state=6
+T=16847 NET state=paused
+T=85826 NET state=resumed
+T=85975 NET state=retry reason=resume try=1 wait_ms=5000
+T=86001 NET quiet=0 state=3
+T=97001 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-79 security=3 group=4 pair=4 auth=2
+T=97028 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-43 security=3 group=4 pair=4 auth=2
+T=97050 NET_AP ssid="!!" len=2 channel=7 rssi=-74 security=3 group=4 pair=4 auth=2
+T=97088 NET_AP ssid="" len=0 channel=7 rssi=-77 security=0 group=1 pair=1 auth=0
+T=97109 NET_AP ssid="" len=0 channel=7 rssi=-74 security=3 group=4 pair=4 auth=2
+T=97137 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-37 security=3 group=4 pair=4 auth=2
+T=97169 NET state=assoc ssid=wfc_saved aps_seen=6
+T=97452 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=260
+T=102500 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=2
+T=110541 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=3
+T=114603 NET quiet=1 state=6
+T=114817 NET state=paused
+T=120416 NET state=resumed
+T=120558 NET state=retry reason=resume try=1 wait_ms=5000
+T=120583 NET quiet=0 state=3
+T=124264 NET quiet=1 state=3
+T=124483 NET quiet=0 state=3
+T=131586 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-75 security=3 group=4 pair=4 auth=2
+T=131612 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-51 security=3 group=4 pair=4 auth=2
+T=131634 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-30 security=3 group=4 pair=4 auth=2
+T=131657 NET_AP ssid="" len=0 channel=7 rssi=-76 security=3 group=4 pair=4 auth=2
+T=131684 NET_AP ssid="" len=0 channel=7 rssi=-70 security=0 group=1 pair=1 auth=0
+T=131712 NET_AP ssid="" len=0 channel=10 rssi=-75 security=3 group=4 pair=4 auth=2
+T=131743 NET_AP ssid="!!" len=2 channel=7 rssi=-74 security=3 group=4 pair=4 auth=2
+T=131776 NET_AP ssid="" len=0 channel=9 rssi=-78 security=3 group=4 pair=4 auth=2
+T=131798 NET_AP ssid="" len=0 channel=6 rssi=159 security=3 group=4 pair=4 auth=2
+T=131824 NET state=assoc ssid=wfc_saved aps_seen=9
+T=132121 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=275
+T=185310 NET state=rejoin reason=connect_timeouts n=10
+T=185331 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=196375 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-37 security=3 group=4 pair=4 auth=2
+T=196403 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-49 security=3 group=4 pair=4 auth=2
+T=196426 NET_AP ssid="!!" len=2 channel=7 rssi=-74 security=3 group=4 pair=4 auth=2
+T=196458 NET_AP ssid="" len=0 channel=7 rssi=-74 security=0 group=1 pair=1 auth=0
+T=196479 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-76 security=3 group=4 pair=4 auth=2
+T=196501 NET_AP ssid="Morela" len=6 channel=1 rssi=160 security=3 group=4 pair=4 auth=2
+T=196547 NET_AP ssid="" len=0 channel=7 rssi=-79 security=3 group=4 pair=4 auth=2
+T=196576 NET state=assoc ssid=wfc_saved aps_seen=7
+T=196877 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=279
+T=274136 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=20
+T=274158 NET state=rejoin reason=connect_timeouts n=10
+T=274185 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=285219 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-50 security=3 group=4 pair=4 auth=2
+T=285295 NET_AP ssid="" len=0 channel=7 rssi=-74 security=0 group=1 pair=1 auth=0
+T=285322 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-76 security=3 group=4 pair=4 auth=2
+T=285349 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-33 security=3 group=4 pair=4 auth=2
+T=285371 NET_AP ssid="" len=0 channel=7 rssi=-76 security=3 group=4 pair=4 auth=2
+T=285392 NET state=assoc ssid=wfc_saved aps_seen=5
+T=285704 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=281
+T=362980 NET state=rejoin reason=connect_timeouts n=10
+T=363002 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=374029 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-39 security=3 group=4 pair=4 auth=2
+T=374052 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-77 security=3 group=4 pair=4 auth=2
+T=374073 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-58 security=3 group=4 pair=4 auth=2
+T=374095 NET_AP ssid="" len=0 channel=7 rssi=-75 security=3 group=4 pair=4 auth=2
+T=374134 NET_AP ssid="!!" len=2 channel=7 rssi=-78 security=3 group=4 pair=4 auth=2
+T=374170 NET_AP ssid="" len=0 channel=7 rssi=-79 security=0 group=1 pair=1 auth=0
+T=374201 NET state=assoc ssid=wfc_saved aps_seen=6
+T=414230 NET state=assoc_timeout last=Acquiring DHCP
+T=414257 NET state=retry reason=assoc_timeout try=2 wait_ms=10000
+T=430310 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-38 security=3 group=4 pair=4 auth=2
+T=430332 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-58 security=3 group=4 pair=4 auth=2
+T=430365 NET state=assoc ssid=wfc_saved aps_seen=2
+T=430678 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=282
+T=507937 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=40
+T=507959 NET state=rejoin reason=connect_timeouts n=10
+T=507981 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=519020 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-44 security=3 group=4 pair=4 auth=2
+T=519043 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-62 security=3 group=4 pair=4 auth=2
+T=519065 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-79 security=3 group=4 pair=4 auth=2
+T=519107 NET state=assoc ssid=wfc_saved aps_seen=3
+T=519505 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=376
+T=596764 NET state=rejoin reason=connect_timeouts n=10
+T=596787 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=67 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=59 arm9_scfg_ext=8307b100
+T=101 NET state=scan mode=dsi ssid=wfc_saved init_ms=23
+T=101 BOOT_DONE boot_ms=101 menu_ms=73
+T=6102 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-72 security=3 group=4 pair=4 auth=2
+T=6141 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-48 security=3 group=4 pair=4 auth=2
+T=6165 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-41 security=3 group=4 pair=4 auth=2
+T=6187 NET_AP ssid="" len=0 channel=9 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6220 NET_AP ssid="Dios es bueno" len=13 channel=6 rssi=160 security=3 group=4 pair=4 auth=2
+T=6242 NET_AP ssid="" len=0 channel=7 rssi=-75 security=3 group=4 pair=4 auth=2
+T=6274 NET state=assoc ssid=wfc_saved aps_seen=6
+T=7573 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=1277
+T=12621 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=1
+T=20678 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=2
+T=28718 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=3
+T=84899 NET state=rejoin reason=connect_timeouts n=10
+T=84921 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=95948 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-75 security=3 group=4 pair=4 auth=2
+T=95984 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-50 security=3 group=4 pair=4 auth=2
+T=96006 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-38 security=3 group=4 pair=4 auth=2
+T=96045 NET_AP ssid="" len=0 channel=7 rssi=-75 security=0 group=1 pair=1 auth=0
+T=96068 NET_AP ssid="" len=0 channel=7 rssi=-78 security=3 group=4 pair=4 auth=2
+T=96091 NET_AP ssid="!!" len=2 channel=7 rssi=-76 security=3 group=4 pair=4 auth=2
+T=96118 NET state=assoc ssid=wfc_saved aps_seen=6
+T=96466 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=275
+T=173726 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=20
+T=173753 NET state=rejoin reason=connect_timeouts n=10
+T=173774 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=184808 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-31 security=3 group=4 pair=4 auth=2
+T=184834 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-50 security=3 group=4 pair=4 auth=2
+T=184843 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-75 security=3 group=4 pair=4 auth=2
+T=184855 NET_AP ssid="!!" len=2 channel=7 rssi=-75 security=3 group=4 pair=4 auth=2
+T=184867 NET_AP ssid="" len=0 channel=7 rssi=-74 security=0 group=1 pair=1 auth=0
+T=184877 NET_AP ssid="" len=0 channel=7 rssi=-78 security=3 group=4 pair=4 auth=2
+T=184895 NET state=assoc ssid=wfc_saved aps_seen=6
+T=185226 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=322
+T=262469 NET state=rejoin reason=connect_timeouts n=10
+T=262478 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=273501 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-40 security=3 group=4 pair=4 auth=2
+T=273510 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-45 security=3 group=4 pair=4 auth=2
+T=273529 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-77 security=3 group=4 pair=4 auth=2
+T=273538 NET_AP ssid="" len=0 channel=7 rssi=-74 security=3 group=4 pair=4 auth=2
+T=273558 NET_AP ssid="!!" len=2 channel=7 rssi=-75 security=3 group=4 pair=4 auth=2
+T=273586 NET_AP ssid="" len=0 channel=7 rssi=-74 security=0 group=1 pair=1 auth=0
+T=273617 NET state=assoc ssid=wfc_saved aps_seen=6
+T=273902 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=268
+T=351145 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=40
+T=351163 NET state=rejoin reason=connect_timeouts n=10
+T=351175 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=362194 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-47 security=3 group=4 pair=4 auth=2
+T=362203 NET_AP ssid="" len=0 channel=7 rssi=-75 security=3 group=4 pair=4 auth=2
+T=362227 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-79 security=3 group=4 pair=4 auth=2
+T=362237 NET_AP ssid="!!" len=2 channel=7 rssi=-75 security=3 group=4 pair=4 auth=2
+T=362246 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-33 security=3 group=4 pair=4 auth=2
+T=362255 NET_AP ssid="" len=0 channel=7 rssi=-77 security=0 group=1 pair=1 auth=0
+T=362273 NET state=assoc ssid=wfc_saved aps_seen=6
+T=362562 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=280
+T=439822 NET state=rejoin reason=connect_timeouts n=10
+T=439843 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=450887 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-35 security=3 group=4 pair=4 auth=2
+T=450899 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-46 security=3 group=4 pair=4 auth=2
+T=450917 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-77 security=3 group=4 pair=4 auth=2
+T=450926 NET_AP ssid="!!" len=2 channel=7 rssi=-78 security=3 group=4 pair=4 auth=2
+T=450936 NET_AP ssid="" len=0 channel=7 rssi=-78 security=0 group=1 pair=1 auth=0
+T=450949 NET_AP ssid="" len=0 channel=7 rssi=-79 security=3 group=4 pair=4 auth=2
+T=450965 NET state=assoc ssid=wfc_saved aps_seen=6
+T=453027 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=2053
+T=530269 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=60
+T=530279 NET state=rejoin reason=connect_timeouts n=10
+T=530288 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=541302 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-43 security=3 group=4 pair=4 auth=2
+T=541324 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-32 security=3 group=4 pair=4 auth=2
+T=541350 NET_AP ssid="!!" len=2 channel=7 rssi=-77 security=3 group=4 pair=4 auth=2
+T=541378 NET_AP ssid="" len=0 channel=7 rssi=-79 security=0 group=1 pair=1 auth=0
+T=541400 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-76 security=3 group=4 pair=4 auth=2
+T=541412 NET_AP ssid="" len=0 channel=7 rssi=-79 security=3 group=4 pair=4 auth=2
+T=541437 NET state=assoc ssid=wfc_saved aps_seen=6
+T=541770 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=281
+T=619029 NET state=rejoin reason=connect_timeouts n=10
+T=619051 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=630078 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-32 security=3 group=4 pair=4 auth=2
+T=630102 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-44 security=3 group=4 pair=4 auth=2
+T=630124 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-76 security=3 group=4 pair=4 auth=2
+T=630157 NET_AP ssid="!!" len=2 channel=7 rssi=-79 security=3 group=4 pair=4 auth=2
+T=630188 NET state=assoc ssid=wfc_saved aps_seen=4
+T=630480 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=268
+T=707739 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=80
+T=707766 NET state=rejoin reason=connect_timeouts n=10
+T=707792 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=718838 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-74 security=3 group=4 pair=4 auth=2
+T=718862 NET_AP ssid="" len=0 channel=7 rssi=-78 security=0 group=1 pair=1 auth=0
+T=718905 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-37 security=3 group=4 pair=4 auth=2
+T=718932 NET_AP ssid="!!" len=2 channel=7 rssi=-75 security=3 group=4 pair=4 auth=2
+T=718960 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-43 security=3 group=4 pair=4 auth=2
+T=718982 NET_AP ssid="" len=0 channel=7 rssi=-77 security=3 group=4 pair=4 auth=2
+T=719005 NET state=assoc ssid=wfc_saved aps_seen=6
+T=719290 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=264
+T=796566 NET state=rejoin reason=connect_timeouts n=10
+T=796588 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=807615 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-33 security=3 group=4 pair=4 auth=2
+T=807640 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-44 security=3 group=4 pair=4 auth=2
+T=807662 NET_AP ssid="" len=0 channel=7 rssi=-77 security=3 group=4 pair=4 auth=2
+T=807694 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-74 security=3 group=4 pair=4 auth=2
+T=807725 NET_AP ssid="!!" len=2 channel=7 rssi=-77 security=3 group=4 pair=4 auth=2
+T=807750 NET_AP ssid="" len=0 channel=7 rssi=-78 security=0 group=1 pair=1 auth=0
+T=807772 NET state=assoc ssid=wfc_saved aps_seen=6
+T=808066 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=273
+T=885326 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=100
+T=885352 NET state=rejoin reason=connect_timeouts n=10
+T=885374 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=896408 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-45 security=3 group=4 pair=4 auth=2
+T=896443 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-32 security=3 group=4 pair=4 auth=2
+T=896465 NET_AP ssid="!!" len=2 channel=7 rssi=-76 security=3 group=4 pair=4 auth=2
+T=896498 NET_AP ssid="" len=0 channel=7 rssi=-76 security=0 group=1 pair=1 auth=0
+T=896519 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-76 security=3 group=4 pair=4 auth=2
+T=896543 NET_AP ssid="" len=0 channel=7 rssi=-77 security=3 group=4 pair=4 auth=2
+T=896564 NET state=assoc ssid=wfc_saved aps_seen=6
+T=896859 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=258
+T=974119 NET state=rejoin reason=connect_timeouts n=10
+T=974141 NET state=retry reason=rejoin try=1 wait_ms=5000
+T=985168 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-35 security=3 group=4 pair=4 auth=2
+T=985192 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-76 security=3 group=4 pair=4 auth=2
+T=985214 NET_AP ssid="" len=0 channel=7 rssi=-78 security=3 group=4 pair=4 auth=2
+T=985252 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-43 security=3 group=4 pair=4 auth=2
+T=985283 NET_AP ssid="!!" len=2 channel=7 rssi=-78 security=3 group=4 pair=4 auth=2
+T=985311 NET_AP ssid="" len=0 channel=7 rssi=-77 security=0 group=1 pair=1 auth=0
+T=985335 NET state=assoc ssid=wfc_saved aps_seen=6
+T=985653 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=283
+T=1014838 NET quiet=1 state=5
+T=1015065 NET state=paused
+T=72 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=64 arm9_scfg_ext=8307b100
+T=73 HEAP start=02074fa4 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=115 NET state=scan mode=dsi ssid=wfc_saved init_ms=31
+T=115 BOOT_DONE boot_ms=115 menu_ms=79
+T=6116 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-70 security=3 group=4 pair=4 auth=2
+T=6146 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-28 security=3 group=4 pair=4 auth=2
+T=6168 NET_AP ssid="" len=0 channel=7 rssi=-76 security=0 group=1 pair=1 auth=0
+T=6198 NET_AP ssid="DAHUA_3U9D72" len=12 channel=9 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6244 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-48 security=3 group=4 pair=4 auth=2
+T=6265 NET_AP ssid="" len=0 channel=7 rssi=-76 security=3 group=4 pair=4 auth=2
+T=6289 NET_AP ssid="!!" len=2 channel=7 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6315 NET_AP ssid="" len=0 channel=9 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6343 NET state=assoc ssid=wfc_saved aps_seen=8
+T=6634 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=269
+T=11682 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=1
+T=19739 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=2
+T=27779 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=3
+T=83977 NET state=rejoin reason=connect_timeouts n=10
+T=83999 NET state=retry reason=rejoin try=1 wait_ms=5000 wd_s=180 dead_s=83 quiet=0
+T=95026 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-75 security=3 group=4 pair=4 auth=2
+T=95048 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-49 security=3 group=4 pair=4 auth=2
+T=95081 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-42 security=3 group=4 pair=4 auth=2
+T=95107 NET state=assoc ssid=wfc_saved aps_seen=3
+T=95411 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=282
+T=172670 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=20
+T=172692 NET state=rejoin reason=connect_timeouts n=10
+T=172714 NET state=retry reason=rejoin try=1 wait_ms=5000 wd_s=180 dead_s=172 quiet=0
+T=180125 NET state=net_watchdog action=reboot dead_ms=180010 last_state=2
+T=180156 NET state=reboot_send
+T=72 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=64 arm9_scfg_ext=8307b100
+T=73 HEAP start=02074fa4 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=115 NET state=scan mode=dsi ssid=wfc_saved init_ms=31
+T=115 BOOT_DONE boot_ms=115 menu_ms=79
+T=6116 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-72 security=3 group=4 pair=4 auth=2
+T=6145 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-54 security=3 group=4 pair=4 auth=2
+T=6167 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-38 security=3 group=4 pair=4 auth=2
+T=6212 NET_AP ssid="" len=0 channel=7 rssi=-77 security=0 group=1 pair=1 auth=0
+T=6243 NET_AP ssid="" len=0 channel=7 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6265 NET_AP ssid="!!" len=2 channel=7 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6288 NET_AP ssid="MERCUSYS_A01A" len=13 channel=4 rssi=160 security=3 group=4 pair=4 auth=2
+T=6309 NET state=assoc ssid=wfc_saved aps_seen=7
+T=6601 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=270
+T=11665 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=1
+T=19705 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=2
+T=73 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=64 arm9_scfg_ext=8307b100
+T=73 HEAP start=02074fa4 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=115 NET state=scan mode=dsi ssid=wfc_saved init_ms=31
+T=115 BOOT_DONE boot_ms=115 menu_ms=79
+T=6116 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-48 security=3 group=4 pair=4 auth=2
+T=6155 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-40 security=3 group=4 pair=4 auth=2
+T=6182 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-73 security=3 group=4 pair=4 auth=2
+T=6213 NET_AP ssid="!!" len=2 channel=7 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6249 NET_AP ssid="" len=0 channel=7 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6271 NET_AP ssid="NAIBELIS" len=8 channel=5 rssi=160 security=3 group=3 pair=4 auth=2
+T=6298 NET state=assoc ssid=wfc_saved aps_seen=6
+T=6667 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=295
+T=11715 NET state=connect_failed host=192.168.0.100 port=7777 errno=116 try=1
+T=19756 NET state=connect_failed host=192.168.0.100 port=7777 errno=116 try=2
+T=27796 NET state=connect_failed host=192.168.0.100 port=7777 errno=116 try=3
+T=38912 NET state=linked ip=192.168.0.103 host=192.168.0.100 port=7777
+T=91666 NET quiet=1 state=6
+T=91934 NET state=paused
+T=286969 AFTERRUN reboot ok=1
+T=84 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=64 arm9_scfg_ext=8307b100
+T=84 HEAP start=02074fa4 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=115 NET state=scan mode=dsi ssid=wfc_saved init_ms=20
+T=115 BOOT_DONE boot_ms=115 menu_ms=90
+T=6116 NET_AP ssid="DanyR-Wifi" len=10 channel=2 rssi=-51 security=3 group=4 pair=4 auth=2
+T=6147 NET_AP ssid="DanyR-Wifi2" len=11 channel=4 rssi=-37 security=3 group=4 pair=4 auth=2
+T=6168 NET_AP ssid="!!" len=2 channel=7 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6209 NET_AP ssid="" len=0 channel=7 rssi=-78 security=0 group=1 pair=1 auth=0
+T=6243 NET_AP ssid="" len=0 channel=7 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6265 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-79 security=3 group=4 pair=4 auth=2
+T=6288 NET_AP ssid="" len=0 channel=5 rssi=158 security=3 group=3 pair=4 auth=2
+T=6305 NET state=assoc ssid=wfc_saved aps_seen=7
+T=8657 NET state=associated ip=192.168.0.103 gateway=192.168.0.1 assoc_ms=2342
+T=11465 NET state=linked ip=192.168.0.103 host=192.168.0.100 port=7777
+T=19956 NET state=connect_failed host=192.168.0.100 port=7777 errno=116 try=1
+T=28013 NET state=connect_failed host=192.168.0.100 port=7777 errno=116 try=2
+T=36070 NET state=connect_failed host=192.168.0.100 port=7777 errno=116 try=3
+T=87270 NET state=linked ip=192.168.0.103 host=192.168.0.100 port=7777

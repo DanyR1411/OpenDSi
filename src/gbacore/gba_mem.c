@@ -1080,9 +1080,16 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
 // 1 (ready). A command is complete when the game reads: its length gives the
 // address width (6: 512 B, 14: 8 KB). Data in g->sram. Writes finish at once.
 // All of it runs from main RAM (rare; ITCM is full).
-static struct { u8 n, rpos, reading; u16 raddr; u8 in[96]; } ee;
+static struct { u8 n, rpos, reading; u16 raddr; u16 bytes; u8 in[96]; } ee;
 
 void gba_eeprom_reset(void) { memset(&ee, 0, sizeof(ee)); }
+
+u32 gba_eeprom_save_bytes(const gba_t *g)
+{
+    if (g->save_type != GBA_SAVE_EEPROM) return 0;
+    if (ee.bytes == 512 || ee.bytes == 8192) return ee.bytes;
+    return g->rom_size > 0x1000000 ? 8192 : 512;
+}
 
 static bool ee_at(const gba_t *g, u32 a)
 {
@@ -1097,9 +1104,10 @@ __attribute__((noinline)) static void ee_command(gba_t *g)
     u32 cmd = ee.in[0] << 1 | ee.in[1];
     u32 abits = cmd == 3 ? n - 3 : cmd == 2 ? n - 67 : 0;
     if (abits != 6 && abits != 14) return;          // not a command
+    ee.bytes = abits == 14 ? 8192 : 512;
     u32 addr = 0;
     for (u32 i = 0; i < abits; i++) addr = addr << 1 | ee.in[2 + i];
-    addr &= 0x3FF;
+    addr &= abits == 14 ? 0x3FF : 0x3F;
     if (cmd == 3) {                                 // read request
         ee.raddr = (u16)addr; ee.reading = 1; ee.rpos = 0;
         return;
@@ -1107,7 +1115,7 @@ __attribute__((noinline)) static void ee_command(gba_t *g)
     for (u32 b = 0; b < 8; b++) {                   // write
         u8 v = 0;
         for (u32 i = 0; i < 8; i++) v = (u8)(v << 1 | ee.in[2 + abits + 8 * b + i]);
-        g->sram[(addr * 8 + b) & 0x1FFF] = v;
+        g->sram[(addr * 8 + b) & (ee.bytes - 1)] = v;
     }
     g->save_dirty = 1;
 }
@@ -1127,7 +1135,8 @@ __attribute__((noinline)) static u16 ee_read_bit(gba_t *g)
     if (ee.rpos >= 68) ee.reading = 0;
     if (p < 4) return 0;
     u32 k = p - 4;
-    return (g->sram[(ee.raddr * 8 + k / 8) & 0x1FFF] >> (7 - (k & 7))) & 1;
+    u32 bytes = ee.bytes ? ee.bytes : 8192;
+    return (g->sram[(ee.raddr * 8 + k / 8) & (bytes - 1)] >> (7 - (k & 7))) & 1;
 }
 
 // 0x0D region of an EEPROM game: the chip, else ROM data (over 16 MB).

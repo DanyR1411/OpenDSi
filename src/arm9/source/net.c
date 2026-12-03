@@ -219,6 +219,21 @@ static uint8_t xfer_buf[4096];           // 4 KB: TCP segments are ~1.5 KB
 
 // ----------------------------------------------------------- commands --
 
+static bool path_ok(const char *path)
+{
+    if (!path || path[0] != '/')
+        return false;
+    for (const char *p = path; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 32 || c == '\\')
+            return false;
+        if (c == '.' && p[1] == '.' && (p[2] == '/' || p[2] == 0) &&
+            (p == path || p[-1] == '/'))
+            return false;
+    }
+    return true;
+}
+
 static void cmd_ls(const char *path)
 {
     DIR *d = opendir(path);
@@ -279,8 +294,20 @@ static void cmd_put(char *args)
     *sp = 0;
     long size = atol(sp + 1);
     const char *path = args;
+    if (!path_ok(path)) {
+        sendf("ERR bad_path");
+        return;
+    }
+    if (size < 0) {
+        sendf("ERR bad_size");
+        return;
+    }
     char tmp[300];
-    snprintf(tmp, sizeof(tmp), "%s.part", path);
+    int tn = snprintf(tmp, sizeof(tmp), "%s.part", path);
+    if (tn < 0 || (size_t)tn >= sizeof(tmp)) {
+        sendf("ERR path_too_long");
+        return;
+    }
     FILE *f = fopen(tmp, "wb");
     if (!f) {
         sendf("ERR open errno=%d", errno);
@@ -301,7 +328,7 @@ static void cmd_put(char *args)
         left -= want;
         crash_main_beat++;      // progress: keep the watchdog quiet
     }
-    fclose(f);
+    if (fclose(f) != 0) ok = false;
     crash_wd_pause = false;
     if (!ok) {
         remove(tmp);
@@ -309,7 +336,11 @@ static void cmd_put(char *args)
         return;
     }
     remove(path);
-    rename(tmp, path);
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        sendf("ERR rename errno=%d", errno);
+        return;
+    }
     if (strstr(path, "wifi.cfg"))
         remove(ODSI_DIR "/static_ip.off");   // new settings: try static IP again
     uint32_t ms = tm_ms() - t0;
@@ -331,16 +362,20 @@ static void handle_line(char *line)
         sendf("PONG ms=%lu beat=%lu eagain=%lu", (unsigned long)tm_ms(),
               (unsigned long)crash_main_beat, (unsigned long)eagain_count);
     } else if (!strcmp(line, "LS")) {
-        cmd_ls(arg[0] ? arg : "/");
+        const char *path = arg[0] ? arg : "/";
+        if (!path_ok(path)) sendf("ERR bad_path");
+        else cmd_ls(path);
     } else if (!strcmp(line, "GET")) {
-        cmd_get(arg);
+        if (!path_ok(arg)) sendf("ERR bad_path");
+        else cmd_get(arg);
     } else if (!strcmp(line, "PUT")) {
         cmd_put(arg);
     } else if (!strcmp(line, "RM")) {
-        sendf(remove(arg) == 0 ? "OK" : "ERR remove");
+        if (!path_ok(arg)) sendf("ERR bad_path");
+        else sendf(remove(arg) == 0 ? "OK" : "ERR remove errno=%d", errno);
     } else if (!strcmp(line, "MKDIR")) {
-        mkdir(arg, 0777);
-        sendf("OK");
+        if (!path_ok(arg)) sendf("ERR bad_path");
+        else sendf(mkdir(arg, 0777) == 0 ? "OK" : "ERR mkdir errno=%d", errno);
     } else if (!strcmp(line, "SCREEN")) {
         tm_capture_screen_state("net_request");
         sendf("OK");

@@ -276,6 +276,7 @@ u32 gba_m4a_fast(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n, u32 *x);
 // Cartridge clock (g->rtc != NULL).
 void gba_rtc_reset(gba_t *g);                // from gba_reset
 void gba_eeprom_reset(void);                 // from gba_reset (save type EEPROM)
+u32 gba_eeprom_save_bytes(const gba_t *g);    // 512/8192 once detected, else heuristic
 void gba_dma_reset(void);                    // from gba_reset: DMA latches
 void gba_rtc_write(gba_t *g, u32 a, u16 v);  // port write (0x080000C4-C9)
 void gba_rtc_patch(gba_t *g, u8 *page0);     // port values into a (re)loaded ROM page 0

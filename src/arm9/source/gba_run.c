@@ -3,10 +3,12 @@
 // the top screen, logs progress to TRAP.LOG, and keeps the watchdog and the
 // Wi-Fi link alive. This is a diagnostic run, not full-speed play.
 #include <nds.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "../../common/odsi_shared.h"
 #include "../../gbacore/gba.h"
@@ -177,13 +179,13 @@ GBA_NW static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
 
 static void on_swi(void *ctx, u32 num, u32 pc) { (void)ctx; (void)num; (void)pc; }
 
-static u32 save_size(int type)
+static u32 save_size(gba_t *g, int type)
 {
     switch (type) {
     case GBA_SAVE_FLASH128: return 128 * 1024;
     case GBA_SAVE_FLASH64: return 64 * 1024;
     case GBA_SAVE_SRAM: return 32 * 1024;
-    case GBA_SAVE_EEPROM: return 8 * 1024;              // 512 B chips use the first 512 bytes
+    case GBA_SAVE_EEPROM: return gba_eeprom_save_bytes(g);
     default: return 0;
     }
 }
@@ -195,15 +197,35 @@ static void save_flush(run_t *r)
     g->save_dirty = 0;
     r->save_quiet = 0;
     if (!r->save_bytes) return;
+    if (g->save_type == GBA_SAVE_EEPROM) {
+        u32 sz = gba_eeprom_save_bytes(g);
+        if (sz) r->save_bytes = sz;
+    }
     u32 crc = odsi_crc32(0, g->sram, r->save_bytes);
     if (crc == r->save_crc) return;
     u32 t = tm_ms();
-    FILE *f = fopen(r->save_path, "wb");
-    size_t n = f ? fwrite(g->sram, 1, r->save_bytes, f) : 0;
-    if (f) fclose(f);
-    if (n == r->save_bytes) r->save_crc = crc;
-    TRAPLOG("GBA_SAVE_WRITE", "path=%s bytes=%lu ok=%d crc=%08lx ms=%lu", r->save_path,
-            (unsigned long)r->save_bytes, n == r->save_bytes, (unsigned long)crc, (unsigned long)(tm_ms() - t));
+    char tmp[268];
+    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", r->save_path);
+    bool ok = false;
+    int err = 0;
+    if (tn < 0 || (size_t)tn >= sizeof(tmp)) {
+        err = ENAMETOOLONG;
+    } else {
+        FILE *f = fopen(tmp, "wb");
+        size_t n = f ? fwrite(g->sram, 1, r->save_bytes, f) : 0;
+        if (f && fclose(f) != 0) { n = 0; if (!err) err = errno; }
+        if (n == r->save_bytes) {
+            remove(r->save_path);
+            if (rename(tmp, r->save_path) == 0) ok = true;
+            else err = errno;   // keep tmp for recovery
+        } else {
+            if (!err) err = f ? EIO : errno;
+            remove(tmp);
+        }
+    }
+    if (ok) r->save_crc = crc;
+    TRAPLOG("GBA_SAVE_WRITE", "path=%s bytes=%lu ok=%d crc=%08lx ms=%lu err=%d", r->save_path,
+            (unsigned long)r->save_bytes, ok, (unsigned long)crc, (unsigned long)(tm_ms() - t), err);
 }
 
 #ifdef ODSI_DEV
@@ -546,7 +568,7 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     r.last_dispcnt = 0xFFFFFFFF;
     r.play = play;
     if (play) {
-        r.save_bytes = save_size(save_type);
+        r.save_bytes = save_size(g, save_type);
 #ifdef ODSI_DEV
         if (gba_no_save) r.save_bytes = 0;              // tests: never touch the player's .sav
 #endif
@@ -557,8 +579,8 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
         size_t got = sf ? fread(g->sram, 1, r.save_bytes, sf) : 0;
         if (sf) fclose(sf);
         r.save_crc = odsi_crc32(0, g->sram, r.save_bytes);
-        TRAPLOG("GBA_SAVE_LOAD", "path=%s bytes=%lu loaded=%lu", r.save_path,
-                (unsigned long)r.save_bytes, (unsigned long)got);
+        TRAPLOG("GBA_SAVE_LOAD", "path=%s bytes=%lu loaded=%lu type=%d", r.save_path,
+                (unsigned long)r.save_bytes, (unsigned long)got, save_type);
     }
 
     // Top screen: the DS 2D engine shows the GBA picture. The console comes

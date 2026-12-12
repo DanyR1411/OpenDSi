@@ -1757,3 +1757,14 @@ Boot: the real crt0 (DSi detection by the 0x0C mirror; arm9i copy via the DSi he
 - Negative test: v149b (DSi crash on 1942, DMA nesting): caught in 2 s with the path
   __nw_23 -> gba_write16 -> __io_notify_veneer -> jump to 0x0A68.
 melonDS stays as a second check until a9sim has a longer record.
+
+a9sim checks (v149f): the cache model catches both broken test builds (no DC_FlushRange after
+translation: FETCH_DIRTY_DCACHE in 3/3 games; no IC_InvalidateRange: STALE_ICACHE in 3/3).
+Pitfall found on the way: make did not rebuild after two source edits in the same second
+(the "restored" build was still the broken one): compare the ELF md5 with the frozen build.
+New a9sim options: -prof (ARM9 instructions per function inside the probe run; translated
+code by area: arena / NWRAM tier) and -count sym (calls and callers). Work counter
+(instructions per frame) vs DSi fps, v149e -> v149f: Digimon -5.6 % / +5.5 %, DBZ -3.1 / +2.1,
+Chessmaster -2.8 / +2.6, DBZ [E] -3.6 / +0.1 (outlier): a screening proxy, the DSi decides.
+odsi_crc32 (2-3 % of a probe's instructions): state_crc only, twice per run, outside the
+measured window: no bench distortion.

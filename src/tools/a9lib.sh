@@ -7,6 +7,7 @@
 # timing model): speed comes from the DSi (fastbench.sh).
 # Usage: src/tools/a9lib.sh arm9.elf [list] (default device_logs/library/prof_list.txt)
 #   EXTRA="LINE;LINE": more autorun lines (e.g. FAST ON; DEV knobs). JOBS: parallel runs.
+#   SIMARGS: a9sim options (-prof). Output logs/work.tsv: ROM, ARM9 instructions in the probe run.
 # Needs the states of fastbench.sh's step 1 (run it once per list: it builds them on the Mac).
 set -u
 cd "$(dirname "$0")/../.."
@@ -41,7 +42,7 @@ with open(f'{w}/jobs.txt', 'w') as jobs:
 print(f'jobs: {len(roms) - miss} of {len(roms)} (missing states: {miss}; run fastbench.sh once for them)', file=sys.stderr)
 P
 t0=$(date +%s)
-xargs -P ${JOBS:-$(sysctl -n hw.ncpu)} -I{} sh -c "$SIM $ELF {} > {}/sim.txt 2>&1" < $W/jobs.txt
+xargs -P ${JOBS:-$(sysctl -n hw.ncpu)} -I{} sh -c "$SIM $ELF {} ${SIMARGS:-} > {}/sim.txt 2>&1" < $W/jobs.txt
 python3 - "$W" "${EXTRA:-}" <<'P'
 import sys, os, glob, re
 w, extra = sys.argv[1], sys.argv[2]
@@ -61,6 +62,12 @@ for d in sorted(glob.glob(f'{w}/r[0-9]*')):
         print(f'{name[:44]:44} crc={crc} ref={ref} stop={stop} {fat[0][:120] if fat else ""}')
         for h in hz[:3]: print('    ' + h[:160])
 n = ok + bad
+work = []
+for d in sorted(glob.glob(f'{w}/r[0-9]*')):
+    ref, name = open(f'{d}/ref.txt').read().rstrip('\n').split('\t')
+    m = re.search(r'A9SIM_PROBE runs=\d+ instructions=(\d+)', open(f'{d}/sim.txt', errors='replace').read())
+    if m: work.append(f'{name}\t{m.group(1)}')
+open(f'{w}/work.tsv', 'w').write('\n'.join(work) + '\n')
 print(f'A9LIB rows={n} ok={ok} bad={bad} mode={"fast (crash/hazard check only)" if fast else "exact"} logs={w}')
 P
 echo "time $(( $(date +%s) - t0 )) s"

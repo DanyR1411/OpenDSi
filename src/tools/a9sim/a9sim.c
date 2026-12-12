@@ -471,6 +471,7 @@ static void hostpath(u32 a, char *out, size_t n)
 }
 static void ret_val(u32 v) { C.r[0] = v; }
 static int verbose;
+static const char *count_sym;
 
 typedef void (*hle_fn)(void);
 static void h_nop(void) { }                       // return, no register change
@@ -525,7 +526,20 @@ static void h_stop(void) { stop_now = true; exit_code = (int)arg(0); }
 static void h_autorun(void) { ret_trap = C.r[14] & ~1u; }       // runs on (pass-through); stop at its return
 static bool probe_seen;
 static u64 probes;
-static void h_probe(void) { probe_seen = true; probes++; }    // pass-through
+static u32 probe_ret; static u64 probe_i0, probe_icount;
+static void h_probe(void) { probe_seen = true; probes++; probe_ret = C.r[14] & ~1u; probe_i0 = C.icount; }    // pass-through
+// -prof: instructions per 4-byte code address while a probe runs (ITCM, main RAM 4 MB, NWRAM 1 MB)
+static u32 *prof_itcm, *prof_ram, *prof_nw; static bool prof_on;
+static u64 prof_other;
+static u32 cnt_lr[64]; static u64 cnt_n[64]; static int ncnt; static u64 cnt_total, cnt_in_probe;
+static void h_count(void)                         // -count sym: calls and callers (pass-through)
+{
+    cnt_total++; if (probe_ret) cnt_in_probe++;
+    u32 lr = C.r[14] & ~1u; int k = 0;
+    while (k < ncnt && cnt_lr[k] != lr) k++;
+    if (k == ncnt && ncnt < 64) { cnt_lr[ncnt] = lr; cnt_n[ncnt] = 0; ncnt++; }
+    if (k < ncnt) cnt_n[k]++;
+}
 static void h_crash_poll(void) { if (probe_seen) stop_now = true; }   // main loop after the autorun's probe runs
 
 typedef struct { const char *name; hle_fn fn; bool pass; } hle_t;
@@ -550,6 +564,7 @@ static const hle_t hle_list[] = {
     { "cothread_yield_irq", h_vblank, 0 },         // wait for an IRQ: none here (counts as a VBlank)
     { "gba_run_probe", h_probe, 1 }, { "crash_poll", h_crash_poll, 0 },                    // main.c menu file list: empty (probe runs use autorun)                      // crt0: ARM7 handshake (no ARM7 here)
 };
+static const hle_t count_hle = { "count", h_count, 1 };
 #define HLE_HASH 1024
 static struct { u32 addr; const hle_t *h; } hle_tab[HLE_HASH];
 static u8 hle_bits[0x80000];                      // (pc >> 1) & 0x3FFFFF
@@ -618,6 +633,8 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "-n") && i + 1 < argc) maxn = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "-v")) verbose = 1;
         else if (!strcmp(argv[i], "-nocache")) cache_check = false;
+        else if (!strcmp(argv[i], "-prof")) prof_on = true;
+        else if (!strcmp(argv[i], "-count") && i + 1 < argc) count_sym = argv[++i];
     }
     snprintf(sdroot, sizeof sdroot, "%s", argv[2]);
     ram = calloc(1, 0x1000000); wram = calloc(1, 0x1000000); vram = calloc(1, 0x1000000);
@@ -632,6 +649,8 @@ int main(int argc, char **argv)
         u32 a = sym_addr(hle_list[i].name);
         if (a) hle_add(a, &hle_list[i]); else if (verbose) fprintf(stderr, "a9sim: no symbol %s\n", hle_list[i].name);
     }
+    if (count_sym) { u32 a = sym_addr(count_sym); if (!a) { fprintf(stderr, "a9sim: no symbol %s\n", count_sym); return 1; } hle_add(a, &count_hle); }
+    if (prof_on) { prof_itcm = calloc(0x4000, 4); prof_ram = calloc(0x800000, 4); prof_nw = calloc(0x80000, 4); }
     cpu_set_cpsr(0xD3);                           // SVC, IRQ/FIQ off, ARM
     u32 skip_hle = 0;
     u64 next_report = 2000ull * 1000 * 1000;
@@ -652,6 +671,13 @@ int main(int argc, char **argv)
             }
         }
         skip_hle = 0;
+        if (probe_ret && pc == probe_ret) { probe_icount += C.icount - probe_i0; probe_ret = 0; }
+        if (prof_on && probe_ret) {
+            if ((pc >> 24) == 1) prof_itcm[(pc & 0x7FFF) >> 1]++;
+            else if ((pc >> 24) == 2) prof_ram[(pc & 0xFFFFFF) >> 1]++;
+            else if ((pc >> 20) == 0x037) prof_nw[(pc & 0xFFFFF) >> 1]++;
+            else prof_other++;
+        }
         u32 before = C.r[15];
         cpu_step();
         if (C.r[15] != before + ((C.cpsr & 0x20) ? 2 : 4)) { trail[ntrail++ & 63] = C.r[15]; }
@@ -674,6 +700,32 @@ int main(int argc, char **argv)
         u32 sp = C.r[13];
         fprintf(stderr, "  stack words that look like return addresses:\n");
         for (int i = 0, k = 0; i < 256 && k < 12; i++) { u32 v = mem_r32(sp + 4 * (u32)i); if ((v >> 24) == 2 && v < 0x02031000 && v > 0x02004b00) { fprintf(stderr, "    %s\n", symfmt(v & ~1u)); k++; } }
+    }
+    if (count_sym) { fprintf(stderr, "A9SIM_COUNT %s calls=%llu in_probe=%llu\n", count_sym, (unsigned long long)cnt_total, (unsigned long long)cnt_in_probe);
+        for (int k = 0; k < ncnt; k++) fprintf(stderr, "A9SIM_COUNT   %llu from %s\n", (unsigned long long)cnt_n[k], symfmt(cnt_lr[k])); }
+    fprintf(stderr, "A9SIM_PROBE runs=%llu instructions=%llu\n", (unsigned long long)probes, (unsigned long long)probe_icount);
+    if (prof_on) {   // per symbol; code without a symbol (translated code: arena on the heap, NWRAM tier) by area
+        u32 heap0 = sym_addr("__twl_end__"); if (!heap0) heap0 = 0x02100000;
+        typedef struct { const char *n; u64 c; } ps_t; static ps_t ps[8192]; int np = 0; u64 xl_arena = 0, xl_tier = 0, tot = 0;
+        for (int reg = 0; reg < 3; reg++) {
+            u32 *a = reg == 0 ? prof_itcm : reg == 1 ? prof_ram : prof_nw, n = reg == 0 ? 0x4000 : reg == 1 ? 0x800000 : 0x80000;
+            u32 base = reg == 0 ? 0x01000000 : reg == 1 ? 0x02000000 : 0x03700000;
+            for (u32 i = 0; i < n; i++) {
+                if (!a[i]) continue;
+                u32 ad = base + i * 2; tot += a[i];
+                const char *nm; u32 off;
+                if (reg == 1 && ad >= heap0) { xl_arena += a[i]; continue; }          // heap: translated code
+                if (reg == 2 && ad >= 0x0370F3A8) { xl_tier += a[i]; continue; }           // past .nwram/.nwtail: tier
+                nm = sym_name(ad, &off);
+                int k = 0; while (k < np && ps[k].n != nm) k++;
+                if (k == np && np < 8192) { ps[np].n = nm; ps[np].c = 0; np++; }
+                if (k < np) ps[k].c += a[i];
+            }
+        }
+        for (int i = 0; i < np; i++) for (int j = i + 1; j < np; j++) if (ps[j].c > ps[i].c) { ps_t t = ps[i]; ps[i] = ps[j]; ps[j] = t; }
+        fprintf(stderr, "A9SIM_PROF total=%llu translated_arena=%llu translated_tier=%llu other=%llu\n", (unsigned long long)tot,
+                (unsigned long long)xl_arena, (unsigned long long)xl_tier, (unsigned long long)prof_other);
+        for (int i = 0; i < np && i < 25; i++) fprintf(stderr, "A9SIM_PROF %6.2f%% %s\n", 100.0 * ps[i].c / (tot ? tot : 1), ps[i].n);
     }
     fprintf(stderr, "A9SIM_END instructions=%llu vblanks=%llu stop=%s hazards fetch_dirty=%llu stale_icache=%llu dma_dirty=%llu dinval_dirty=%llu\n",
             (unsigned long long)C.icount, (unsigned long long)frames, stop_now ? (probe_seen ? "autorun_done" : "exit") : C.icount >= maxn ? "limit" : "autorun_end",

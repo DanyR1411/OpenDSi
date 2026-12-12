@@ -1878,3 +1878,10 @@ DTCM: .sbss 0x20E4 (+228 B); ITCM and NWRAM ends unchanged; heap start 0x0208C7A
 v150b = v150a + PLAN P2.6 (release knob TMKEEP, default 1): a moved ROM block keeps the links into its
 old arena copy (valid code until its ring chunk is evicted, then slots_evict unlinks it); RAM blocks
 still unlink at the move (SMC). a9games EXACT.
+H1 repeat (reverse order, round-robin first, rr1b_v149o): vs pseudo-random rr0 +0.38 % mean (6 ROMs > +1 %,
+0 < -1 %); vs the first round-robin pass rr1 -0.10 % mean, median 0.00: the gain repeats. Pass rr0b running.
+H1 pass rr0b (pseudo-random, last): 34.70. ABBA result: round-robin vs pseudo-random +0.68 % (rr0b->rr1b),
++0.48 % (rr0->rr1); pseudo-random passes agree (-0.26 %), round-robin passes agree (-0.10 %). Confirmed.
+v150b TMKEEP 1 vs 0 (a9lib, same binary, 59/59 EXACT): est -0.91 % mean, median -0.16 %, 25 better /
+8 worse (max +2.2 % Chessmaster): instructions -1.19 %, NWRAM fills -0.96 %, but I-fill main +1.79 %
+(linked arena copies keep running from main RAM). DSi A/B queued.

@@ -77,7 +77,7 @@ results; this file holds the durable conclusions).
 | F33 | The DSi/est spread (1.48-1.92) does not correlate with any profile category (abs(r) <= 0.37): the missing DSi cost is not explained by one area | correlation over 58 ROMs (2026-12-12) |
 | F34 | fps vs guest instructions per frame r = -0.70, fps vs HC/I r = -0.21: slow ROMs are slow mainly because the game does more work; the emulator's cost per guest instruction is similar for all ROMs (median 80) | DATA.md A |
 | F35 | The a9sim cache model replaces lines round-robin; the DSi runs pseudo-random (F6) | a9sim.c `dc_rr`/`ic_rr`; METHODS W11 |
-| F36 | **Round-robin cache replacement is faster on the DSi**: +0.48 % mean, median +0.34 %, 37 ROMs up / 17 equal / 5 down (min -0.4 %), Crash 2 +7.3 %, Doom 2 +3.7 %; c1 read back 0005707d. Round-robin also matches the a9sim model (F35) | resdb rr0_v149o / rr1_v149o (2026-12-13); repeat in reverse order queued |
+| F36 | **Round-robin cache replacement is faster on the DSi**: +0.48 % mean, median +0.34 %, 37 ROMs up / 17 equal / 5 down (min -0.4 %), Crash 2 +7.3 %, Doom 2 +3.7 %; c1 read back 0005707d. Round-robin also matches the a9sim model (F35) | resdb rr0_v149o / rr1_v149o (2026-12-13); reverse-order repeat rr1b: +0.38 % vs rr0, -0.10 % vs rr1 (repeats) |
 | F37 | **`gba_core` must be 256-byte aligned**: the emitter turns written-page marks on only if `g & 0xFF == 0` and EWRAM is 256-aligned (xlate.c `rm_ok`). A 1-byte DTCM variable linked before `gba_core` (0x02FF4008) turned marks off: a9sim est +12.8 % mean, 1943 +99 %, still 59/59 EXACT. Fix: `gba_core` in its own section, first in `.sbss`, aligned(256); `XL_RMOFF` in TRAP.LOG if marks are off | a9lib v150a draft vs v149n (`a9cmp.py`), 2026-12-13 |
 
 ### 3.4 Proven causes and fixes (history)

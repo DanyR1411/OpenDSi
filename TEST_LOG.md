@@ -1821,3 +1821,13 @@ DSi A/B v149l vs links on (v149n_xlink2: both directions, tier rule for dtab_x),
 variants +0.22 / +0.34 / +0.41 %: links stay OFF in release (make XDEF=-DODSI_XLINK, -DODSI_NOXLA: ARM->Thumb
 only). Open: why links raise main-RAM (arena) time in JP3 / spin_check in 3 Games.
 v149n release (links off): a9games EXACT, a9lib 59/59 EXACT, est vs v149l -0.004 % (layout +-3 % per game).
+
+### v149n DSi full run; review #9
+
+v149n (links off): exact 59/59 EXACT 34.77 fps (v149k 34.79); fast 77.5 fps, 49 of 59 >= 59.8. main -> db7be5c.
+Per game vs v149k: exact -2.7 % (Van Helsing) .. +4.1 % (Crash 2); fast Tang Tang 120 -> 105 (above 60 both).
+
+| Question | Answer | Action |
+|---|---|---|
+| Data gap | code layout alone moves single games +-3 % (a9sim est, DSi agrees); hides < 1 % changes | pin hot main-RAM code before small A/Bs |
+| Sanity | v149l +0.45 % (10 ROMs) not visible in the full run | treat as unproven; layout first |

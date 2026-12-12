@@ -83,6 +83,9 @@ GBA_NWS(io_notify) GBA_ARMFN __attribute__((noinline)) static void io_notify(gba
 }
 
 // ------------------------------------------------------------------ DMA --
+static u32 dma_hb_held, dma_active;      // v149b: held HBlank DMA starts; running channels (see dma_trigger)
+static void dma_trigger(gba_t *g, int timing);
+static void dma_held_run(gba_t *g);
 static const u32 dma_count_mask[4] = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
 // Last value each channel moved: what it reads where there is no memory.
 // Outside gba_t (DTCM is full; one GBA at a time). Cleared by gba_reset.
@@ -124,6 +127,7 @@ u32 gba_probe_dma_depth, gba_probe_dma_depth_frame;   // Mac probe only: deepest
 GBA_HOT static void dma_run(gba_t *g, int n)
 {
     g->in_dma++;
+    dma_active |= 1u << n;
 #ifdef GBA_PROBE
     if (g->in_dma > gba_probe_dma_depth) { gba_probe_dma_depth = g->in_dma; gba_probe_dma_depth_frame = g->frames; }
 #endif
@@ -182,14 +186,38 @@ GBA_HOT static void dma_run(gba_t *g, int n)
     if (fifo || !((cnt & (1 << 9)) && (timing == 1 || timing == 2)) || gba_ev_nosplit)
         g->ev_ok = 0;
     g->in_dma--;
+    dma_active &= ~(1u << n);
+    if (__builtin_expect(dma_hb_held != 0, 0)) dma_held_run(g);   // v149c: held HBlank starts (rare; main RAM)
 }
 
-static void dma_trigger(gba_t *g, int timing)
+// v149c: held HBlank DMA starts whose channels are now free (no running channel of the
+// same or a higher priority). Cold: only after a DMA that an HBlank came during.
+GBA_COLD __attribute__((noinline)) static void dma_held_run(gba_t *g)
 {
+    if (dma_active & ((dma_hb_held & -dma_hb_held) * 2 - 1)) return;
+    u32 h = dma_hb_held; dma_hb_held = 0;
+    for (int k = 0; k < 4; k++) {
+        if (!(h & (1u << k))) continue;
+        u16 c = IO16(g, 0xBA + 12 * k);
+        if ((c & 0x8000) && ((c >> 12) & 3) == 2) {
+            if (dma_active & ((2u << k) - 1)) dma_hb_held |= 1u << k;
+            else dma_run(g, k);
+        }
+    }
+}
+
+__attribute__((noinline)) static void dma_trigger(gba_t *g, int timing)   // v149c: not inlined (ITCM room for the stubs)
+{
+    // v149b: during a running DMA (its time ticks inside it) a channel starts at once only
+    // if it has a higher priority (lower number) than every running channel; a running or
+    // lower-priority channel is held and starts when the running DMAs end (hardware: a DMA
+    // is interrupted only by a higher-priority one). PocketNES with HBlank DMA in VBlank
+    // lines: 66 nested levels before (DSi stack overflow); now at most 4.
     for (int n = 0; n < 4; n++) {
         u16 cnt = IO16(g, 0xBA + 12 * n);
-        if ((cnt & 0x8000) && ((cnt >> 12) & 3) == timing)
-            dma_run(g, n);
+        if (!(cnt & 0x8000) || ((cnt >> 12) & 3) != timing) continue;
+        if (dma_active && (dma_active & ((2u << n) - 1))) { if (timing == 2) dma_hb_held |= 1u << n; continue; }
+        dma_run(g, n);
     }
 }
 
@@ -319,6 +347,7 @@ GBA_NWS(gba_timer_advance) __attribute__((noinline)) void gba_timer_advance(gba_
 // an IRQ is in service (IRQ mode, or a nested handler in System mode: the IRQ
 // stack is below its idle top; a slow handler would overrun the next IRQ:
 // Sword of Mana corrupt CPSR), never while SP is a scratch value.
+u32 gba_fast_inxl;                       // v149a: set by gba_xl_io around its work (see fast_line)
 static u64 gba_fast_base;                // start time of the tick span that got the last stall
 u32 gba_fast_nomask;                     // A/B (probe FASTNOMASK): no IRQ mask while SP is a scratch value
 static u32 gba_fast_debt;                // stall cycles owed (lines in a span that paid already)
@@ -343,6 +372,11 @@ GBA_COLD static void fast_line(gba_t *g)
     // scratch value and overwrote the IRQ vector): IRQs masked (CPSR I) until
     // SP is a RAM address again, and no stall. Here, not in gba_run: no cost
     // in the hot loop (the governor keeps fast_stall >= 1, so this runs).
+    // v149a: not inside the translator's I/O helper (a sync from a native run): a stall
+    // moves the clock while the run's budget does not see it; a native poll loop then
+    // passes a line per loop pass and never leaves for its IRQ (Batman Begins, Digimon
+    // Battle Spirit 2: ~16,700 frames in one run, ~1,000 fps, no IRQ delivered).
+    if (gba_fast_inxl) return;
     u32 usp = g->r[13];
     bool scratch = usp - 0x03000000u >= 0x8000u && usp - 0x02000000u >= 0x40000u;
     if (scratch && !gba_fast_nomask && !gba_fast_imask && !(g->cpsr & F_I) && (g->cpsr & 0x1F) != 0x12) { g->cpsr |= F_I; gba_fast_imask = 1; }
@@ -379,6 +413,7 @@ GBA_COLD static void fast_line(gba_t *g)
     gba_fast_stalled += st;
 }
 
+u32 gba_hb_visonly;                      // A/B (probe env HBVISONLY): HBlank DMA in lines 0-159 only (before v149b)
 GBA_HOT void gba_tick(gba_t *g, u32 cyc)
 {
     timers_tick(g, cyc);
@@ -396,7 +431,11 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
                 if (gba_hbpal && gba_lnlog) lnlog_hbpal(g, true);    // per-line backdrop (frontend)
                 dma_trigger(g, 2);
                 if (gba_hbpal && gba_lnlog) lnlog_hbpal(g, false);
-            }
+            } else if (!gba_hb_visonly) dma_trigger(g, 2);
+            // v149b: HBlank DMA in VBlank lines too (GBATEK: "The H-Blank conditions are generated
+            // once per scanline, including for the 'hidden' scanlines during V-Blank"; only the NDS9
+            // table says "paused during V-Blank"). Iridion 3D waits in its IRQ handler for an HBlank
+            // DMA3 started in VBlank (black screen before); 1942 (PocketNES) reaches gameplay.
         }
         if (g->line_cycle < CYC_LINE)
             break;

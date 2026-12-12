@@ -1672,3 +1672,54 @@ Contra 34, Sword of Mana 36, Van Helsing 42. This is an upper bound of the game'
 | Xploder | "Working.." | same | utility |
 
 playstatus.tsv updated; resdb targets exclude menu/utility. Rule check: a single screenshot cannot show a still game; picrate 0 can.
+
+### v149a: fast-mode runaway root cause
+
+Batman Begins runaway (DEV counters): XLRATES enter=0 runs=1 in the measure window, IRQ passes 0, ~16,700 frames.
+fast_line (a stall of up to one line per sync) also ran inside syncs from gba_xl_io, i.e. inside a native run:
+the clock moved, the run's budget did not. A native poll loop then passed ~1 line per loop pass and never
+left the run to take its IRQ. Fix: gba_fast_inxl (set by gba_xl_io) -> no stall there. The exact-only
+restrictions of v148z are removed again.
+
+### v149b: HBlank DMA in VBlank lines — BREAKTHROUGH (compatibility)
+
+Iridion 3D: black screen from frame ~1300. Trace: IRQ handler spins on DMA3CNT bit 31 after
+DMA3CNT=0xA4000A50 (HBlank, 32-bit, no repeat) written in VBlank; the core started HBlank DMA only in
+lines 0-159. GBATEK (LCD I/O Interrupts and Status): "The H-Blank conditions are generated once per
+scanline, including for the 'hidden' scanlines during V-Blank"; the NDS9 DMA table has "Start at H-Blank
+(paused during V-Blank)", the GBA table has no such limit. Change: HBlank DMA on every line.
+
+| Check (Mac probe, play keys) | Result |
+|---|---|
+| Iridion 3D | gameplay (tunnel, ship, HUD), picrate 0 -> 59.1 |
+| 1942 (PocketNES) | gameplay (score, planes; BG still garbled), picrate 0 -> 22.2 |
+| other 57 ROMs | 42 same state; 15 different state, picture rates equal, all 15 snapshots gameplay |
+| jsmolka gba-tests | 8/8 PASS |
+
+### v149b DSi run -> v149c (DMA priority nesting)
+
+v149b on the DSi: 1942 crash PREFETCH_ABORT, 1943 HANG (exact and fast), Jimmy Neutron fast HANG pc=03700ca0.
+Probe DMADEPTH: 1942 66, 1943 67 nested DMA levels (old rule: 1): HBlank DMAs started inside the sync of a
+running DMA, again and again (DSi stack overflow; the Mac stack holds it). Hardware: a DMA is interrupted
+only by a higher-priority channel. v149c: a trigger during a DMA starts at once only for a channel with a
+higher priority than every running one; others are held until the running DMAs end. Max depth over 59 ROMs: 2.
+Iridion 3D stays fixed (pic 59.1); 1942 back to a blue screen (its "gameplay" needed the unlimited nesting).
+Iridion exact on the DSi (v149b): 28.2 -> 54.0 fps.
+
+### Review #10: measurement + sanity + results DB + native rate
+
+| Question | Answer | Action |
+|---|---|---|
+| Data gap | fast-mode single runs swing (Jimmy 39.7 vs 45.4, Batman 58.6-62.8 between builds) | fast-mode claims under ~10 % need a repeat run |
+| Data gap | a full run hid a fast-mode runaway once (v148z: none in the full run, two in the next run) | runaway is fixed at the root (v149a); fast>500 check in every run |
+| Tool | probe DMADEPTH caught the DSi-only crash (stack) | check DMADEPTH (all ROMs) after DMA/timing changes |
+| Sanity | I/O target done (+14 %); compat fixes gave the biggest single gain (Iridion 28 -> 52 exact) | next: remaining non-play ROMs (1942 blue, Chessmaster script), then translated code (37 %) |
+| Native rate (web) | Iridion 3D, NFS U2: reviews only ("high"/"smoother"), no numbers | unverified; picrate stored |
+
+### v149c full run: ITCM overflow -> v149d
+
+v149c, 59 ROMs: exact 59/59 EXACT but 31.24 fps (v148z 33.15) and "stubs not in ITCM for 59 ROMs (ITCM full)":
+the DMA priority code was inlined into gba_tick (+676 B) and dma_run (+96 B): __itcm_end 0x7420 (v149b 0x7018 fit).
+My short check runs grepped only "^FAST" and hid the warning. v149d: dma_trigger noinline (main RAM), the held-start
+path cold (dma_held_run): __itcm_end 0x6ED8 (v148z 0x6F60). Same behaviour as v149c (refs and states unchanged).
+Iridion 3D exact on the DSi: 28.2 -> 52.4 fps (v149c).

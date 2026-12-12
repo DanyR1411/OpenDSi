@@ -690,7 +690,7 @@ GBA_NWS(xl_io_high) __attribute__((noinline)) static u64 xl_io_high(gba_t *g, u3
 // palette / VRAM / OAM: xl_io_do runs it (gba_write: the same copy, latch and
 // time) and moves its cycles into the store's cost (the block's budget sees
 // them) instead of g->cycles. Returns the channel, or -1: the interpreter.
-extern bool gba_fast;                   // fast mode (gba_run.c)
+extern u32 gba_fast_inxl;               // v149a: inside the I/O helper of a native run (gba_mem.c fast_line: no stall)
 #ifdef ODSI_DEV
 static u32 xl_dmr[8];                                // v148v DEV: DMA start refusals: 0 no enable 1 was on 2 timing/IRQ 3 dest 4 src 5 count 6 budget
 #endif
@@ -804,13 +804,12 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
                 // DISPCNT (only CPU writes change it): no time in them.
                 vc_val = off == 0x130 ? (s32)g->keys : (s32)IO16(g, 0x000);
                 g->io_mask |= 4;                 // as io_read16
-            } else if (!gba_xlnodmald && !gba_fast && !gba_xlnoiox && off >= 0xB8 && end < 0xE0 && (off - 0xB0) % 12 >= 8 &&
+            } else if (!gba_xlnodmald && !gba_xlnoiox && off >= 0xB8 && end < 0xE0 && (off - 0xB0) % 12 >= 8 &&
                        (off - 0xB0) / 12 == (end - 0xB0) / 12) {
                 // v148v: DMA count/control (busy polls: DBZ 87 k exits per 300 frames). Only CPU
                 // stores and DMA ends change them; no DMA end lies in the cycles not yet ticked
                 // (xl_pending above: no event due), immediate DMAs end inside their store.
-                // Exact mode only: in fast mode a native DMA poll loop runs away (Batman Begins:
-                // 16,674 frames of line ends in one tick span, fast_line why[5]; open, v148y).
+                // (v149a: fast mode too; the runaway was the fast-mode stall inside the helper's sync)
                 io_ns = !gba_xlnoirqd;
             } else if (!irq_regs) return 0;   // others change with time (timers) or are rare
             else io_ns = !gba_xlnoirqd;      // v148w: IE/IF/IME change at events and CPU stores only
@@ -846,8 +845,7 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
             // is drawn from them at VBlank).
             // DMA source / destination (and the 16-bit count): stored only;
             // the channel latches them when its control enables it.
-        } else if (!gba_xlnodmald && !gba_xlnodisps && !gba_fast && !gba_xlnoiox && size == 2 && off == 0x000) {
-            // (exact mode only: fast-mode runaway in Digimon Battle Spirit 2, v148z)
+        } else if (!gba_xlnodmald && !gba_xlnodisps && !gba_xlnoiox && size == 2 && off == 0x000) {
             // v148v: DISPCNT: a plain store in the core; read only at VBlank (gba_render, an event)
             // and by VRAM byte stores (the C helper, at run time). Colin McRae: 64 k exits / 300 frames.
         } else if (size == 2 && (off == 0x108 || off == 0x10C)) {
@@ -945,7 +943,9 @@ GBA_NWS(gba_xl_io) __attribute__((used, noinline, target("arm"), optimize("O2"))
 #ifdef ODSI_DEV
     u32 xio_t0 = cpuGetTiming();
 #endif
+    gba_fast_inxl = 1;
     u64 r = xl_io_do(g, a, saved, site);
+    gba_fast_inxl = 0;
 #ifdef ODSI_DEV
     xio_ticks += cpuGetTiming() - xio_t0; xio_calls++;
     if (r) { jita_stats.io_hit++; iom_note(a, site, 1); } else { jita_stats.io_miss++; iom_note(a, site, 0); }

@@ -489,6 +489,7 @@ int main(int argc, char **argv)
         g.on_insn = on_insn;
     }
     if (getenv("WATCH")) g.on_insn = on_insn;
+    { extern u32 gba_hb_visonly; if (getenv("HBVISONLY")) gba_hb_visonly = 1; }
     { extern u32 gba_spin_novbl2; if (getenv("SPINNOVBL2")) gba_spin_novbl2 = 1; }
     { extern u32 gba_spin_io8; if (getenv("SPINIO8")) gba_spin_io8 = 1; }
     if (getenv("IOHIST")) { ioh_lo = (u32)atoi(getenv("IOHIST")); ioh_hi = (u32)atoi(strchr(getenv("IOHIST"), ',') + 1); }

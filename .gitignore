@@ -29,3 +29,5 @@ src/tools/psgtest/psgtest
 LOGO_GRAPHICS/OpenDSi_reddit.png
 GBA_NDS_ROMS_FOR_TESTING/
 CRASH_PHOTOS/
+src/tools/a9sim/a9sim
+src/tools/a9sim/a9sim.dSYM/

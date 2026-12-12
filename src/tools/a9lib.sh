@@ -1,0 +1,66 @@
+#!/bin/bash
+# Library exactness run on the Mac: the real arm9.elf in a9sim, the same
+# autorun as fastbench.sh (KEYS, MEASURE, BATCH1 with one list line per ROM,
+# Mac savestates and reference CRCs from device_logs/states/play), one a9sim
+# process per ROM, in parallel. Checks: state CRC = Mac reference (exact
+# mode), no crash, no cache hazard. Speed numbers here mean nothing (no
+# timing model): speed comes from the DSi (fastbench.sh).
+# Usage: src/tools/a9lib.sh arm9.elf [list] (default device_logs/library/prof_list.txt)
+#   EXTRA="LINE;LINE": more autorun lines (e.g. FAST ON; DEV knobs). JOBS: parallel runs.
+# Needs the states of fastbench.sh's step 1 (run it once per list: it builds them on the Mac).
+set -u
+cd "$(dirname "$0")/../.."
+ELF=$1; LIST=${2:-device_logs/library/prof_list.txt}
+ST=device_logs/states/play
+SIM=src/tools/a9sim/a9sim
+[ -x $SIM ] && [ $SIM -nt src/tools/a9sim/a9sim.c ] && [ $SIM -nt src/tools/a9sim/cpu.c ] || src/tools/a9sim/build.sh || exit 1
+W=${TMPDIR:-/tmp}/a9lib.$$; mkdir -p $W
+python3 - "$LIST" "$ST" "$W" <<'P' || exit 1
+import sys, os, hashlib
+sys.path.insert(0, 'src/tools'); import playkeys
+lst, st, w = sys.argv[1:4]
+T = playkeys.table()
+roms = [l.rstrip('\n') for l in open(lst) if l.strip()]
+miss = 0
+with open(f'{w}/jobs.txt', 'w') as jobs:
+    for i, p in enumerate(roms):
+        n = os.path.basename(p); k = playkeys.keys_for(n, T); S = playkeys.start_for(n, T)
+        h = hashlib.md5(f'{n}|{k}|{S}'.encode()).hexdigest()[:12]
+        if not os.path.exists(f'{st}/{h}.st') or not os.path.exists(f'{st}/{h}.ref'): miss += 1; continue
+        d = f'{w}/r{i:03d}'
+        os.makedirs(f'{d}/OpenDSi/logs', exist_ok=True); os.makedirs(f'{d}/OpenDSi/states', exist_ok=True)
+        os.makedirs(os.path.dirname(f'{d}{p}'), exist_ok=True)
+        os.symlink(os.path.abspath('GBA_NDS_ROMS_FOR_TESTING/GBA/' + n), f'{d}{p}')
+        os.symlink(os.path.abspath(f'{st}/{h}.st'), f'{d}/OpenDSi/states/p_{h}.st')
+        open(f'{d}/OpenDSi/fast_list.txt', 'w').write(f'{p}\t/OpenDSi/states/p_{h}.st\t{S + 420}\t{k}\t{S + 120}\n')
+        extra = os.environ.get('EXTRA', '')
+        open(f'{d}/OpenDSi/autorun.txt', 'w').write('WIFIOFF ON\nKEYS START@300/90*36:4,A@330/45*72:4\nMEASURE 1500\n'
+            + (extra.replace(';', '\n') + '\n' if extra else '') + 'BATCH1 1800 /OpenDSi/fast_list.txt\n')
+        open(f'{d}/ref.txt', 'w').write(open(f'{st}/{h}.ref').read().strip() + '\t' + n + '\n')
+        jobs.write(d + '\n')
+print(f'jobs: {len(roms) - miss} of {len(roms)} (missing states: {miss}; run fastbench.sh once for them)', file=sys.stderr)
+P
+t0=$(date +%s)
+xargs -P ${JOBS:-$(sysctl -n hw.ncpu)} -I{} sh -c "$SIM $ELF {} > {}/sim.txt 2>&1" < $W/jobs.txt
+python3 - "$W" "${EXTRA:-}" <<'P'
+import sys, os, glob, re
+w, extra = sys.argv[1], sys.argv[2]
+fast = 'FAST ON' in extra
+ok = bad = 0
+for d in sorted(glob.glob(f'{w}/r[0-9]*')):
+    ref, name = open(f'{d}/ref.txt').read().rstrip('\n').split('\t')
+    sim = open(f'{d}/sim.txt', errors='replace').read()
+    tsv = f'{d}/OpenDSi/logs/batch.tsv'
+    row = [l.rstrip('\n').split('\t') for l in open(tsv)] if os.path.exists(tsv) else []
+    row = [r for r in row if r[:1] and r[0][:1].isdigit()]
+    crc = row[0][1] if row else 'none'; stop = row[0][5] if row else 'no_row'
+    fat = re.findall(r'^A9SIM_FATAL.*$', sim, re.M); hz = re.findall(r'^A9SIM_HAZARD.*$', sim, re.M)
+    good = (fast or crc == ref) and not fat and not hz and row and not stop.startswith('crash') and stop != 'stack_overflow'
+    ok += bool(good); bad += not good
+    if not good:
+        print(f'{name[:44]:44} crc={crc} ref={ref} stop={stop} {fat[0][:120] if fat else ""}')
+        for h in hz[:3]: print('    ' + h[:160])
+n = ok + bad
+print(f'A9LIB rows={n} ok={ok} bad={bad} mode={"fast (crash/hazard check only)" if fast else "exact"} logs={w}')
+P
+echo "time $(( $(date +%s) - t0 )) s"

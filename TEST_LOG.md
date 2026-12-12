@@ -1736,3 +1736,24 @@ melonDS GAMES EXACT.
 
 Native-rate review: Super Mario Advance 2, Jimmy Neutron, Frogger's Adventures: no GBA
 fps source found -> unverified (no target recorded).
+
+### a9sim: the real arm9.elf on the Mac (new test tool)
+
+src/tools/a9sim (clean-room, ~1,300 lines): ARMv5TE CPU (ARM + Thumb), the DSi memory map
+(main RAM + 0x0C mirror, ITCM, NWRAM as RAM), CP15 with the MPU, and an ARM946E-S cache model
+(D 4 KB / I 8 KB, 4-way, 32-byte lines, read-allocate, write-back per MPU region). The cache
+model reports: an instruction fetch of a line still dirty in the D-cache, a hit on a stale
+I-cache line, a DMA read of dirty data, a D-invalidate of dirty data. The I/O needed by the
+boot and probe paths (DISPSTAT/VCOUNT, timers, DMA, NDMA, divider, sqrt, IPC FIFO empty).
+Replaced at function level: POSIX file calls (to a host folder as the SD card), ARM7
+handshake (IPCSync), Wi-Fi (net_*), FIFO sends, IRQ waits, read_dir. No timing model.
+Boot: the real crt0 (DSi detection by the 0x0C mirror; arm9i copy via the DSi header field
+0x02FFE1C8), main(), the autorun, the probe, the logs. Speed ~70 M ARM9 instructions/s.
+
+- src/tools/a9games.sh: the melonDS gate list (7 games), in parallel: 18 s (melonDS ~17 min).
+  v149e and v149f: GAMES EXACT, no hazards.
+- src/tools/a9lib.sh: the fastbench library list (same states/keys/refs): v149f 59/59 EXACT
+  in 175 s, fast mode 59/59 no crash or hazard in 128 s.
+- Negative test: v149b (DSi crash on 1942, DMA nesting): caught in 2 s with the path
+  __nw_23 -> gba_write16 -> __io_notify_veneer -> jump to 0x0A68.
+melonDS stays as a second check until a9sim has a longer record.

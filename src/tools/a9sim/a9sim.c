@@ -1,0 +1,682 @@
+// a9sim: memory map, cache model, CP15, I/O, BIOS calls, HLE, ELF loader, main.
+// Clean-room code (GBATEK for the DS/DSi registers, the ARM946E-S TRM for
+// CP15 and the caches). See a9sim.h.
+#include "a9sim.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <errno.h>
+
+// ================================================================ symbols
+typedef struct { u32 addr, size; char *name; } sym_t;
+static sym_t *syms; static int nsyms;
+static int sym_cmp(const void *a, const void *b) { u32 x = ((const sym_t *)a)->addr, y = ((const sym_t *)b)->addr; return x < y ? -1 : x > y; }
+static const char *sym_name(u32 a, u32 *off)
+{
+    int lo = 0, hi = nsyms - 1, best = -1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (syms[m].addr <= a) { best = m; lo = m + 1; } else hi = m - 1; }
+    if (best < 0) { *off = a; return "?"; }
+    *off = a - syms[best].addr;
+    return syms[best].name;
+}
+static u32 sym_addr(const char *name)
+{
+    for (int i = 0; i < nsyms; i++) if (!strcmp(syms[i].name, name)) return syms[i].addr;
+    return 0;
+}
+static char *symfmt(u32 a)
+{
+    static char buf[4][128]; static int k;
+    char *b = buf[k++ & 3]; u32 off;
+    const char *n = sym_name(a, &off);
+    snprintf(b, 128, "%08x %s+0x%x", a, n, off);
+    return b;
+}
+
+// ================================================================ fatal
+static u32 trail[64]; static int ntrail;       // recent branch targets
+static u32 last_pc;
+void sim_fatal(const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt);
+    fprintf(stderr, "A9SIM_FATAL "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n");
+    va_end(ap);
+    fprintf(stderr, "  pc %s  lr %s  cpsr %08x  icount %llu\n", symfmt(last_pc), symfmt(C.r[14]), cpu_cpsr(), (unsigned long long)C.icount);
+    for (int i = 0; i < 16; i++) fprintf(stderr, "  r%-2d %08x%s", i, C.r[i], (i & 3) == 3 ? "\n" : "");
+    fprintf(stderr, "  recent branch targets:\n");
+    for (int i = 0; i < 16 && i < ntrail; i++) fprintf(stderr, "    %s\n", symfmt(trail[(ntrail - 1 - i) & 63]));
+    exit(2);
+}
+
+// ================================================================ memory
+static u8 itcm[0x8000];
+static u8 *ram;            // 0x02000000, 16 MB
+static u8 *wram;           // 0x03000000, 16 MB (shared WRAM + NWRAM windows: plain RAM here)
+static u8 io[0x10000];     // 0x04000000-0x0400FFFF
+static u8 pal[0x800], oam[0x800];
+static u8 *vram;           // 0x06000000, 16 MB (bank mapping not modelled)
+static u8 bios[0x8000];    // 0xFFFF0000
+
+static u32 io_read(u32 a, int size);
+static void io_write(u32 a, u32 v, int size);
+
+static inline u8 *host(u32 a, bool wr)
+{
+    switch (a >> 24) {
+    case 0x00: case 0x01: return &itcm[a & 0x7FFF];
+    case 0x02: case 0x0C: case 0x0D: return &ram[a & 0xFFFFFF];   // DSi: main RAM mirror at 0x0C000000
+    case 0x03: return &wram[a & 0xFFFFFF];
+    case 0x05: return &pal[a & 0x7FF];
+    case 0x06: return &vram[a & 0xFFFFFF];
+    case 0x07: return &oam[a & 0x7FF];
+    case 0x08: case 0x09: case 0x0A: return NULL;     // GBA slot: open bus
+    case 0xFF: if (!wr && (a & 0xFFFF8000) == 0xFFFF0000) return &bios[a & 0x7FFF]; return NULL;
+    default: return NULL;
+    }
+}
+
+// ---------------------------------------------------------------- MPU (CP15 c2/c3/c6, c1 enables)
+static u32 cp_ctrl = 0x00002078, cp_dcache, cp_icache, cp_wbuf, cp_reg[8], cp_dtcm, cp_itcm;
+static u8 attr2[0x2000];   // per 4 KB page of regions 2 and 3: bit0 D-cachable, bit1 I-cachable, bit2 write-back
+static void mpu_update(void)
+{
+    for (u32 p = 0; p < 0x2000; p++) {
+        u32 a = 0x02000000 + p * 0x1000, at = 0;
+        for (int r = 7; r >= 0; r--) {
+            u32 reg = cp_reg[r];
+            if (!(reg & 1)) continue;
+            u32 sz = 2u << ((reg >> 1) & 31), base = reg & ~0xFFFu & ~(sz - 1);
+            if (sz == 0 || a - base < sz) {
+                at = ((cp_dcache >> r) & 1) | (((cp_icache >> r) & 1) << 1) | ((((cp_wbuf >> r) & 1) & (cp_dcache >> r) & 1) << 2);
+                break;
+            }
+        }
+        attr2[p] = (u8)at;
+    }
+}
+static inline u32 page_attr(u32 a)
+{
+    if ((a >> 24) != 2 && (a >> 24) != 3) return 0;
+    u32 at = attr2[(a - 0x02000000) >> 12];
+    if (!(cp_ctrl & 4)) at &= ~5u;
+    if (!(cp_ctrl & 0x1000)) at &= ~2u;
+    return at;
+}
+
+// ---------------------------------------------------------------- cache model
+// ARM946E-S: D-cache 4 KB, I-cache 8 KB, 4-way, 32-byte lines, read-allocate.
+// Memory here always holds the CPU's latest data; the model only tracks what
+// another reader (instruction fetch, DMA) would see differently:
+//  - D line dirty bytes (write-back region): a fetch or DMA read of them reads
+//    old memory on the DSi -> hazard.
+//  - I line: a copy of the line at fill; a hit whose copy differs from memory
+//    executes old code on the DSi -> hazard.
+// Replacement: round-robin per set (the DSi may use random replacement: a
+// reported hazard is a real missing clean/invalidate; one not reported may
+// still exist under another eviction order).
+#define DSETS 32
+#define ISETS 64
+typedef struct { u32 tag; u8 valid; u32 dirty; } dline_t;           // dirty: byte mask
+typedef struct { u32 tag; u8 valid; u8 data[32]; } iline_t;
+static dline_t dc[DSETS][4]; static u8 dc_rr[DSETS];
+static iline_t ic[ISETS][4]; static u8 ic_rr[ISETS];
+static u64 hz_count[4];
+static const char *hz_name[4] = { "FETCH_DIRTY_DCACHE", "STALE_ICACHE", "DMA_READ_DIRTY", "DCACHE_INVALIDATE_DIRTY" };
+typedef struct { u32 pc, addr; int kind; u64 n; } hz_t;
+static hz_t hz[64]; static int nhz;
+static void hazard(int kind, u32 addr)
+{
+    hz_count[kind]++;
+    for (int i = 0; i < nhz; i++) if (hz[i].pc == last_pc && hz[i].kind == kind) { hz[i].n++; return; }
+    if (nhz < 64) { hz[nhz].pc = last_pc; hz[nhz].addr = addr; hz[nhz].kind = kind; hz[nhz].n = 1; nhz++;
+        fprintf(stderr, "A9SIM_HAZARD %s pc=%s addr=%08x lr=%s\n", hz_name[kind], symfmt(last_pc), addr, symfmt(C.r[14])); }
+}
+static bool cache_check = true;
+static dline_t *dc_find(u32 a)
+{
+    u32 tag = a >> 5, s = tag & (DSETS - 1);
+    for (int w = 0; w < 4; w++) if (dc[s][w].valid && dc[s][w].tag == tag) return &dc[s][w];
+    return NULL;
+}
+static void dc_read(u32 a)                     // read-allocate
+{
+    if (!(page_attr(a) & 1) || dc_find(a)) return;
+    u32 tag = a >> 5, s = tag & (DSETS - 1), w = dc_rr[s]++ & 3;
+    dc[s][w].tag = tag; dc[s][w].valid = 1; dc[s][w].dirty = 0;   // eviction writes back (memory is current here)
+}
+static inline void dc_write(u32 a, int size)
+{
+    u32 at = page_attr(a);
+    if (!(at & 1)) return;
+    dline_t *l = dc_find(a);
+    if (!l) return;                            // write miss: no allocate, goes to memory
+    if (at & 4) l->dirty |= ((1u << size) - 1) << (a & 31);
+}
+static void dc_clean(dline_t *l) { l->dirty = 0; }
+static void dc_inval(dline_t *l) { if (l->dirty) hazard(3, l->tag << 5); l->valid = 0; l->dirty = 0; }
+static inline void fetch_check(u32 a, int size)
+{
+    u32 at = page_attr(a);
+    dline_t *d = dc_find(a);
+    if (d && (d->dirty >> (a & 31)) & ((1u << size) - 1)) hazard(0, a);
+    if (!(at & 2)) return;
+    u32 tag = a >> 5, s = tag & (ISETS - 1);
+    u8 *h = host(a & ~31u, false);
+    for (int w = 0; w < 4; w++) if (ic[s][w].valid && ic[s][w].tag == tag) {
+        if (memcmp(ic[s][w].data + (a & 31), h + (a & 31), size)) {
+            hazard(1, a);
+            memcpy(ic[s][w].data, h, 32);      // report once per change
+        }
+        return;
+    }
+    u32 w = ic_rr[s]++ & 3;
+    ic[s][w].tag = tag; ic[s][w].valid = 1; memcpy(ic[s][w].data, h, 32);
+}
+static void dma_read_check(u32 a, u32 bytes)
+{
+    if (!cache_check) return;
+    for (u32 x = a & ~31u; x < a + bytes; x += 32) {
+        dline_t *d = dc_find(x);
+        if (d && d->dirty) { hazard(2, x); return; }
+    }
+}
+
+// ---------------------------------------------------------------- CPU access
+static inline void wr_track(u32 a, int size)
+{
+    if (cache_check && ((a >> 24) == 2 || (a >> 24) == 3)) dc_write(a, size);
+}
+u32 mem_r32(u32 a)
+{
+    if ((a >> 24) == 4) return io_read(a, 4);
+    if (cache_check && ((a >> 24) == 2 || (a >> 24) == 3)) dc_read(a);
+    u8 *h = host(a, false);
+    if (!h) { if ((a >> 24) >= 8 && (a >> 24) <= 0xA) return 0xFFFFFFFF; sim_fatal("read32 unmapped %08x", a); }
+    u32 v; memcpy(&v, h, 4); return v;
+}
+u32 mem_r16(u32 a)
+{
+    if ((a >> 24) == 4) return io_read(a, 2);
+    if (cache_check && ((a >> 24) == 2 || (a >> 24) == 3)) dc_read(a);
+    u8 *h = host(a, false);
+    if (!h) { if ((a >> 24) >= 8 && (a >> 24) <= 0xA) return 0xFFFF; sim_fatal("read16 unmapped %08x", a); }
+    u16 v; memcpy(&v, h, 2); return v;
+}
+u32 mem_r8(u32 a)
+{
+    if ((a >> 24) == 4) return io_read(a, 1);
+    if (cache_check && ((a >> 24) == 2 || (a >> 24) == 3)) dc_read(a);
+    u8 *h = host(a, false);
+    if (!h) { if ((a >> 24) >= 8 && (a >> 24) <= 0xA) return 0xFF; sim_fatal("read8 unmapped %08x", a); }
+    return *h;
+}
+void mem_w32(u32 a, u32 v)
+{
+    if ((a >> 24) == 4) { io_write(a, v, 4); return; }
+    u8 *h = host(a, true);
+    if (!h) { if ((a >> 24) >= 8 && (a >> 24) <= 0xA) return; sim_fatal("write32 unmapped %08x = %08x", a, v); }
+    wr_track(a, 4); memcpy(h, &v, 4);
+}
+void mem_w16(u32 a, u16 v)
+{
+    if ((a >> 24) == 4) { io_write(a, v, 2); return; }
+    u8 *h = host(a, true);
+    if (!h) { if ((a >> 24) >= 8 && (a >> 24) <= 0xA) return; sim_fatal("write16 unmapped %08x = %04x", a, v); }
+    wr_track(a, 2); memcpy(h, &v, 2);
+}
+void mem_w8(u32 a, u8 v)
+{
+    if ((a >> 24) == 4) { io_write(a, v, 1); return; }
+    if ((a >> 24) == 6) return;                // VRAM: no 8-bit writes from the ARM9
+    u8 *h = host(a, true);
+    if (!h) { if ((a >> 24) >= 8 && (a >> 24) <= 0xA) return; sim_fatal("write8 unmapped %08x = %02x", a, v); }
+    wr_track(a, 1); *h = v;
+}
+u32 mem_fetch32(u32 a)
+{
+    last_pc = a;
+    u8 *h = host(a, false);
+    if (!h || (a >> 24) == 4) sim_fatal("fetch from %08x", a);
+    if (cache_check) fetch_check(a, 4);
+    u32 v; memcpy(&v, h, 4); return v;
+}
+u16 mem_fetch16(u32 a)
+{
+    last_pc = a;
+    u8 *h = host(a, false);
+    if (!h || (a >> 24) == 4) sim_fatal("fetch from %08x", a);
+    if (cache_check) fetch_check(a, 2);
+    u16 v; memcpy(&v, h, 2); return v;
+}
+
+// ---------------------------------------------------------------- CP15
+u32 cp15_read(u32 crn, u32 crm, u32 op1, u32 op2)
+{
+    (void)op1;
+    switch (crn) {
+    case 0: return op2 == 1 ? 0x0F0D2112 : op2 == 2 ? 0x00140180 : 0x41059461;   // ID, cache type, TCM size
+    case 1: return cp_ctrl;
+    case 2: return op2 ? cp_icache : cp_dcache;
+    case 3: return cp_wbuf;
+    case 5: return 0;
+    case 6: return cp_reg[crm & 7];
+    case 9: return op2 ? cp_itcm : cp_dtcm;
+    default: return 0;
+    }
+}
+void cp15_write(u32 crn, u32 crm, u32 op1, u32 op2, u32 v)
+{
+    (void)op1;
+    switch (crn) {
+    case 1: cp_ctrl = v; return;
+    case 2: if (op2) cp_icache = v; else cp_dcache = v; mpu_update(); return;
+    case 3: cp_wbuf = v; mpu_update(); return;
+    case 5: return;
+    case 6: cp_reg[crm & 7] = v; mpu_update(); return;
+    case 9: if (crm == 1) { if (op2) cp_itcm = v; else cp_dtcm = v; } return;
+    case 7: break;
+    default: return;
+    }
+    // c7: cache operations, wait for interrupt
+    switch ((crm << 4) | op2) {
+    case 0x04: case 0x82: return;                                              // wait for interrupt: no IRQs here
+    case 0x50: memset(ic, 0, sizeof ic); return;                               // invalidate I all
+    case 0x51: { u32 tag = v >> 5, s = tag & (ISETS - 1); for (int w = 0; w < 4; w++) if (ic[s][w].tag == tag) ic[s][w].valid = 0; return; }
+    case 0x60: for (int s = 0; s < DSETS; s++) for (int w = 0; w < 4; w++) if (dc[s][w].valid) dc_inval(&dc[s][w]); return;
+    case 0x61: { dline_t *l = dc_find(v); if (l) dc_inval(l); return; }
+    case 0xA1: { dline_t *l = dc_find(v); if (l) dc_clean(l); return; }
+    case 0xA2: { u32 s = (v >> 5) & (DSETS - 1), w = v >> 30; dc_clean(&dc[s][w]); return; }
+    case 0xA4: return;                                                         // drain write buffer
+    case 0xE1: { dline_t *l = dc_find(v); if (l) { l->dirty = 0; l->valid = 0; } return; }
+    case 0xE2: { u32 s = (v >> 5) & (DSETS - 1), w = v >> 30; dc[s][w].dirty = 0; dc[s][w].valid = 0; return; }
+    case 0xD1: return;                                                         // prefetch I line
+    default: return;
+    }
+}
+
+// ---------------------------------------------------------------- I/O
+static u64 frames;                     // emulated VBlanks (swiWaitForVBlank and friends)
+static u32 tm_reload[4], tm_ctl[4]; static u64 tm_start[4];
+#define BUS_TICKS() (C.icount / 4)     // ~33.5 MHz bus from ~134 M instructions/s (no timing model)
+static u32 timer_val(int n, u64 *ovf)
+{
+    u32 ctl = tm_ctl[n];
+    if (!(ctl & 0x80)) { *ovf = 0; return tm_reload[n]; }
+    u64 t;
+    if ((ctl & 4) && n) { u64 o; timer_val(n - 1, &o); t = o; }
+    else { static const int ps[4] = { 0, 6, 8, 10 }; t = (BUS_TICKS() - tm_start[n]) >> ps[ctl & 3]; }
+    u32 per = 0x10000 - tm_reload[n];
+    u64 first = per;
+    if (t < first) { *ovf = 0; return tm_reload[n] + (u32)t; }
+    t -= first; *ovf = 1 + t / per;
+    return tm_reload[n] + (u32)(t % per);
+}
+static void do_dma(u32 src, u32 dst, u32 cnt, u32 ctl, bool ndma)
+{
+    (void)ndma;
+    bool w = ctl & 0x400;
+    int ds = (ctl >> 5) & 3, ss = (ctl >> 7) & 3, step = w ? 4 : 2;
+    if (!cnt) cnt = 0x200000;
+    dma_read_check(src, cnt * step);
+    for (u32 i = 0; i < cnt; i++) {
+        if (w) mem_w32(dst & ~3u, mem_r32(src & ~3u)); else mem_w16(dst & ~1u, (u16)mem_r16(src & ~1u));
+        if (ss == 0) src += step; else if (ss == 1) src -= step;
+        if (ds == 0 || ds == 3) dst += step; else if (ds == 1) dst -= step;
+    }
+}
+static void div_update(void)
+{
+    u32 cnt = *(u32 *)&io[0x280] & 3;
+    s64 num = cnt == 0 ? (s32)*(u32 *)&io[0x290] : *(s64 *)&io[0x290];
+    s64 den = cnt == 1 || cnt == 0 ? (s32)*(u32 *)&io[0x298] : *(s64 *)&io[0x298];
+    s64 q, r;
+    if (den == 0) { q = num < 0 ? 1 : -1; r = num; *(u32 *)&io[0x280] |= 0x4000; }
+    else if (num == INT64_MIN && den == -1) { q = num; r = 0; }
+    else { q = num / den; r = num % den; *(u32 *)&io[0x280] &= ~0x4000u; }
+    if (cnt == 0 && den) { s32 n32 = (s32)num, d32 = (s32)den; q = (n32 == INT32_MIN && d32 == -1) ? (s64)(u32)n32 : n32 / d32; r = n32 % (d32 ? d32 : 1); }
+    *(s64 *)&io[0x2A0] = q; *(s64 *)&io[0x2A8] = r;
+}
+static void sqrt_update(void)
+{
+    u64 v = (*(u32 *)&io[0x2B0] & 1) ? *(u64 *)&io[0x2B8] : *(u32 *)&io[0x2B8];
+    u64 r = 0, b = 1ull << 62;
+    while (b > v) b >>= 2;
+    while (b) { if (v >= r + b) { v -= r + b; r = (r >> 1) + b; } else r >>= 1; b >>= 2; }
+    *(u32 *)&io[0x2B4] = (u32)r;
+}
+static u32 io_read(u32 a, int size)
+{
+    u32 o = a & 0xFFFFFF;
+    if (o >= 0x100000) {                         // 0x04100000: IPC FIFO receive, gamecard data
+        return 0;
+    }
+    if (o >= 0x10000) return 0;
+    switch (o & ~1u) {
+    case 0x004: {                                 // DISPSTAT: VBlank/HBlank from a fake line clock
+        u32 line = (u32)((C.icount / 2000) % 263);
+        u32 lyc = (*(u16 *)&io[4] >> 8) | ((*(u16 *)&io[4] & 0x80) << 1);
+        u32 v = (*(u16 *)&io[4] & ~0x47u) | (line >= 192 && line < 262 ? 1 : 0) | ((C.icount / 1000) & 1 ? 2 : 0)
+              | (line == lyc ? 4 : 0) | 0x40;    // bit 6 (DSi): LCD initialization ready
+        return size == 1 ? (a & 1 ? v >> 8 : v & 0xFF) : v;
+    }
+    case 0x006: { u32 v = (u32)((C.icount / 2000) % 263); return size == 1 ? (a & 1 ? v >> 8 : v & 0xFF) : v; }
+    case 0x100: case 0x104: case 0x108: case 0x10C:
+        if (!(o & 2)) { u64 ov; u32 v = timer_val((int)((o - 0x100) >> 2), &ov) & 0xFFFF;
+            if (size == 4) return v | (u32)tm_ctl[(o - 0x100) >> 2] << 16;
+            return v; }
+        break;
+    case 0x130: return 0x03FF;                    // KEYINPUT: no keys
+    case 0x184: return 0x0101 | (*(u16 *)&io[0x184] & 0x8404);   // IPC FIFO: send and receive empty
+    case 0x280: return *(u32 *)&io[0x280] & ~0x8000u;            // DIVCNT: never busy
+    case 0x2B0: return *(u32 *)&io[0x2B0] & ~0x8000u;            // SQRTCNT
+    }
+    if (size == 4) return *(u32 *)&io[o & ~3u];
+    if (size == 2) return *(u16 *)&io[o & ~1u];
+    return io[o];
+}
+static void io_write(u32 a, u32 v, int size)
+{
+    u32 o = a & 0xFFFFFF;
+    if (o >= 0x10000) return;
+    if (size == 4) *(u32 *)&io[o & ~3u] = v; else if (size == 2) *(u16 *)&io[o & ~1u] = (u16)v; else io[o] = (u8)v;
+    u32 w = o & ~3u;
+    // DMA 0-3 (0x040000B0 + 12 n): immediate start only
+    if (w >= 0xB0 && w < 0xE0 && (w - 0xB0) % 12 == 8 && (o | (size == 4 ? 3 : 0)) >= w + 2) {
+        u32 b = w - 8;
+        u32 cnt = *(u32 *)&io[w];
+        u32 ctl = cnt >> 16;
+        if ((ctl & 0x8000) && ((ctl >> 11) & 7) == 0) {
+            do_dma(*(u32 *)&io[b], *(u32 *)&io[b + 4], cnt & 0x1FFFFF, ctl, false);
+            *(u32 *)&io[w] &= 0x7FFFFFFF;
+        }
+    }
+    if (w >= 0x100 && w < 0x110) {                // timers: reload and control
+        int n = (int)((w - 0x100) >> 2);
+        u16 rl = *(u16 *)&io[w], ct = *(u16 *)&io[w + 2];
+        if ((o & ~1u) == w || size == 4) tm_reload[n] = rl;
+        if ((o | 1) >= w + 2 || size == 4) {
+            if ((ct & 0x80) && !(tm_ctl[n] & 0x80)) tm_start[n] = BUS_TICKS();
+            tm_ctl[n] = ct;
+        }
+    }
+    if (w >= 0x280 && w < 0x2B0) div_update();
+    if (w >= 0x2B0 && w < 0x2C0) sqrt_update();
+    // NDMA (DSi, 0x04004104 + 0x1C n: src, dst, total, count, fill, ctl at +0x18)
+    if (w >= 0x4104 && w < 0x4104 + 4 * 0x1C && (w - 0x4104) % 0x1C == 0x18) {
+        u32 b = w - 0x18, ctl = *(u32 *)&io[w];
+        if ((ctl & 0x80000000u) && ((ctl >> 24) & 0x1F) >= 0x10) {   // start: immediate (0x10)
+            u32 src = *(u32 *)&io[b], dst = *(u32 *)&io[b + 4], n = *(u32 *)&io[b + 12];
+            int ds = (ctl >> 10) & 3, ss = (ctl >> 13) & 3;
+            for (u32 i = 0; i < n; i++) {
+                u32 val = ss == 3 ? *(u32 *)&io[b + 16] : mem_r32(src);
+                mem_w32(dst, val);
+                if (ss == 0) src += 4; else if (ss == 1) src -= 4;
+                if (ds == 0) dst += 4; else if (ds == 1) dst -= 4;
+            }
+            *(u32 *)&io[w] &= 0x7FFFFFFF;
+        }
+    }
+}
+
+// ================================================================ BIOS calls (DS ARM9 BIOS, by function)
+void sim_swi(u32 n, bool thumb)
+{
+    if (!thumb) n = (n >> 16) & 0xFF;
+    switch (n) {
+    case 0x03: return;                            // WaitByLoop
+    case 0x04: case 0x05: case 0x06: frames++; return;   // IntrWait / VBlankIntrWait / Halt
+    case 0x09: {                                  // Div
+        s32 a = (s32)C.r[0], b = (s32)C.r[1];
+        if (!b) sim_fatal("swi Div by 0");
+        s32 q = a / b, r = a % b; C.r[0] = (u32)q; C.r[1] = (u32)r; C.r[3] = (u32)(q < 0 ? -q : q); return; }
+    case 0x0B: case 0x0C: {                       // CpuSet / CpuFastSet
+        u32 s = C.r[0], d = C.r[1], c = C.r[2], cnt = c & 0x1FFFFF;
+        bool fill = c & (1u << 24), w = n == 0x0C || (c & (1u << 26));
+        if (n == 0x0C) cnt = (cnt + 7) & ~7u;
+        for (u32 i = 0; i < cnt; i++) {
+            if (w) { mem_w32(d, mem_r32(s)); d += 4; if (!fill) s += 4; }
+            else { mem_w16(d, (u16)mem_r16(s)); d += 2; if (!fill) s += 2; }
+        }
+        return; }
+    case 0x0D: { u32 v = C.r[0], r = 0; while ((u64)(r + 1) * (r + 1) <= v) r++; C.r[0] = r; return; }
+    case 0x0E: {                                  // GetCRC16
+        u16 crc = (u16)C.r[0]; u32 p = C.r[1], len = C.r[2];
+        for (u32 i = 0; i < len; i++) { crc ^= (u16)mem_r8(p + i); for (int k = 0; k < 8; k++) crc = (crc & 1) ? (crc >> 1) ^ 0xA001 : crc >> 1; }
+        C.r[0] = crc; return; }
+    case 0x0F: C.r[0] = 0; return;                // IsDebugger
+    default: sim_fatal("swi 0x%02x not implemented", n);
+    }
+}
+
+// ================================================================ HLE (functions replaced by host code)
+static char sdroot[1024];
+static bool stop_now; static int exit_code;
+static u32 ret_trap;                              // stop when PC reaches it (the autorun's return)
+static u32 arg(int i) { return i < 4 ? C.r[i] : mem_r32(C.r[13] + 4 * (u32)(i - 4)); }
+static void cstr(u32 a, char *out, size_t n)
+{
+    size_t i = 0; for (; i + 1 < n; i++) { u8 c = (u8)mem_r8(a + (u32)i); out[i] = (char)c; if (!c) return; }
+    out[i] = 0;
+}
+static void hostpath(u32 a, char *out, size_t n)
+{
+    char p[512]; cstr(a, p, sizeof p);
+    const char *q = p;
+    if (!strncmp(q, "sd:", 3)) q += 3; else if (!strncmp(q, "fat:", 4)) q += 4;
+    snprintf(out, n, "%s%s%s", sdroot, *q == '/' ? "" : "/", q);
+}
+static void ret_val(u32 v) { C.r[0] = v; }
+static int verbose;
+
+typedef void (*hle_fn)(void);
+static void h_nop(void) { }                       // return, no register change
+static void h_ret0(void) { ret_val(0); }
+static void h_ret1(void) { ret_val(1); }
+static void h_open(void)
+{
+    char p[1100]; hostpath(arg(0), p, sizeof p);
+    u32 f = arg(1); int hf = (int)(f & 3);
+    if (f & 0x40) hf |= O_CREAT; if (f & 0x200) hf |= O_TRUNC; if (f & 0x400) hf |= O_APPEND; if (f & 0x800) hf |= O_EXCL;
+    int fd = open(p, hf, 0644);
+    if (verbose) fprintf(stderr, "a9sim: open %s flags %x -> %d\n", p, f, fd);
+    ret_val((u32)fd);
+}
+static void h_close(void) { u32 fd = arg(0); ret_val(fd > 2 ? (u32)close((int)fd) : 0); }
+static void h_read(void)
+{
+    int fd = (int)arg(0); u32 buf = arg(1), n = arg(2);
+    u8 *t = malloc(n ? n : 1); ssize_t r = read(fd, t, n);
+    for (ssize_t i = 0; i < r; i++) mem_w8(buf + (u32)i, t[i]);
+    free(t); ret_val((u32)r);
+}
+static void h_write(void)
+{
+    int fd = (int)arg(0); u32 buf = arg(1), n = arg(2);
+    u8 *t = malloc(n ? n : 1);
+    for (u32 i = 0; i < n; i++) t[i] = (u8)mem_r8(buf + i);
+    ssize_t r = fd <= 2 ? (ssize_t)fwrite(t, 1, n, stderr) : write(fd, t, n);
+    free(t); ret_val((u32)r);
+}
+static void h_lseek(void) { ret_val((u32)lseek((int)arg(0), (off_t)(s32)arg(1), (int)arg(2))); }
+static void h_stat(void)
+{
+    char p[1100]; hostpath(arg(0), p, sizeof p);
+    struct stat st; int r = stat(p, &st);
+    if (r == 0) {
+        u32 b = arg(1);
+        for (u32 i = 0; i < 104; i += 4) mem_w32(b + i, 0);
+        mem_w32(b + 8, S_ISDIR(st.st_mode) ? 0x4000 | 0755 : 0x8000 | 0644);
+        mem_w32(b + 36, (u32)st.st_size);
+    }
+    ret_val((u32)r);
+}
+static void h_mkdir(void) { char p[1100]; hostpath(arg(0), p, sizeof p); int r = mkdir(p, 0755); ret_val(r == 0 || errno == EEXIST ? (u32)r : (u32)-1); }
+static void h_unlink(void) { char p[1100]; hostpath(arg(0), p, sizeof p); ret_val((u32)unlink(p)); }
+static void h_rename(void) { char a[1100], b[1100]; hostpath(arg(0), a, sizeof a); hostpath(arg(1), b, sizeof b); ret_val((u32)rename(a, b)); }
+static void h_opendir(void) { char p[1100]; hostpath(arg(0), p, sizeof p); sim_fatal("opendir(%s) not implemented", p); }
+static void h_vblank(void) { frames++; }
+static void h_timing(void) { ret_val((u32)BUS_TICKS()); }       // cpuGetTiming: bus ticks
+static void h_tm_ms(void) { ret_val((u32)(C.icount / 134000)); }
+static void h_stop(void) { stop_now = true; exit_code = (int)arg(0); }
+static void h_autorun(void) { ret_trap = C.r[14] & ~1u; }       // runs on (pass-through); stop at its return
+static bool probe_seen;
+static u64 probes;
+static void h_probe(void) { probe_seen = true; probes++; }    // pass-through
+static void h_crash_poll(void) { if (probe_seen) stop_now = true; }   // main loop after the autorun's probe runs
+
+typedef struct { const char *name; hle_fn fn; bool pass; } hle_t;
+static const hle_t hle_list[] = {
+    { "open", h_open, 0 }, { "close", h_close, 0 }, { "read", h_read, 0 }, { "write", h_write, 0 },
+    { "lseek", h_lseek, 0 }, { "stat", h_stat, 0 }, { "mkdir", h_mkdir, 0 }, { "unlink", h_unlink, 0 },
+    { "rename", h_rename, 0 }, { "opendir", h_opendir, 0 },
+    { "fatInitDefault", h_ret1, 0 }, { "crash_init", h_ret0, 0 },
+    { "net_start", h_ret0, 0 }, { "net_linked", h_ret0, 0 }, { "net_off_or_failed", h_ret1, 0 },
+    { "net_pause", h_ret0, 0 }, { "net_resume", h_ret0, 0 }, { "net_poll", h_ret0, 0 }, { "net_alive", h_ret0, 0 },
+    { "net_shutdown", h_ret0, 0 }, { "net_set_quiet", h_ret0, 0 }, { "net_status", h_ret0, 0 }, { "net_reinit", h_ret0, 0 },
+    { "net_retry", h_ret0, 0 }, { "net_reboot", h_stop, 0 }, { "net_close", h_ret0, 0 },
+    { "fifoSendValue32", h_ret1, 0 }, { "fifoSendAddress", h_ret1, 0 }, { "fifoSendDatamsg", h_ret1, 0 },
+    { "fifoCheckValue32", h_ret0, 0 }, { "fifoCheckDatamsg", h_ret0, 0 }, { "fifoCheckAddress", h_ret0, 0 },
+    { "fifoGetValue32", h_ret0, 0 }, { "fifoMutexAcquire", h_ret0, 0 }, { "fifoMutexRelease", h_ret0, 0 },
+    { "swiWaitForVBlank", h_vblank, 0 }, { "swiIntrWait", h_vblank, 0 },
+    { "cpuGetTiming", h_timing, 0 }, { "tm_ms", h_tm_ms, 0 },
+    { "afterrun_restart", h_stop, 0 }, { "_exit", h_stop, 0 }, { "exit", h_stop, 0 },
+    { "autorun", h_autorun, 1 },
+    { "IPCSync", h_nop, 0 },
+    { "read_dir", h_ret0, 0 },
+    { "cothread_yield_irq", h_vblank, 0 },         // wait for an IRQ: none here (counts as a VBlank)
+    { "gba_run_probe", h_probe, 1 }, { "crash_poll", h_crash_poll, 0 },                    // main.c menu file list: empty (probe runs use autorun)                      // crt0: ARM7 handshake (no ARM7 here)
+};
+#define HLE_HASH 1024
+static struct { u32 addr; const hle_t *h; } hle_tab[HLE_HASH];
+static u8 hle_bits[0x80000];                      // (pc >> 1) & 0x3FFFFF
+static void hle_add(u32 a, const hle_t *h)
+{
+    u32 i = (a >> 1) & (HLE_HASH - 1);
+    while (hle_tab[i].addr) i = (i + 1) & (HLE_HASH - 1);
+    hle_tab[i].addr = a; hle_tab[i].h = h;
+    u32 b = (a >> 1) & 0x3FFFFF; hle_bits[b >> 3] |= (u8)(1u << (b & 7));
+}
+static const hle_t *hle_find(u32 a)
+{
+    u32 b = (a >> 1) & 0x3FFFFF;
+    if (!(hle_bits[b >> 3] & (1u << (b & 7)))) return NULL;
+    for (u32 i = (a >> 1) & (HLE_HASH - 1); hle_tab[i].addr; i = (i + 1) & (HLE_HASH - 1))
+        if (hle_tab[i].addr == a) return hle_tab[i].h;
+    return NULL;
+}
+
+// ================================================================ ELF
+static void load_elf(const char *path)
+{
+    FILE *f = fopen(path, "rb"); if (!f) { perror(path); exit(1); }
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    u8 *e = malloc((size_t)sz); if (fread(e, 1, (size_t)sz, f) != (size_t)sz) { perror("read"); exit(1); } fclose(f);
+    u32 phoff = *(u32 *)(e + 28), shoff = *(u32 *)(e + 32);
+    u16 phnum = *(u16 *)(e + 44), shnum = *(u16 *)(e + 48), shentsize = *(u16 *)(e + 46);
+    for (int i = 0; i < phnum; i++) {
+        u8 *ph = e + phoff + 32 * i;
+        u32 type = *(u32 *)ph, off = *(u32 *)(ph + 4), paddr = *(u32 *)(ph + 12), fsz = *(u32 *)(ph + 16);
+        if (type != 1 || !fsz) continue;
+        for (u32 k = 0; k < fsz; k++) { u8 *h = host(paddr + k, true); if (!h) { fprintf(stderr, "a9sim: segment at %08x unmapped\n", paddr); exit(1); } *h = e[off + k]; }
+    }
+    for (int i = 0; i < shnum; i++) {
+        u8 *sh = e + shoff + shentsize * i;
+        if (*(u32 *)(sh + 4) != 2) continue;           // SHT_SYMTAB
+        u32 off = *(u32 *)(sh + 16), size = *(u32 *)(sh + 20), link = *(u32 *)(sh + 24);
+        u8 *str = e + *(u32 *)(e + shoff + shentsize * link + 16);
+        int n = (int)(size / 16);
+        syms = calloc((size_t)n, sizeof(sym_t));
+        for (int k = 0; k < n; k++) {
+            u8 *s = e + off + 16 * k;
+            u32 name = *(u32 *)s, val = *(u32 *)(s + 4), ssz = *(u32 *)(s + 8); u8 info = s[12];
+            if ((info & 15) != 2 && (info & 15) != 1 && (info & 15) != 0) continue;   // func, object, notype
+            const char *nm = (const char *)str + name;
+            if (!*nm || nm[0] == '$') continue;
+            syms[nsyms].addr = (info & 15) == 2 ? val & ~1u : val; syms[nsyms].size = ssz; syms[nsyms].name = strdup(nm);
+            nsyms++;
+        }
+    }
+    qsort(syms, (size_t)nsyms, sizeof(sym_t), sym_cmp);
+    C.r[15] = *(u32 *)(e + 24);
+    free(e);
+}
+
+// ================================================================ main
+int main(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "usage: a9sim arm9.elf sdroot [-n max_instructions] [-v] [-nocache]\n"
+                        "  sdroot: a folder used as the SD card (OpenDSi/autorun.txt, roms/...)\n");
+        return 1;
+    }
+    u64 maxn = 400ull * 1000 * 1000 * 1000;
+    for (int i = 3; i < argc; i++) {
+        if (!strcmp(argv[i], "-n") && i + 1 < argc) maxn = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "-v")) verbose = 1;
+        else if (!strcmp(argv[i], "-nocache")) cache_check = false;
+    }
+    snprintf(sdroot, sizeof sdroot, "%s", argv[2]);
+    ram = calloc(1, 0x1000000); wram = calloc(1, 0x1000000); vram = calloc(1, 0x1000000);
+    // BIOS exception vectors: a branch-to-self each (an exception is fatal here, see below)
+    for (int i = 0; i < 8; i++) *(u32 *)&bios[i * 4] = 0xEAFFFFFE;
+    // DSi-mode hardware values the libnds start code reads (GBATEK): SCFG_A9ROM, SCFG_CLK, SCFG_EXT
+    *(u32 *)&io[0x4000] = 0x00000001; *(u16 *)&io[0x4004] = 0x0187; *(u32 *)&io[0x4008] = 0x8307F100;
+    load_elf(argv[1]);
+    // DSi header copy (the DSi loader writes it at 0x02FFE000): arm9i RAM address = where its LMA segment was loaded
+    *(u32 *)&ram[0xFFE1C8] = 0x02400000;
+    for (size_t i = 0; i < sizeof hle_list / sizeof hle_list[0]; i++) {
+        u32 a = sym_addr(hle_list[i].name);
+        if (a) hle_add(a, &hle_list[i]); else if (verbose) fprintf(stderr, "a9sim: no symbol %s\n", hle_list[i].name);
+    }
+    cpu_set_cpsr(0xD3);                           // SVC, IRQ/FIQ off, ARM
+    u32 skip_hle = 0;
+    u64 next_report = 2000ull * 1000 * 1000;
+    while (!stop_now && C.icount < maxn) {
+        u32 pc = C.r[15];
+        if (ret_trap && pc == ret_trap) { fprintf(stderr, "a9sim: autorun returned\n"); break; }
+        if (pc < 0x01000000) sim_fatal("jump to %08x (below ITCM: crash; caller in the branch trail)", pc);
+        if (pc != skip_hle) {
+            const hle_t *h = hle_find(pc);
+            if (h) {
+                if (verbose > 1) fprintf(stderr, "a9sim: HLE %s\n", h->name);
+                h->fn();
+                if (h->pass) { skip_hle = pc; continue; }
+                u32 lr = C.r[14];
+                if (lr & 1) { C.cpsr |= 0x20; C.r[15] = lr & ~1u; } else { C.cpsr &= ~0x20u; C.r[15] = lr & ~3u; }
+                C.icount += 10;
+                continue;
+            }
+        }
+        skip_hle = 0;
+        u32 before = C.r[15];
+        cpu_step();
+        if (C.r[15] != before + ((C.cpsr & 0x20) ? 2 : 4)) { trail[ntrail++ & 63] = C.r[15]; }
+        if ((C.r[15] >> 16) == 0xFFFF) sim_fatal("exception vector %08x reached", C.r[15]);
+        if (C.icount >= next_report) {
+            fprintf(stderr, "a9sim: %llu M instructions, pc %s, vblanks %llu\n", (unsigned long long)(C.icount / 1000000), symfmt(C.r[15]), (unsigned long long)frames);
+            next_report += 2000ull * 1000 * 1000;
+        }
+    }
+    if (C.icount >= maxn) {
+        fprintf(stderr, "a9sim: limit at pc %s lr %s; recent branch targets:\n", symfmt(C.r[15]), symfmt(C.r[14]));
+        u32 seen[16]; int ns = 0;
+        for (int i = 0; i < 64 && i < ntrail && ns < 16; i++) {
+            u32 t = trail[(ntrail - 1 - i) & 63]; bool dup = false; u32 off; const char *nm = sym_name(t, &off);
+            for (int k = 0; k < ns; k++) if (syms[seen[k]].name == nm) dup = true;
+            if (dup) continue;
+            for (int k = 0; k < nsyms; k++) if (syms[k].name == nm) { seen[ns++] = (u32)k; break; }
+            fprintf(stderr, "    %s\n", symfmt(t));
+        }
+        u32 sp = C.r[13];
+        fprintf(stderr, "  stack words that look like return addresses:\n");
+        for (int i = 0, k = 0; i < 256 && k < 12; i++) { u32 v = mem_r32(sp + 4 * (u32)i); if ((v >> 24) == 2 && v < 0x02031000 && v > 0x02004b00) { fprintf(stderr, "    %s\n", symfmt(v & ~1u)); k++; } }
+    }
+    fprintf(stderr, "A9SIM_END instructions=%llu vblanks=%llu stop=%s hazards fetch_dirty=%llu stale_icache=%llu dma_dirty=%llu dinval_dirty=%llu\n",
+            (unsigned long long)C.icount, (unsigned long long)frames, stop_now ? (probe_seen ? "autorun_done" : "exit") : C.icount >= maxn ? "limit" : "autorun_end",
+            (unsigned long long)hz_count[0], (unsigned long long)hz_count[1], (unsigned long long)hz_count[2], (unsigned long long)hz_count[3]);
+    return exit_code;
+}

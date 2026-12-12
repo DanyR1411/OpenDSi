@@ -1614,7 +1614,7 @@ u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc)
 #endif
 
 u32 gba_jit_noresume;                   // A/B: 1 = native code only after a taken branch (old)
-u32 gba_dbg_breaks;                     // outer-loop passes (breaks): GBA_BREAKS, batch column
+u32 gba_dbg_breaks GBA_DTCMB;           // outer-loop passes (breaks): GBA_BREAKS, batch column
 u32 gba_irq_count;                      // v132: IRQs taken (batch column)
 #ifdef ODSI_DEV
 u32 gba_hle_ticks, gba_hle_calls, gba_hle_steps;   // DEV: bios_irq_hle time (prof_ticks units), calls, steps

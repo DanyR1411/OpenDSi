@@ -413,6 +413,7 @@ SECTIONS
     {
         __sbss_start = ABSOLUTE(.);
         __sbss_start__ = ABSOLUTE(.);
+        KEEP(*(.sbss.gbacore))   /* v150a: gba_core first (DTCM start: 256-byte aligned, xlate.c rm_ok rule) */
         *(.sbss)
         *(.sbss.*)
         . = ALIGN(4);    /* REQUIRED. LD is flaky without it. */

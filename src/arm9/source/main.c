@@ -599,9 +599,20 @@ void gba_jit_poc(void);
 extern bool gba_jita_on;
 
 static void volume_set(u32 pct, bool save);
+// CP15 c1 bit 14 (ARM946E-S TRM 2.3: 1 = round-robin, 0 = pseudo-random replacement); returns c1 read back
+static u32 boot_c1;                                      // CP15 c1 after the boot setting (BOOT.LOG CP15)
+__attribute__((target("arm"), noinline)) static u32 cp15_c1_rr(u32 rr)
+{
+    u32 v; asm volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(v));
+    v = rr ? v | (1u << 14) : v & ~(1u << 14);
+    asm volatile("mcr p15, 0, %0, c1, c0, 0" :: "r"(v));
+    asm volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(v));
+    return v;
+}
 static void autorun_one(const char *line)
 {
     BOOTLOG("AUTORUN", "cmd=\"%s\"", line);
+    message[0] = 0;                                     // v150a: a known knob that sets no message logged the last unknown line's error
     if (!strncmp(line, "RUN ", 4))
         run_file(line + 4, false);
     else if (!strncmp(line, "EXAMINE ", 8))
@@ -1142,6 +1153,16 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "DISPOFF")) { extern uint32_t gba_dmadisp_off; gba_dmadisp_off = 1; } // A/B: display DMA off only
     else if (!strncmp(line, "MEASURE ", 8))            // fps from GBA frame n (release too)
         gba_measure_from = (uint32_t)atoi(line + 8);
+    else if (!strncmp(line, "TMKEEP ", 7)) {            // v150b: 1 = moved ROM blocks keep links to their old copy (default), 0 = full scan
+        extern u32 gba_xltmkeep;
+        gba_xltmkeep = (u32)atoi(line + 7);
+    }
+    else if (!strncmp(line, "CACHERR ", 8)) {           // v149o: cache replacement A/B (one binary): 1 round-robin, 0 pseudo-random (release too)
+        int old = enterCriticalSection();
+        u32 c1 = cp15_c1_rr(atoi(line + 8) ? 1 : 0);
+        leaveCriticalSection(old);
+        BOOTLOG("CACHERR", "c1=%08lx", (unsigned long)c1);
+    }
     else if (!strncmp(line, "BATCH1 ", 7)) {            // BATCH1 <frames> <list path>: all ROMs in one boot (release too)
         char *sp = strchr(line + 7, ' ');
         if (sp) batch_all((uint32_t)atoi(line + 7), sp + 1);
@@ -1194,7 +1215,7 @@ static void autorun_one(const char *line)
     for (char *c = flat; *c; c++)
         if (*c == '\n')
             *c = '|';
-    BOOTLOG("AUTORUN_RESULT", "cmd=\"%s\" msg=\"%s\"", line, flat);
+    BOOTLOG("AUTORUN_RESULT", "cmd=\"%s\" msg=\"%s\"", line, flat[0] ? flat : "ok");
 }
 
 static void autorun(void)
@@ -1315,6 +1336,13 @@ int main(int argc, char **argv)
     uint32_t t_boot0;
     extern void nwcode_init(void);
     nwcode_init();                  // first: the hot GBA code that runs from NWRAM (nwcode.c)
+    {   // v150a: round-robin cache line replacement (CP15 c1 bit 14). DSi A/B v149o (59 ROMs, same
+        // binary): +0.48 % mean vs the default pseudo-random, 37 up / 5 down (min -0.4 %), Crash 2
+        // +7.3 %, Doom 2 +3.7 % (KNOWLEDGE F36). Also the policy of the a9sim cache model.
+        int old = enterCriticalSection();
+        boot_c1 = cp15_c1_rr(1);
+        leaveCriticalSection(old);
+    }
 
     // The ARM9/ARM7 mailbox (odsi_shared.h) is a fixed address: keep the
     // heap below it (it would otherwise grow past it: runs use ~12 MB).
@@ -1347,6 +1375,7 @@ int main(int argc, char **argv)
     BOOTLOG("BOOT", "version=%s mode=%s sd=%d sd_init_ms=%lu arm9_scfg_ext=%08lx",
             ODSI_VERSION, isDSiMode() ? "DSi" : "DS", sd, (unsigned long)fat_ms,
             (unsigned long)(isDSiMode() ? REG_SCFG_EXT : 0));
+    BOOTLOG("CP15", "c1=%08lx (bit 14: round-robin cache replacement)", (unsigned long)boot_c1);
     BOOTLOG("HEAP", "start=%08lx limit_was=%08lx limit=%08lx mailbox=%08lx reduce_rc=%d",
             (unsigned long)(uintptr_t)getHeapStart(), (unsigned long)heap_lim0,
             (unsigned long)(uintptr_t)getHeapLimit(), (unsigned long)ODSI_MBOX_ADDR, heap_rc);

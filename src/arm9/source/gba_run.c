@@ -96,7 +96,10 @@ static u32 prof_ticks(void) { return (u32)cpuGetTiming(); }
 
 // Core state in DTCM (1-cycle data RAM, no main-RAM bus traffic for the
 // registers, I/O, palette, OAM and page table). Large memories: main RAM.
-static gba_t gba_core DTCM_BSS;
+// v150a: own section, linked first in .sbss (odsi_arm9.ld) and 256-byte aligned: the emitter's
+// written-page marks need g & 0xFF == 0 (xlate.c rm_ok). A 1-byte DTCM variable linked before it
+// (gba_core at 0x02FF4008) turned rm_ok off: a9sim est +12.8 % mean, 1943 +99 % (TEST_LOG v150a).
+static gba_t gba_core __attribute__((section(".sbss.gbacore"), aligned(256)));
 _Static_assert(sizeof(gba_t) <= 8 * 1024, "gba_t too large for DTCM");
 
 // The GBA run gets its own 32 KB stack in main RAM. DMA to I/O syncs

@@ -1831,3 +1831,50 @@ Per game vs v149k: exact -2.7 % (Van Helsing) .. +4.1 % (Crash 2); fast Tang Tan
 |---|---|---|
 | Data gap | code layout alone moves single games +-3 % (a9sim est, DSi agrees); hides < 1 % changes | pin hot main-RAM code before small A/Bs |
 | Sanity | v149l +0.45 % (10 ROMs) not visible in the full run | treat as unproven; layout first |
+
+### 2026-12-12/13: project review, data tools, plan to exact 60 (docs/PLAN_EXACT60.md)
+
+New docs: `docs/RECAP.md`, `KNOWLEDGE.md` (fact IDs), `DATA.md`, `PLAN_EXACT60.md`, `HARDWARE.md`,
+`METHODS.md`, `README.md`; tables `docs/data/correlations.md` (`src/tools/correlate.py`), guest work
+per ROM `docs/data/demand.tsv` (`src/tools/demand.py`).
+a9sim: `A9SIM_WINDOW=n` (count from the n-th frame, = DSi window), `A9SIM_PAGES=1` (fill pages, D-fill
+symbols, translated-code D pages, unnamed hot lines), `A9SIM_RFILL` (fills by code region x type),
+tier start from `__nwram_end` (was a fixed 0x0370F3A8: `dma_disp` and 6 veneers counted as tier code),
+D-fill symbol only inside its size (was: nearest symbol below; `gfields` / `started` took unnamed data).
+Main results (v149n, 58 ROMs, window S+120..S+420):
+
+| Measure | Value |
+|---|---|
+| est vs DSi cycles per guest instruction | r = 0.99; DSi = 1.62 x est (1.48-1.92) |
+| ARM9 instructions per guest instruction | 30.3: translated 5.5, ITCM C + stubs 16.7, other C 9.1 |
+| translated code | 18.3 est/GI = 5.5 instructions + 12.8 fill cycles (I-fills 65 %) |
+| native entries / GI per entry | 206 per frame / 266 (median) |
+| chain ends | event due 39 %, region (BIOS etc.) 27 %, no block 18 %, refused first instruction 17 % |
+| C per entry (release -prof) | xlate_enter 429, get_block 210, run_thumb+run_arm 372, gba_run 192 instructions |
+| warm window churn | 0 evictions; 0-3 tier moves per frame, each a full `slots_evict` scan (1.8 % of est) |
+
+H1, cache replacement (same binary v149o_rel, knob `CACHERR 0/1`, one pass each, 59 ROMs, 59/59 EXACT):
+pseudo-random (default, c1 0005307d) 34.82 fps -> round-robin (c1 0005707d, read back in BOOT.LOG) 34.96;
+mean +0.48 %, median +0.34 %, 37 up / 17 equal / 5 down (min -0.4 %); Crash 2 +7.3 %, Doom 2 +3.7 %.
+Reverse-order repeat (round-robin first) queued. Note: the knob logs "ERR unknown command" after it ran
+(missing result message; the c1 value proves the effect).
+
+### v150a: round-robin cache at boot, hot variables in DTCM, offset checker (Mac checks)
+
+Changes: CP15 c1 bit 14 set at boot (BOOT.LOG `CP15 c1=`), 11 hot variables (`jita_m4a_on`, `jita_stats`,
+`jita_samp*`, `tier_*`, `tx_entry/exit`, `xl_epoch`, `atab`, `rm_ok`, `gba_dbg_breaks`, `gba_rdirty`,
+`started`; 228 B) in DTCM section `.sbss.gbahot`, autorun result message fixed (a known knob logged the
+last unknown line's error), `src/tools/offchk.py` in the gate (95 emitted offsets checked).
+First build: a9lib 59/59 EXACT but est +12.8 % mean (1943 +99 %, 1942 +85 %, GT Racers +74 %; xlate_enter
+and get_block x14). Cause: `started` (1 byte) was linked before `gba_core`, so `gba_core` moved to
+0x02FF4008 and `rm_ok` (needs g & 0xFF == 0) turned the written-page marks off: RAM code lost its fast
+paths. Fix: `gba_core` in `.sbss.gbacore`, first in `.sbss` (odsi_arm9.ld), aligned(256); TRAPLOG
+`XL_RMOFF` when marks are off. Found by the new Mac screen (`a9cmp.py`) before any DSi time.
+Fixed v150a (gba_core first, aligned): a9games EXACT, a9lib 59/59 EXACT; est vs v149n -2.45 % mean,
+-2.37 % median, 55 better / 3 worse (prediction in PLAN P1.1: -2.2 %). Parts: D-fill main -2.49 % of est,
+instructions 0.00 %. Worse: DBZ Taiketsu x2 +3.9 / +5.0 %, Digimon BS2 +1.3 %: I-fills in other C code
+(`xl_dma_ok`, `gba_xl_io`, `dma_fast`, `io_write16`; .text moved): layout effect F11 (P0.3).
+DTCM: .sbss 0x20E4 (+228 B); ITCM and NWRAM ends unchanged; heap start 0x0208C7A4 (-224 B).
+v150b = v150a + PLAN P2.6 (release knob TMKEEP, default 1): a moved ROM block keeps the links into its
+old arena copy (valid code until its ring chunk is evicted, then slots_evict unlinks it); RAM blocks
+still unlink at the move (SMC). a9games EXACT.

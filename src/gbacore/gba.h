@@ -46,7 +46,12 @@
 #define GBA_NWTAIL __attribute__((section(".nwtail"), aligned(32)))   // v144: NWRAM, after all GBA_NW code (see odsi_arm9.ld)
 #define GBA_COLD __attribute__((section(".coldtail"), noinline))      // v144: cold main-RAM code, fixed area at the end of .text
 #define GBA_ARMFN __attribute__((target("arm")))   // ARM code (faster per instruction than Thumb)
+// v150a: hot small variables in DTCM (zeroed by crt0 like .bss; no D-cache miss). a9sim
+// (2026-12-12): these 11 symbols took 11.7 % of all main-RAM D-fills (92 cycles each).
+// Budget: the DTCM stack room of batch runs is ~3.8 KB and must stay > DTCM_MIN_ROOM 3 KB.
+#define GBA_DTCMB __attribute__((section(".sbss.gbahot")))
 #else
+#define GBA_DTCMB
 #define GBA_NW
 #define GBA_NWS(f)
 #define GBA_NWTAIL

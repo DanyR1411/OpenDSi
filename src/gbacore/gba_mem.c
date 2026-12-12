@@ -26,7 +26,7 @@ static u8 *pool_ram, *pool_vram, *pool_sram, *pool_bios, *pool_scratch;
 // malloc before the run changed exact mode by +7 %).
 u32 gba_pool_off[2];                    // RAM pool (multiple of 256), VRAM pool (multiple of 32)
 static u8 *pool_at(u32 size, u32 off) { u8 *p = aligned_alloc(4096, (size + 8191) & ~4095u); return p ? p + off : NULL; }   // size: a multiple of the alignment (C11; macOS checks it)
-u8 *gba_rdirty;                         // written-page marks (gba.h), just before EWRAM
+u8 *gba_rdirty GBA_DTCMB;               // written-page marks (gba.h), just before EWRAM
 
 bool gba_mem_alloc(gba_t *g)
 {

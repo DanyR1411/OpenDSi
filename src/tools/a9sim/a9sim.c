@@ -32,6 +32,12 @@ static const char *sym_name(u32 a, u32 *off)
     *off = a - syms[best].addr;
     return syms[best].name;
 }
+static int sym_idx(u32 a)
+{
+    int lo = 0, hi = nsyms - 1, best = -1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (syms[m].addr <= a) { best = m; lo = m + 1; } else hi = m - 1; }
+    return best;
+}
 static u32 sym_addr(const char *name)
 {
     for (int i = 0; i < nsyms; i++) if (!strcmp(syms[i].name, name)) return syms[i].addr;
@@ -149,6 +155,24 @@ static bool cache_check = true;
 // per fill: fitted to 24 DSi A/B results (v149f->h, h->i; rms 0.51 fps-%): I main RAM 50, NWRAM 25,
 // D main RAM 80, D NWRAM 25 (BENCH3 single-fill costs 93 / 40: fills overlap with other work).
 static u64 miss_ic[3], miss_dc[3];
+// A9SIM_PAGES=1: main-RAM line fills per 4 KB page (D and I) and D fills per static symbol, probe runs only
+static u32 *pg_d, *pg_i, *pg_dt; static u64 *pg_dsym; static u32 pg_heap0;
+// fills per region of the executing instruction (0 other code, 1 arena = translated in main RAM, 2 NWRAM tier, 3 ITCM)
+// x type (0 I main, 1 I NWRAM, 2 D main, 3 D NWRAM): which code causes which fills (window/probe only)
+static u32 *pg_unn;                                   // unnamed static data: D fills per 32-byte line (index (a >> 5) & 0x3FFFF)
+static u8 cur_reg; static u64 rfill[4][4], rins[4]; static u32 tier0 = 0x0370F3A8, reg_heap0 = 0x02100000;
+static u32 probe_ret;
+static int sym_idx(u32 a);
+static inline void pg_count(u32 a, bool ifetch)
+{
+    if (!pg_d || !probe_ret || (a >> 24) != 2) return;
+    (ifetch ? pg_i : pg_d)[(a >> 12) & 0xFFF]++;
+    if (!ifetch && (cur_reg == 1 || cur_reg == 2)) pg_dt[(a >> 12) & 0xFFF]++;
+    if (!ifetch && a < pg_heap0) {                   // symbol only inside its size (size 0: 4 bytes); else the unnamed bucket
+        int k = sym_idx(a);
+        if (k >= 0 && a < syms[k].addr + (syms[k].size ? syms[k].size : 4)) pg_dsym[k]++; else { pg_dsym[nsyms]++; pg_unn[(a >> 5) & 0x3FFFF]++; }
+    }
+}
 static inline int miss_src(u32 a) { u32 r = a >> 24; return (r == 2 || r == 0xC || r == 0xD) ? 0 : r == 3 ? 1 : 2; }
 static dline_t *dc_find(u32 a)
 {
@@ -159,7 +183,7 @@ static dline_t *dc_find(u32 a)
 static void dc_read(u32 a)                     // read-allocate
 {
     if (!(page_attr(a) & 1) || dc_find(a)) return;
-    miss_dc[miss_src(a)]++;
+    { int ms = miss_src(a); miss_dc[ms]++; if (ms < 2 && probe_ret) rfill[cur_reg][2 + ms]++; } pg_count(a, false);
     u32 tag = a >> 5, s = tag & (DSETS - 1), w = dc_rr[s]++ & 3;
     dc[s][w].tag = tag; dc[s][w].valid = 1; dc[s][w].dirty = 0;   // eviction writes back (memory is current here)
 }
@@ -188,7 +212,7 @@ static inline void fetch_check(u32 a, int size)
         }
         return;
     }
-    miss_ic[miss_src(a)]++;
+    { int ms = miss_src(a); miss_ic[ms]++; if (ms < 2 && probe_ret) rfill[cur_reg][ms]++; } pg_count(a, true);
     u32 w = ic_rr[s]++ & 3;
     ic[s][w].tag = tag; ic[s][w].valid = 1; memcpy(ic[s][w].data, h, 32);
 }
@@ -544,13 +568,16 @@ static void h_stop(void) { stop_now = true; exit_code = (int)arg(0); }
 static void h_autorun(void) { ret_trap = C.r[14] & ~1u; }       // runs on (pass-through); stop at its return
 static bool probe_seen;
 static u64 probes;
-static u32 probe_ret; static u64 probe_i0, probe_icount;
+static u64 probe_i0, probe_icount;
 // -profc: profile weights = instructions + the fitted fill costs, at the instruction that caused them
 static bool prof_cost; static u32 *pslot; static u64 pw0;
 static inline u64 fill_cost(void) { return 50 * miss_ic[0] + 25 * (miss_ic[1] + miss_dc[1]) + 80 * miss_dc[0]; }
 static u64 pm0[6], pmiss[6];                       // fills at the probe start; fills in probe runs
 static void h_probe(void) { probe_seen = true; probes++; probe_ret = C.r[14] & ~1u; probe_i0 = C.icount;
-    for (int i = 0; i < 3; i++) { pm0[i] = miss_ic[i]; pm0[3 + i] = miss_dc[i]; } }    // pass-through
+    if (!pg_d && getenv("A9SIM_PAGES")) { pg_d = calloc(4096, 4); pg_i = calloc(4096, 4); pg_dt = calloc(4096, 4); pg_dsym = calloc((size_t)nsyms + 1, 8); pg_unn = calloc(0x40000, 4);
+        pg_heap0 = sym_addr("__twl_end__"); if (!pg_heap0) pg_heap0 = 0x02100000; }
+    for (int i = 0; i < 3; i++) { pm0[i] = miss_ic[i]; pm0[3 + i] = miss_dc[i]; }
+    if (probes == 1) { memset(rfill, 0, sizeof(rfill)); memset(rins, 0, sizeof(rins)); } }    // pass-through
 // -prof: instructions per 4-byte code address while a probe runs (ITCM, main RAM 4 MB, NWRAM 1 MB)
 static u32 *prof_itcm, *prof_ram, *prof_nw; static bool prof_on;
 static u64 prof_other;
@@ -563,7 +590,20 @@ static void h_count(void)                         // -count sym: calls and calle
     if (k == ncnt && ncnt < 64) { cnt_lr[ncnt] = lr; cnt_n[ncnt] = 0; ncnt++; }
     if (k < ncnt) cnt_n[k]++;
 }
-static void h_crash_poll(void) { if (probe_seen) stop_now = true; }   // main loop after the autorun's probe runs
+static void h_crash_poll(void) { if (probe_seen) stop_now = true; }
+// A9SIM_WINDOW=n: count only from the n-th GBA frame of the probe run (gbav_present calls), like the
+// DSi bench window (S+120 .. S+420): instructions, fills, -prof/-profc and A9SIM_PAGES restart there.
+static u32 win_from, win_calls; static bool win_set;
+static void h_present(void)
+{
+    if (!win_from || !probe_ret) return;
+    if (++win_calls != win_from) return;
+    win_set = true; probe_i0 = C.icount;
+    for (int i = 0; i < 3; i++) { pm0[i] = miss_ic[i]; pm0[3 + i] = miss_dc[i]; }
+    if (prof_itcm) { memset(prof_itcm, 0, 0x4000 * 4); memset(prof_ram, 0, 0x800000 * 4); memset(prof_nw, 0, 0x80000 * 4); prof_other = 0; }
+    if (pg_d) { memset(pg_d, 0, 4096 * 4); memset(pg_i, 0, 4096 * 4); memset(pg_dt, 0, 4096 * 4); memset(pg_dsym, 0, ((size_t)nsyms + 1) * 8); memset(pg_unn, 0, 0x40000 * 4); }
+    memset(rfill, 0, sizeof(rfill)); memset(rins, 0, sizeof(rins));
+}   // main loop after the autorun's probe runs
 
 typedef struct { const char *name; hle_fn fn; bool pass; } hle_t;
 static const hle_t hle_list[] = {
@@ -585,7 +625,7 @@ static const hle_t hle_list[] = {
     { "IPCSync", h_nop, 0 },
     { "read_dir", h_ret0, 0 },
     { "cothread_yield_irq", h_vblank, 0 },         // wait for an IRQ: none here (counts as a VBlank)
-    { "gba_run_probe", h_probe, 1 }, { "crash_poll", h_crash_poll, 0 },                    // main.c menu file list: empty (probe runs use autorun)                      // crt0: ARM7 handshake (no ARM7 here)
+    { "gba_run_probe", h_probe, 1 }, { "crash_poll", h_crash_poll, 0 }, { "gbav_present", h_present, 1 },                    // main.c menu file list: empty (probe runs use autorun)                      // crt0: ARM7 handshake (no ARM7 here)
 };
 static const hle_t count_hle = { "count", h_count, 1 };
 #define HLE_HASH 1024
@@ -679,6 +719,9 @@ int main(int argc, char **argv)
     }
     if (count_sym) { u32 a = sym_addr(count_sym); if (!a) { fprintf(stderr, "a9sim: no symbol %s\n", count_sym); return 1; } hle_add(a, &count_hle); }
     if (prof_on) { prof_itcm = calloc(0x4000, 4); prof_ram = calloc(0x800000, 4); prof_nw = calloc(0x80000, 4); }
+    { u32 ne = sym_addr("__nwram_end"); if (ne) tier0 = (ne + 0xFFF) & ~0xFFFu; }      // xlate.c: tier_base = __nwram_end rounded up to 4 KB
+    reg_heap0 = sym_addr("__twl_end__"); if (!reg_heap0) reg_heap0 = 0x02100000;
+    win_from = getenv("A9SIM_WINDOW") ? (u32)atoi(getenv("A9SIM_WINDOW")) : 0;
     cpu_set_cpsr(0xD3);                           // SVC, IRQ/FIQ off, ARM
     u32 skip_hle = 0;
     u64 next_report = 2000ull * 1000 * 1000;
@@ -702,6 +745,7 @@ int main(int argc, char **argv)
         if (probe_ret && pc == probe_ret) { probe_icount += C.icount - probe_i0; probe_ret = 0;
             for (int i = 0; i < 3; i++) { pmiss[i] += miss_ic[i] - pm0[i]; pmiss[3 + i] += miss_dc[i] - pm0[3 + i]; } }
         if (pslot) { *pslot += (u32)(fill_cost() - pw0); pslot = NULL; }   // -profc: the last instruction's fills
+        if (probe_ret) { cur_reg = (pc >> 24) == 2 ? (pc >= reg_heap0) : (pc >> 20) == 0x037 ? (pc >= tier0 ? 2 : 0) : (pc >> 24) == 1 ? 3 : 0; rins[cur_reg]++; }
         if (prof_on && probe_ret) {
             u32 *sl = (pc >> 24) == 1 ? &prof_itcm[(pc & 0x7FFF) >> 1] : (pc >> 24) == 2 ? &prof_ram[(pc & 0xFFFFFF) >> 1] :
                       (pc >> 20) == 0x037 ? &prof_nw[(pc & 0xFFFFF) >> 1] : NULL;
@@ -736,6 +780,29 @@ int main(int argc, char **argv)
     for (int k = 0; k < npeek; k++) { char nb[96]; snprintf(nb, sizeof(nb), "%s", peek_sym[k]); char *plus = strchr(nb, '+'); u32 off = 0;
         if (plus) { *plus = 0; off = (u32)strtoul(plus + 1, NULL, 0); }
         u32 a = sym_addr(nb); if (a) a += off; fprintf(stderr, "A9SIM_PEEK %s %s=%08x (%u)\n", peek_sym[k], a ? "" : "missing", a ? mem_r32(a) : 0, a ? mem_r32(a) : 0); }
+    if (pg_d) {                                   // A9SIM_PAGES: top main-RAM pages by fills, D fills per static symbol
+        for (int pass = 0; pass < 3; pass++) {
+            u32 *pg = pass == 2 ? pg_dt : pass ? pg_i : pg_d; u64 tot = 0; for (int i = 0; i < 4096; i++) tot += pg[i];
+            fprintf(stderr, "A9SIM_PAGES %s total=%llu heap0=%08x\n", pass == 2 ? "tfill" : pass ? "ifill" : "dfill", (unsigned long long)tot, pg_heap0);
+            for (int k = 0; k < 48; k++) { int b = -1; for (int i = 0; i < 4096; i++) if (pg[i] && (b < 0 || pg[i] > pg[b])) b = i;
+                if (b < 0 || pg[b] * 1000ull < tot) break;
+                fprintf(stderr, "A9SIM_PAGE %s %08x %u %s\n", pass == 2 ? "t" : pass ? "i" : "d", 0x02000000u + ((u32)b << 12), pg[b], symfmt(0x02000000u + ((u32)b << 12)));
+                pg[b] = 0; }
+        }
+        for (int k = 0; k < 40; k++) { int b = -1; for (int i = 0; i < nsyms; i++) if (pg_dsym[i] && (b < 0 || pg_dsym[i] > pg_dsym[b])) b = i;
+            if (b < 0) break;
+            fprintf(stderr, "A9SIM_DSYM %llu %s %08x size=%u\n", (unsigned long long)pg_dsym[b], syms[b].name, syms[b].addr, syms[b].size); pg_dsym[b] = 0; }
+        fprintf(stderr, "A9SIM_DSYM %llu (unnamed) 0 size=0\n", (unsigned long long)pg_dsym[nsyms]);
+        for (int k = 0; k < 16; k++) { int b = -1; for (int i = 0; i < 0x40000; i++) if (pg_unn[i] && (b < 0 || pg_unn[i] > pg_unn[b])) b = i;   // top unnamed lines
+            if (b < 0) break;
+            u32 a = 0x02000000u + ((u32)b << 5); fprintf(stderr, "A9SIM_DLINE %08x %u after %s\n", a, pg_unn[b], symfmt(a)); pg_unn[b] = 0; }
+    }
+    {   static const char *rn[4] = { "other", "arena", "tier", "itcm" };
+        fprintf(stderr, "A9SIM_RFILL tier0=%08x (fills by region of the executing code: I main, I NWRAM, D main, D NWRAM)\n", tier0);
+        for (int r = 0; r < 4; r++)
+            fprintf(stderr, "A9SIM_RFILL %s ins=%llu imain=%llu inw=%llu dmain=%llu dnw=%llu\n", rn[r], (unsigned long long)rins[r],
+                    (unsigned long long)rfill[r][0], (unsigned long long)rfill[r][1], (unsigned long long)rfill[r][2], (unsigned long long)rfill[r][3]); }
+    if (win_from) fprintf(stderr, "A9SIM_WINDOW from=%u frames=%u set=%d\n", win_from, win_calls >= win_from ? win_calls - win_from : 0, win_set);
     fprintf(stderr, "A9SIM_PROBE runs=%llu instructions=%llu ic_main=%llu ic_nw=%llu dc_main=%llu dc_nw=%llu est=%llu\n",
             (unsigned long long)probes, (unsigned long long)probe_icount, (unsigned long long)pmiss[0], (unsigned long long)pmiss[1],
             (unsigned long long)pmiss[3], (unsigned long long)pmiss[4],
@@ -774,7 +841,7 @@ int main(int argc, char **argv)
                 u32 ad = base + i * 2; tot += a[i];
                 const char *nm; u32 off;
                 if (reg == 1 && ad >= heap0) { xl_arena += a[i]; continue; }          // heap: translated code
-                if (reg == 2 && ad >= 0x0370F3A8) { xl_tier += a[i]; continue; }           // past .nwram/.nwtail: tier
+                if (reg == 2 && ad >= tier0) { xl_tier += a[i]; continue; }                 // tier (from __nwram_end; was 0x0370F3A8: dma_disp + veneers counted as tier)
                 nm = sym_name(ad, &off);
                 int k = 0; while (k < np && ps[k].n != nm) k++;
                 if (k == np && np < 8192) { ps[np].n = nm; ps[np].c = 0; np++; }
@@ -792,7 +859,8 @@ int main(int argc, char **argv)
         for (int i = 0; i < np; i++) for (int j = i + 1; j < np; j++) if (ps[j].c > ps[i].c) { ps_t t = ps[i]; ps[i] = ps[j]; ps[j] = t; }
         fprintf(stderr, "A9SIM_PROF total=%llu translated_arena=%llu translated_tier=%llu other=%llu\n", (unsigned long long)tot,
                 (unsigned long long)xl_arena, (unsigned long long)xl_tier, (unsigned long long)prof_other);
-        for (int i = 0; i < np && i < 25; i++) fprintf(stderr, "A9SIM_PROF %6.2f%% %s\n", 100.0 * ps[i].c / (tot ? tot : 1), ps[i].n);
+        int profn = getenv("A9SIM_PROFN") ? atoi(getenv("A9SIM_PROFN")) : 25;   // A9SIM_PROFN=n: more lines (raw weight after the name)
+        for (int i = 0; i < np && i < profn; i++) fprintf(stderr, "A9SIM_PROF %6.2f%% %s %llu\n", 100.0 * ps[i].c / (tot ? tot : 1), ps[i].n, (unsigned long long)ps[i].c);
     }
     fprintf(stderr, "A9SIM_END instructions=%llu vblanks=%llu stop=%s hazards fetch_dirty=%llu stale_icache=%llu dma_dirty=%llu dinval_dirty=%llu\n",
             (unsigned long long)C.icount, (unsigned long long)frames, stop_now ? (probe_seen ? "autorun_done" : "exit") : C.icount >= maxn ? "limit" : "autorun_end",

@@ -28,7 +28,7 @@ u32 gbaa_volume_pct = 100;
 static s8 *ring;                        // [2][RING]
 void *gbaa_bufs(int i);                 // v148q: ring / psg_buf address (GBA_HEAP log)
 static gba_t *ag;
-static bool started;
+static bool started GBA_DTCMB;
 static u32 wpos[2];                     // samples written (absolute)
 static u32 ds_period;                   // DS channel timer period now (16.76 MHz ticks)
 static u32 ds_nominal;                  // period at the GBA sample rate

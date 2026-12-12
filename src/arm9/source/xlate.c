@@ -271,7 +271,7 @@ static u32 rpgen[GBA_RPAGES];
 #else
 #define XL_ITCM_SMALL __attribute__((section(".itcm.text.xlsmall")))
 #endif
-static bool rm_ok;                      // translated stores mark pages (stubs emitted with marks)
+static bool rm_ok GBA_DTCMB;                      // translated stores mark pages (stubs emitted with marks)
 XL_ITCM_SMALL static inline u32 rpage(u32 a) { return (a >> 24) == 2 ? (a & 0x3FFFF) >> 8 : (GBA_EWRAM_SIZE >> 8) + ((a & 0x7FFF) >> 8); }
 XL_ITCM_SMALL static inline u32 rpage_gen(u32 p)
 {
@@ -302,7 +302,7 @@ _Static_assert(sizeof(ablock_t) == 32, "ablock_t: one D-cache line (release)");
 #endif
 
 typedef struct { u32 blocks, runs, declined, retrans, flushes, words; u64 insns; u32 xl_us, checks; u64 nat_t, all_t, tinsns; u32 itcm, itcm_free; u32 t_scan, t_emit, t_cache, recs; u32 coll, evicted; u64 decl_cyc; u32 decl0; u32 io_hit, io_miss; u64 m4a; u32 careful; } jita_stats_t;
-jita_stats_t jita_stats;
+jita_stats_t jita_stats GBA_DTCMB;
 
 static u32 *arena;
 static gba_t *xg;                       // core (for the hotness filter reset)
@@ -315,7 +315,7 @@ static u32 aused;
 #define EVICT_CHUNK (16 * 1024)          // words (64 KB)
 #define BLOCK_MAX_WORDS 1300             // largest block incl. literals and source copy
 static u32 ring_lo, evict_pos;
-static ablock_t *atab;
+static ablock_t *atab GBA_DTCMB;
 // Saved translations of RAM blocks whose source keeps changing (self-
 // modifying code: Unbound's mixer cycles its loop through a few patch
 // states). On a source mismatch get_block swaps in a saved translation made
@@ -358,7 +358,7 @@ u32 gba_xltier = 1;                     // DEV default = release (TIER=1, v145f)
 #else
 #define gba_xltier 0
 #endif
-static u32 *tier_base, tier_words, tier_used;
+static u32 *tier_base GBA_DTCMB, tier_words GBA_DTCMB, tier_used GBA_DTCMB;
 #define TIER_END 0x03780000u          // WRAM-C 0x03700000 + WRAM-B 0x03740000 (256 KB each)
 u32 jita_tier_lo, jita_tier_hi;         // PC sampler (gba_video.c)
 // v128: tier moves from PC samples. The sampler (gba_video.c, 3 per DS frame)
@@ -374,7 +374,7 @@ u32 jita_tier_lo, jita_tier_hi;         // PC sampler (gba_video.c)
 #ifndef SAMP_W
 #define SAMP_W 16
 #endif
-volatile u32 jita_samp[8], jita_samp_w;
+volatile u32 jita_samp[8] GBA_DTCMB, jita_samp_w GBA_DTCMB;
 static u32 jita_samp_r;
 static u16 amap[A_ARENA_WORDS / 64];
 #ifdef ODSI_RNOSTRPC
@@ -2297,7 +2297,7 @@ static u32 *epi_abs;                    // shared exit (fixed-mapping Thumb bloc
 // Thumb blocks use a fixed mapping: GBA r0-r7 -> host r0-r7, SP -> r8,
 // LR -> r9. One shared entry/exit loads/stores them, so a block holds only
 // its body (TEST_LOG 1n: per-block prologue/epilogue made blocks ~170 words).
-static u32 *tx_entry, *tx_exit;
+static u32 *tx_entry GBA_DTCMB, *tx_exit GBA_DTCMB;
 u32 *jita_arena_lo, *jita_arena_hi;      // for the DEV pc sampler
 u32 jita_stub_lo, jita_stub_hi;
 // Link slots in use (to unlink on eviction).
@@ -3058,7 +3058,7 @@ u32 gba_xlnom4n;                                 // A/B XLNOM4N: no inline first
 // mixers; HBlank IRQ stress: 8 % of samples). The native loop gives the same
 // result as the interpreter, so a late mixer only loses speed. DEV XLM4AKEEP:
 // keep checking (old).
-u32 jita_m4a_on = 1, jita_m4a_found;
+u32 jita_m4a_on GBA_DTCMB, jita_m4a_found;               // v150a: DTCM (set to 1 per run in xlate_reset)
 #ifdef ODSI_DEV
 u32 gba_xlm4akeep;
 #else
@@ -4120,6 +4120,8 @@ static void emit_stubs(void)
 #else
     // Marks need g's low byte 0 (the stored value) and a 256-aligned EWRAM.
     rm_ok = gba_rdirty && !((u32)(uintptr_t)tg & 0xFF) && !((u32)(uintptr_t)tg->ewram & 0xFF);
+    if (!rm_ok) TRAPLOG("XL_RMOFF", "g=%08lx ewram=%08lx rdirty=%08lx: written-page marks OFF (needs 256-byte aligned g and ewram; big slowdown)",
+                        (unsigned long)(uintptr_t)tg, (unsigned long)(uintptr_t)tg->ewram, (unsigned long)(uintptr_t)gba_rdirty);
 #endif
     emit_stubs_body();
     e_cap = cap;
@@ -4604,7 +4606,7 @@ GBA_NWS(xl_cpsr_changed) __attribute__((noinline)) static bool xl_cpsr_changed(g
 typedef u32 (*ablock_fn)(gba_t *g);
 typedef u32 (*tentry_fn)(gba_t *g, u32 *code);
 static u32 exit_pc[16], exit_n[16];
-static u8 xl_epoch;
+static u8 xl_epoch GBA_DTCMB;
 static void stubs_rebuild(gba_t *g);
 #ifdef ODSI_DEV
 u32 gba_xlverify;                       // XLVERIFY: re-run every native block in the interpreter, compare
@@ -4807,6 +4809,13 @@ static void tier_reset(void)
     jita_stats.flushes++;
 }
 
+// v150b (PLAN P2.6): a moved ROM block keeps the links into its old arena copy. The old copy stays
+// valid code (ROM never changes) until ensure_room evicts its ring chunk; slots_evict unlinks it
+// then. Tier blocks never link to arena blocks (v126), so only arena code still reaches the old
+// copy. RAM blocks: unlink now (an SMC flush finds only the new copy). The full scan (768 dynamic
+// exits + every link slot) cost 1.8 % of est at 0-3 moves per frame (KNOWLEDGE F31).
+// TMKEEP 0: scan on every move (v150a and before). Release knob (same-binary A/B).
+u32 gba_xltmkeep = 1;
 __attribute__((long_call, noinline)) static void tier_move(gba_t *g, u32 key, ablock_t *b)
 {
     if (tier_words - tier_used < BLOCK_MAX_WORDS) {
@@ -4829,7 +4838,8 @@ __attribute__((long_call, noinline)) static void tier_move(gba_t *g, u32 key, ab
     if (old.careful) { b->careful = 1; b->lent = NULL; }   // never a link target
     b->mru = old.mru;                                        // set[0]: the way-use bit
     b->key = old.key;
-    slots_evict(olo, olo + old.nwords);
+    u32 kr = (key & ~XL_CAREFUL) >> 24;
+    if (!gba_xltmkeep || kr < 8 || kr > 0xD) slots_evict(olo, olo + old.nwords);   // RAM (or other) source: unlink now
     tier_moved++;
 }
 #ifdef ODSI_DEV

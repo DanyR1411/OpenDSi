@@ -8,6 +8,8 @@
 cd "$(dirname "$0")/../.."
 . src/tools/refs.sh
 ELF=${1:-src/build/arm9.elf}
+# v150a (PLAN P0.4): emitted gba_t offset immediates must fit their 12/8-bit fields (F41)
+python3 src/tools/offchk.py || { echo "GAMES DIFF (offchk)"; exit 1; }
 SIM=src/tools/a9sim/a9sim
 [ -x $SIM ] && [ $SIM -nt src/tools/a9sim/a9sim.c ] && [ $SIM -nt src/tools/a9sim/cpu.c ] || src/tools/a9sim/build.sh || exit 1
 W=${TMPDIR:-/tmp}/a9games.$$

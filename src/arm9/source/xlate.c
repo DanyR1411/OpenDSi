@@ -964,6 +964,11 @@ static u32 xl_vcf_n;                    // DEV: served here (GBA_JITA_IO)
 #else
 #define gba_xlnovcf 0
 #endif
+#ifdef ODSI_DEV
+u32 gba_xlnoirqf;                       // A/B XLNOIRQF: IE/IF/IME accesses through the C helper (before v149e)
+#else
+#define gba_xlnoirqf 0
+#endif
 // v121: range accesses (LDM/STM/PUSH/POP) to palette, VRAM and OAM in the
 // range stub (were: a miss per instruction). NFS Most Wanted / Carbon copy
 // tiles with an IWRAM ldmia/stmia loop into VRAM: 2.2k misses per frame.
@@ -1603,6 +1608,63 @@ static void emit_rstub(bool load, bool pf)
 // arena (reached from the range stub: r0 = region - 5, r1/cpsr/r0 on the
 // stack, r11 = GBA address, [lr] = bytes). Hit: return to lr + 8; miss:
 // lr + 4 (as the stub).
+// v149e: IE/IF/IME accesses (0x04000200/202/208) in emitted code: the kio routine's
+// branch (entry state as the VCOUNT path: r11 = GBA address, r12 = g, lr = the miss
+// word, the access after it; [sp] = saved CPSR, [sp, #4] = saved r0). It does what
+// xl_io_do does for them, with the same checks: budget, no prefetch state, no event due
+// at this access, strh rd (rd <= 9) to 0x200/0x202/0x208 (no IRQ may become pending
+// with CPSR I clear), ldrh 0x200/0x202/0x208, ldr 0x200 (gba_io_read_ns: no sync);
+// all else (0x20A, other forms): the C helper. IRQ-bound games do ~2,000 of these per
+// frame (v149d DEV: about 1/4 of all helper calls, the C path 11-13 % of the time).
+// The code: src/tools/xlasm/irqregs.s (arm-none-eabi-as, objcopy -O binary; the
+// offsets there are checked below). Patched: branches to the last word (generic),
+// the literal (&xl_sink), the data costs (markers add r10, #1/2/3 << 16), bus_site.
+_Static_assert(offsetof(gba_t, io) == 0x9a4 && offsetof(gba_t, cpsr) == 0x40 && offsetof(gba_t, epoch) == 0xf4
+    && offsetof(gba_t, mem_writes) == 0xf8 && offsetof(gba_t, io_reads) == 0xfc && offsetof(gba_t, pf_live) == 0x87
+    && offsetof(gba_t, bus_site) == 0xec && offsetof(gba_t, jit_dyn_lim) == 0x104 && offsetof(gba_t, xl_used) == 0xb4
+    && offsetof(gba_t, tick_pending) == 0x16a4 && offsetof(gba_t, next_event) == 0x16a8
+    && offsetof(gba_t, ins_pending) == 0x16b0, "irqregs.s offsets");
+static const u32 irqregs_code[128] = {
+    0xE59C0104, 0xE040000A, 0xE040080A, 0xE3500000, 0xBA000079, 0xE5DC0087,
+    0xE3500000, 0x1A000076, 0xE92D03FE, 0xE59E1000, 0xE1A02C21, 0xE35200EA,
+    0x1A00006E, 0xE1A01401, 0xE08E1341, 0xE2811008, 0xE1A0280A, 0xE1A02822,
+    0xE082282A, 0xE5913000, 0xE3C300FF, 0xE22004E2, 0xE220088A, 0xE2300A0A,
+    0x020300FF, 0x00822000, 0x05B13004, 0xE3C300FF, 0xE22004E2, 0xE220088A,
+    0xE2300B2A, 0x020300FF, 0x00822000, 0xE28C1A01, 0xE59106A4, 0xE0822000,
+    0xE59106B0, 0xE0822000, 0xE59C00B4, 0xE0822000, 0xE59106A8, 0xE1520000,
+    0x2A000050, 0xE59E1004, 0xE24B0301, 0xE2406C02, 0xE28C5C0B, 0xE28550A4,
+    0xE3C12A0F, 0xE1A03621, 0xE203300F, 0xE22244E1, 0xE22448CB, 0xE23440B0,
+    0x0A000007, 0xE22244E1, 0xE22448DB, 0xE23440B0, 0x0A000029, 0xE22244E5,
+    0xE234489B, 0x0A00002E, 0xEA00003C, 0xE3530009, 0x8A00003A, 0xE356000A,
+    0x0A000038, 0xE2534001, 0x459D4028, 0x579D4104, 0xE1A04804, 0xE1A04824,
+    0xE1D570B0, 0xE1D580B2, 0xE1D590B8, 0xE3560000, 0x01A07004, 0xE3560002,
+    0x01C88004, 0xE3560008, 0x01A09004, 0xE3190001, 0x0A000005, 0xE0070008,
+    0xE3D00903, 0x0A000002, 0xE59C0040, 0xE3100080, 0x0A000022, 0xE1C570B0,
+    0xE1C580B2, 0xE1C590B8, 0xE59C00F8, 0xE2800001, 0xE58C00F8, 0xE59C00F4,
+    0xE2800001, 0xE58C00F4, 0xE28AA801, 0xE59FB064, 0xEA000011, 0xE356000A,
+    0x0A000014, 0xE19540B6, 0xE59C00FC, 0xE2800001, 0xE58C00FC, 0xE28AA802,
+    0xEA000006, 0xE3560000, 0x1A00000C, 0xE5954000, 0xE59C00FC, 0xE2800002,
+    0xE58C00FC, 0xE28AA803, 0xE58CE0EC, 0xE59FB01C, 0xE58B4000, 0xE8BD03FE,
+    0xE49D0004, 0xE128F000, 0xE49D0004, 0xE28EF004, 0xE8BD03FE, 0xEA000000,
+    0x00000000, 0xE1A00000 };
+static void emit_irqregs(u32 kbirq, u32 kgen)
+{
+    const u32 n = sizeof irqregs_code / 4 - 1;           // the last word: generic (not copied)
+    cb[kbirq] = b_word(0x0, kbirq, cn);                  // beq irqregs
+    u32 at = cn;
+    for (u32 k = 0; k < n; k++) {
+        u32 w = irqregs_code[k];
+        if ((w & 0x0F000000u) == 0x0A000000u && ((k + 2 + (u32)((s32)(w << 8) >> 8)) == n))
+            w = b_word(w >> 28, at + k, kgen);          // b<cond> generic
+        else if (k == n - 1) w = (u32)(uintptr_t)&xl_sink;   // sinkp
+        else if ((w & 0xFFFFFFFCu) == 0xE28AA800u) {     // data cost markers
+            u32 m = w & 3;
+            w = 0xE28AA800u | (m == 1 ? tg->tn16[4] : m == 2 ? tg->tn16[4] + 1u : tg->tn32[4] + 1u);
+        }
+        else if (w == (0xE58CE000u | OFF_BUSSITE) && gba_xlnobuspc) w = 0xE1A00000u;   // nop
+        E(w);
+    }
+}
 static void emit_vrhelp(bool load)
 {
     // v121: palette (5), VRAM (6), OAM (7): the whole range in one mirror
@@ -4168,7 +4230,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
         E(0xE1A0000B);                                       // mov r0, r11
         E(0xE8BD8FF0);                                       // pop {r4-r11, pc}
     }
-    u32 kgen = 0, kbvc = 0;                                  // v120: kio generic jump, its VCOUNT branch
+    u32 kgen = 0, kbvc = 0, kbirq = 0;                       // v120: kio generic jump, its VCOUNT branch; v149e: IRQ registers
 #ifndef XLB_HOST
     {   // M2b: KEYINPUT fast path in front of odsi_xl_io (same entry state:
         // r11 = GBA address, r12 = g, lr = the miss word, the access after it,
@@ -4182,6 +4244,12 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
         // generic helper, which has its own checks); then the budget test.
         E(0xE24B0301);                                       // sub r0, r11, #0x04000000
         if (!gba_xlnovcf) { E(0xE3500006); kbvc = cn; E(0); } // cmp r0, #6 ; beq vcount (v120: emitted at the end)
+        if (!gba_xlnoirqf && !gba_xlnoirqd) {                // v149e: IE/IF/IME (0x200/0x202/0x208, and 0x20A: out there)
+            E(0xE3C0000A);                                   // bic r0, r0, #0xA
+            E(0xE3500C02);                                   // cmp r0, #0x200
+            kbirq = cn; E(0);                                // beq irqregs (emitted at the end)
+            E(0xE24B0301);                                   // sub r0, r11, #0x04000000   (again)
+        }
         E(0xE3500E13);                                       // cmp r0, #0x130
         u32 bg1 = cn; E(0);                                  // bne generic
         E(0xE59C0000 | OFF_DL);                              // ldr r0, [r12, #jit_dyn_lim]  (M3: near the event -> C path)
@@ -4405,6 +4473,8 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
             cb[nlit_cnt] |= (cn - (u32)nlit_cnt - 2) * 4; E((u32)(uintptr_t)&xl_vcf_n);
 #endif
         }
+        if (kbirq) emit_irqregs(kbirq, kgen);
+
     }
 #endif
     {   // v121: video range helpers (after the fixed routines: their places stay)

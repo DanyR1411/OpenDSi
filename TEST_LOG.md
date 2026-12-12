@@ -1723,3 +1723,16 @@ the DMA priority code was inlined into gba_tick (+676 B) and dma_run (+96 B): __
 My short check runs grepped only "^FAST" and hid the warning. v149d: dma_trigger noinline (main RAM), the held-start
 path cold (dma_held_run): __itcm_end 0x6ED8 (v148z 0x6F60). Same behaviour as v149c (refs and states unchanged).
 Iridion 3D exact on the DSi: 28.2 -> 52.4 fps (v149c).
+
+### v149e: IE/IF/IME accesses in emitted code
+
+The kio routine branches IE/IF/IME (0x200/0x202/0x208) to an emitted path (source:
+src/tools/xlasm/irqregs.s; offsets checked by a _Static_assert). It does what xl_io_do
+does: budget, pf_live, event-due checks; strh rd<=9 (no IRQ may become pending with I clear,
+mem_writes++, epoch++), ldrh, ldr 0x200 (no sync, io_reads). DSi A/B, 8 IRQ-bound ROMs,
+two repeats each: v149d 23.20/23.21, v149e 24.91/24.85 (+7.3 %, 8/8 EXACT). Contra +16.1 %,
+Van Helsing +13.6 %, ISS +12.8 %, Sword of Mana +8.3 %, Colin +7.1 %, Jimmy +7.0 %.
+melonDS GAMES EXACT.
+
+Native-rate review: Super Mario Advance 2, Jimmy Neutron, Frogger's Adventures: no GBA
+fps source found -> unverified (no target recorded).

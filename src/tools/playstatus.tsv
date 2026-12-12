@@ -7,6 +7,6 @@ Denki Blocks [E].gba	tutorial
 Supercampeones [J].gba	menu
 Wario Ware-inc.gba	gameplay
 Mortal Kombat Deadly Alliance.gba	gameplay
-1942.gba	gameplay, BG garbled (PocketNES render bug); v149b: reaches play (HBlank DMA in VBlank)
+1942.gba	menu: PocketNES plain blue after its menu (v149c+; gameplay only with unlimited DMA nesting in v149b)
 Chessmaster [E].gba	menu: board waits for the first move (script cannot move a piece; picrate 0)
 Iridion 3D.gba	gameplay from v149b (before: black, HBlank DMA3 in VBlank never ran)

@@ -471,7 +471,8 @@ static void hostpath(u32 a, char *out, size_t n)
 }
 static void ret_val(u32 v) { C.r[0] = v; }
 static int verbose;
-static const char *count_sym;
+static const char *count_sym, *profsym;
+static bool count_r1mem;
 
 typedef void (*hle_fn)(void);
 static void h_nop(void) { }                       // return, no register change
@@ -535,7 +536,7 @@ static u32 cnt_lr[64]; static u64 cnt_n[64]; static int ncnt; static u64 cnt_tot
 static void h_count(void)                         // -count sym: calls and callers (pass-through)
 {
     cnt_total++; if (probe_ret) cnt_in_probe++;
-    u32 lr = C.r[14] & ~1u; int k = 0;
+    u32 lr = count_r1mem ? mem_r32(C.r[1]) : C.r[14] & ~1u; int k = 0;   // -count1: key = word at [r1] (e.g. *ppc)
     while (k < ncnt && cnt_lr[k] != lr) k++;
     if (k == ncnt && ncnt < 64) { cnt_lr[ncnt] = lr; cnt_n[ncnt] = 0; ncnt++; }
     if (k < ncnt) cnt_n[k]++;
@@ -634,7 +635,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-v")) verbose = 1;
         else if (!strcmp(argv[i], "-nocache")) cache_check = false;
         else if (!strcmp(argv[i], "-prof")) prof_on = true;
+        else if (!strcmp(argv[i], "-profsym") && i + 1 < argc) { prof_on = true; profsym = argv[++i]; }
         else if (!strcmp(argv[i], "-count") && i + 1 < argc) count_sym = argv[++i];
+        else if (!strcmp(argv[i], "-count1") && i + 1 < argc) { count_sym = argv[++i]; count_r1mem = true; }
     }
     snprintf(sdroot, sizeof sdroot, "%s", argv[2]);
     ram = calloc(1, 0x1000000); wram = calloc(1, 0x1000000); vram = calloc(1, 0x1000000);
@@ -702,7 +705,7 @@ int main(int argc, char **argv)
         for (int i = 0, k = 0; i < 256 && k < 12; i++) { u32 v = mem_r32(sp + 4 * (u32)i); if ((v >> 24) == 2 && v < 0x02031000 && v > 0x02004b00) { fprintf(stderr, "    %s\n", symfmt(v & ~1u)); k++; } }
     }
     if (count_sym) { fprintf(stderr, "A9SIM_COUNT %s calls=%llu in_probe=%llu\n", count_sym, (unsigned long long)cnt_total, (unsigned long long)cnt_in_probe);
-        for (int k = 0; k < ncnt; k++) fprintf(stderr, "A9SIM_COUNT   %llu from %s\n", (unsigned long long)cnt_n[k], symfmt(cnt_lr[k])); }
+        for (int k = 0; k < ncnt; k++) fprintf(stderr, "A9SIM_COUNT   %llu %s %s\n", (unsigned long long)cnt_n[k], count_r1mem ? "[r1]=" : "from", count_r1mem ? symfmt(cnt_lr[k]) + 0 : symfmt(cnt_lr[k])); }
     fprintf(stderr, "A9SIM_PROBE runs=%llu instructions=%llu\n", (unsigned long long)probes, (unsigned long long)probe_icount);
     if (prof_on) {   // per symbol; code without a symbol (translated code: arena on the heap, NWRAM tier) by area
         u32 heap0 = sym_addr("__twl_end__"); if (!heap0) heap0 = 0x02100000;
@@ -720,6 +723,14 @@ int main(int argc, char **argv)
                 int k = 0; while (k < np && ps[k].n != nm) k++;
                 if (k == np && np < 8192) { ps[np].n = nm; ps[np].c = 0; np++; }
                 if (k < np) ps[k].c += a[i];
+            }
+        }
+        if (profsym) {                            // per-address counts inside one function (for addr2line)
+            u32 a0 = sym_addr(profsym), sz = 0;
+            for (int k = 0; k < nsyms; k++) if (syms[k].addr == a0) sz = syms[k].size;
+            for (u32 ad = a0; ad < a0 + sz; ad += 2) {
+                u32 c = (ad >> 24) == 1 ? prof_itcm[(ad & 0x7FFF) >> 1] : (ad >> 24) == 2 ? prof_ram[(ad & 0xFFFFFF) >> 1] : (ad >> 20) == 0x037 ? prof_nw[(ad & 0xFFFFF) >> 1] : 0;
+                if (c) fprintf(stderr, "A9SIM_PADDR %08x %u\n", ad, c);
             }
         }
         for (int i = 0; i < np; i++) for (int j = i + 1; j < np; j++) if (ps[j].c > ps[i].c) { ps_t t = ps[i]; ps[i] = ps[j]; ps[j] = t; }

@@ -1768,3 +1768,20 @@ code by area: arena / NWRAM tier) and -count sym (calls and callers). Work count
 Chessmaster -2.8 / +2.6, DBZ [E] -3.6 / +0.1 (outlier): a screening proxy, the DSi decides.
 odsi_crc32 (2-3 % of a probe's instructions): state_crc only, twice per run, outside the
 measured window: no bench distortion.
+
+### v149f DSi full run; v149g dropped (measured with a9sim first)
+
+v149f (native DMA starts into EWRAM/IWRAM), DSi 59 ROMs: exact 59/59 EXACT, 33.77 -> 33.90 fps
+(Digimon 40.9 -> 43.1, DBZ 39.4 -> 40.3, Chessmaster 30.4 -> 31.1). Fast mode: Wario Ware 97.9 -> 46.6,
+DBZ -3.5 fps, Batman 59.2: repeat runs v149e/v149f in progress (a9sim: v149f does 0.8-7.2 % less work
+on these four in fast mode, so not extra work).
+v149g idea (IRQ return at 0x138 after a native handler: stub HLE instead of run_arm): a9sim work
++-0.0 % on 57 of 59 ROMs. a9sim -count1 bios_irq_hle on Jimmy Neutron showed why: the return is already
+in the HLE (95 k calls at 0x138); entries 95 k at 0x18 plus 68 k at 0x128 (entry split in two outer
+loop passes). ~227 IRQs per frame; the IRQ round trip (2 xlate_enter + 2-3 stub calls + loop) is
+~27 % of Jimmy's ARM9 instructions. Dropped without a DSi run (a9sim screened it in 10 minutes).
+Fast-mode repeats (v149e / v149f, 2 runs each): Wario Ware 101.3, 100.1 / 99.0, 99.6 (the 46.6 was a
+one-off), DBZ 48.1, 48.1 / 48.5, 48.3, DBZ [E] 50.6, 49.2 / 48.2, 46.7, Batman 62.5, 62.0 / 61.6, 63.1:
+no regression beyond the fast-mode spread. v149f ships.
+v149g second idea (normal pass after a halt wake unless the halt step reached a limit): exact on
+59/59 but a9sim work +0.76 % mean (Jurassic Park 3 +8.4 %, Contra +6.5 %, Van Helsing +5.6 %): dropped.

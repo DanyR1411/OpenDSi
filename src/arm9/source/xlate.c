@@ -690,6 +690,11 @@ GBA_NWS(xl_io_high) __attribute__((noinline)) static u64 xl_io_high(gba_t *g, u3
 // palette / VRAM / OAM: xl_io_do runs it (gba_write: the same copy, latch and
 // time) and moves its cycles into the store's cost (the block's budget sees
 // them) instead of g->cycles. Returns the channel, or -1: the interpreter.
+#ifdef ODSI_DEV
+u32 gba_xlnodmawr;                      // A/B XLNODMAWR: native DMA starts into palette/VRAM/OAM only (before v149f)
+#else
+#define gba_xlnodmawr 0
+#endif
 extern u32 gba_fast_inxl;               // v149a: inside the I/O helper of a native run (gba_mem.c fast_line: no stall)
 #ifdef ODSI_DEV
 static u32 xl_dmr[8];                                // v148v DEV: DMA start refusals: 0 no enable 1 was on 2 timing/IRQ 3 dest 4 src 5 count 6 budget
@@ -709,14 +714,27 @@ __attribute__((noinline, cold)) static int xl_dma_ok(gba_t *g, u32 off, u32 size
     u32 sad = *(const u32 *)&g->io[0xB0 + 12 * n] & (n == 0 ? 0x07FFFFFFu : 0x0FFFFFFFu);
     u32 dad = *(const u32 *)&g->io[0xB4 + 12 * n] & (n == 3 ? 0x0FFFFFFFu : 0x07FFFFFFu);
     u32 sr = sad >> 24, dr = dad >> 24;
-    if (dr < 5 || dr > 7) DMR(3);                           // palette, VRAM, OAM only
     if (sr < 2 || sr == 4 || sr >= 0xD) DMR(4);             // EWRAM, IWRAM, video, Game Pak (no EEPROM)
     u32 cntl = (size == 4 ? val : IO16(g, 0xB8 + 12 * n)) & (n == 3 ? 0xFFFFu : 0x3FFFu);
     if (!cntl || cntl > 1024) DMR(5);                       // r10 keeps extra cycles in 16 bits
+    bool w = v & 0x400;
+    if (dr == 2 || dr == 3) {
+        // v149f: into EWRAM/IWRAM too (DBZ Taiketsu: ~65 starts per frame). dma_run marks
+        // the written pages (gba_rmark_host), as a native store's stub does; as there, the
+        // running RAM block's own range (xl_lo..xl_hi) exits (self-modifying code). The span
+        // (any address mode: increment, decrement, fixed) in region offsets, no wrap.
+        if (gba_xlnodmawr) DMR(3);
+        u32 rs = dr == 2 ? 0x40000u : 0x8000u, o = dad & (rs - 1), by = cntl << (w ? 2 : 1);
+        u32 lo = (v & 0x60) == 0x20 ? o - by : o, hi = o + by;   // decrement: downwards
+        if ((s32)lo < 0 || hi > rs) DMR(3);
+        if (g->xl_hi > g->xl_lo && (g->xl_lo >> 24) == dr) {
+            u32 bl = g->xl_lo & (rs - 1), bh = bl + (g->xl_hi - g->xl_lo);
+            if (lo < bh + 4 && bl < hi + 4) DMR(3);
+        }
+    } else if (dr < 5 || dr > 7) DMR(3);                    // palette, VRAM, OAM
     // Its time (gba_mem.c dma_time; bound: + a ROM page step per 128 KB) must
     // fit in this block's budget: the interpreter takes an event that comes
     // inside the DMA right after the store, native code would run on.
-    bool w = v & 0x400;
     u32 c = (w ? g->tn32[sr] + g->tn32[dr] : g->tn16[sr] + g->tn16[dr]) + 4 +
             (cntl - 1) * (w ? g->ts32[sr] + g->ts32[dr] : g->ts16[sr] + g->ts16[dr]);
     if (sr >= 8) c += ((cntl << (w ? 2 : 1)) / 0x20000 + 1) * (w ? g->tn32[sr] : g->tn16[sr]);
@@ -1619,11 +1637,7 @@ static void emit_rstub(bool load, bool pf)
 // The code: src/tools/xlasm/irqregs.s (arm-none-eabi-as, objcopy -O binary; the
 // offsets there are checked below). Patched: branches to the last word (generic),
 // the literal (&xl_sink), the data costs (markers add r10, #1/2/3 << 16), bus_site.
-_Static_assert(offsetof(gba_t, io) == 0x9a4 && offsetof(gba_t, cpsr) == 0x40 && offsetof(gba_t, epoch) == 0xf4
-    && offsetof(gba_t, mem_writes) == 0xf8 && offsetof(gba_t, io_reads) == 0xfc && offsetof(gba_t, pf_live) == 0x87
-    && offsetof(gba_t, bus_site) == 0xec && offsetof(gba_t, jit_dyn_lim) == 0x104 && offsetof(gba_t, xl_used) == 0xb4
-    && offsetof(gba_t, tick_pending) == 0x16a4 && offsetof(gba_t, next_event) == 0x16a8
-    && offsetof(gba_t, ins_pending) == 0x16b0, "irqregs.s offsets");
+_Static_assert(offsetof(gba_t, io) == 0x9a4 && offsetof(gba_t, cpsr) == 0x40 && offsetof(gba_t, epoch) == 0xf4 && offsetof(gba_t, mem_writes) == 0xf8 && offsetof(gba_t, io_reads) == 0xfc && offsetof(gba_t, pf_live) == 0x87 && offsetof(gba_t, bus_site) == 0xec && offsetof(gba_t, jit_dyn_lim) == 0x104 && offsetof(gba_t, xl_used) == 0xb4 && offsetof(gba_t, tick_pending) == 0x16a4 && offsetof(gba_t, next_event) == 0x16a8 && offsetof(gba_t, ins_pending) == 0x16b0, "irqregs.s offsets");
 static const u32 irqregs_code[128] = {
     0xE59C0104, 0xE040000A, 0xE040080A, 0xE3500000, 0xBA000079, 0xE5DC0087,
     0xE3500000, 0x1A000076, 0xE92D03FE, 0xE59E1000, 0xE1A02C21, 0xE35200EA,

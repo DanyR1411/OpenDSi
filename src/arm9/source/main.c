@@ -702,6 +702,7 @@ static void autorun_one(const char *line)
         gba_xlnovimm = 1;
     }
     else if (!strcmp(line, "XLNODISPS")) { extern u32 gba_xlnodisps; gba_xlnodisps = 1; }     // A/B: DISPCNT stores leave native code (v148v)
+    else if (!strcmp(line, "XLNODMAWR")) { extern u32 gba_xlnodmawr; gba_xlnodmawr = 1; }     // A/B: native DMA starts into video only (v149f)
     else if (!strcmp(line, "XLNOIRQF")) { extern u32 gba_xlnoirqf; gba_xlnoirqf = 1; }       // A/B: IE/IF/IME through the C helper (v149e)
     else if (!strcmp(line, "XLNOIRQD")) { extern u32 gba_xlnoirqd; gba_xlnoirqd = 1; }       // A/B: IE/IF/IME stores through gba_write16 (v148v)
     else if (!strcmp(line, "XLNODMALD")) { extern u32 gba_xlnodmald; gba_xlnodmald = 1; }     // A/B: DMA control loads leave native code (v148v)

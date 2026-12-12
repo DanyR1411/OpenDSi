@@ -64,7 +64,7 @@ u32 gba_xlnofill4;                      // DEV A/B XLNOFILL4: no dtab fill after
 u32 xl_hit_t, xl_hit_a;                 // DEV ring: last cross-state link hit (Thumb / ARM target) in the run
 u32 gba_xlnoxgate;                      // A/B XLNOXGATE: cross-state links without the v148u IRQ gate
 u32 gba_xlnoxlink;                      // A/B XLNOXLINK: ARM<->Thumb BX exits always return to xlate_enter (before v146b)
-u32 gba_xlnoxla, gba_xlnoxlt;           // A/B: only Thumb->ARM (ttx_link) / only ARM->Thumb (atx_dyn dtab) links off
+u32 gba_xlnoxla, gba_xlnoxlt, gba_xlxchk, gba_xltrace, gba_xlxtall;           // A/B: only Thumb->ARM (ttx_link) / only ARM->Thumb (atx_dyn dtab) links off
 u32 gba_xlnocabx;                       // A/B XLNOCABX: conditional ARM BX / MOV pc end the block untranslated (before v91)
 u32 gba_xlmissretry;                    // A/B XLMISSRETRY: after a miss exit the dispatcher enters a block at the missed instruction (before v90)
 u32 gba_xlnoblsuf;                      // A/B XLNOBLSUF: a lone BL low half ends the block untranslated (before v89)
@@ -140,8 +140,13 @@ u32 gba_xlm4a = 1;                      // DEV default = release (M4AFAST=1, v14
 #endif
 #define gba_xlnoxgate 0
 #define gba_xlnofill4 0
+#ifdef ODSI_NOXLA
+#define gba_xlnoxla 1                   // v149n: Thumb->ARM link off (ARM->Thumb only)
+#else
 #define gba_xlnoxla 0
+#endif
 #define gba_xlnoxlt 0
+#define gba_xlxtall 0
 #define gba_xlbadkeep 0
 #define gba_xlnobxpc 0
 #define gba_xlnoldpc 0
@@ -202,6 +207,9 @@ _Static_assert(GBA_SAVE_FLASH128 == 0 && GBA_SAVE_FLASH64 == 1 && GBA_SAVE_SRAM 
 #define OFF_VCOUNT ((u32)offsetof(gba_t, vcount))
 #define OFF_PFC ((u32)offsetof(gba_t, pf_c))
 #define OFF_BRK ((u32)offsetof(gba_t, brk))
+// v149n: brk is past 4095 (0x16AC): a 12-bit 'strb rX, [r12, #brk]' stored to g+0x6AC (the
+// cross-state link crash of v146d-v148u). Every use goes through g + 4096.
+_Static_assert(offsetof(gba_t, brk) >= 4096 && offsetof(gba_t, brk) - 4096 < 4096, "v149n: brk offset form");
 #define OFF_PFLIVE ((u32)offsetof(gba_t, pf_live))
 #define OFF_PFCAP ((u32)offsetof(gba_t, pf_cap0))
 #define OFF_PFNX ((u32)offsetof(gba_t, pf_nx0))
@@ -510,8 +518,13 @@ static void ldr_const(u32 cond, u32 rd, u32 val)
     E((cond << 28) | 0x059F0000 | (rd << 12));
 }
 
-static void ldr_g(u32 rd, u32 off) { E(0xE59C0000 | (rd << 12) | off); }
-static void str_g(u32 cond, u32 rd, u32 off) { E((cond << 28) | 0x058C0000 | (rd << 12) | off); }
+#ifdef ODSI_DEV
+static void off_chk(u32 off) { if (off > 0xFFF) { static int shown; if (shown++ < 4) TRAPLOG("XL_BADOFF", "off=%lx (12-bit field)", (unsigned long)off); } }
+#else
+#define off_chk(o) ((void)0)
+#endif
+static void ldr_g(u32 rd, u32 off) { off_chk(off); E(0xE59C0000 | (rd << 12) | off); }
+static void str_g(u32 cond, u32 rd, u32 off) { off_chk(off); E((cond << 28) | 0x058C0000 | (rd << 12) | off); }
 
 static u32 b_word(u32 cond, u32 from, u32 to) { return (cond << 28) | 0x0A000000 | (((s32)to - (s32)(from + 2)) & 0x00FFFFFF); }
 // A B/BL reaches +-32 MB. The NWRAM tier (0x0371xxxx-0x0377xxxx) is ~39 MB from the
@@ -2290,6 +2303,23 @@ u32 jita_stub_lo, jita_stub_hi;
 // Link slots in use (to unlink on eviction).
 #define XL_SLOTS 8192
 static u32 *slot_list[XL_SLOTS];
+// v149l: each entry's slot target as last written (slots_evict reads a slot only when this is in
+// the evicted range: the slot reads were 59 % of slots_evict, one D-cache miss each; Batman Begins
+// 1.1 M reads for 845 unlinks per run). Entries keep their index (a removed one: NULL, its index on
+// the free list), so slot_hix (slot address -> index, checked on use) finds the entry of a slot
+// that is linked again, and its target is set there. Not found (hash collision): one more entry;
+// an entry whose slot changed since is dropped when checked (the slot's newest entry is true).
+// slot_nocache: an entry could not be added (no room): read every slot (as before) to the flush.
+static u32 slot_tgt[XL_SLOTS];
+static u16 slot_hix[4096], slot_free[XL_SLOTS];
+static u32 slot_nfree;
+static bool slot_nocache;
+static inline u32 slot_h(const u32 *e) { return ((u32)(uintptr_t)e * 2654435761u) >> 20; }
+#ifdef ODSI_DEV
+u32 gba_xlnoslotc;                      // A/B XLNOSLOTC: read every slot (before v149l)
+#else
+#define gba_xlnoslotc 0
+#endif
 static u32 nslots;
 
 
@@ -3018,6 +3048,11 @@ static int rom_arm(const gba_t *g, u32 pc, u32 *out, int max)
 // pages then: no page written since = the same code, no 108-byte compare
 // (v6 DSi samples: gba_m4a_at 1.1 %). jita_init forgets it.
 static u32 m4a_o, m4a_gen0, m4a_gen1;
+#ifdef ODSI_DEV
+u32 gba_xlnom4n;                                 // A/B XLNOM4N: no inline first-word filter (before v149h)
+#else
+#define gba_xlnom4n 0
+#endif
 // v47: the MP2K checks (two per ARM IWRAM block entry) stop after the first
 // 600 frames of a run that found no MP2K mixer loop (Unbound, Monomyth: own
 // mixers; HBlank IRQ stress: 8 % of samples). The native loop gives the same
@@ -3032,6 +3067,14 @@ u32 gba_xlm4akeep;
 #ifdef ODSI_DEV
 u32 gba_m4aold;                         // DEV M4AOLD: the old wrapper m4a_exec (C loop after the assembly)
 #endif
+// v149h: the mixer loop's first word (ldr r6,[r5]) at a or a - 8: other IWRAM ARM blocks
+// (IRQ handlers) skip m4a_try / m4a_head / gba_m4a_at (Jimmy Neutron: 785 k gba_m4a_at calls,
+// 399 k m4a_try calls). Only a filter: gba_m4a_at reads the same words (same offset rule).
+static inline __attribute__((always_inline)) bool m4a_word(const gba_t *g, u32 a)
+{
+    const u32 *iw = (const u32 *)(const void *)g->iwram;
+    return gba_xlnom4n || iw[(a & 0x7FFC) >> 2] == 0xE5956000u || iw[((a - 8) & 0x7FFC) >> 2] == 0xE5956000u;
+}
 __attribute__((optimize("Os"))) GBA_M4AFAST static int m4a_head(const gba_t *g, u32 a)
 {
     // v6 (on by default): DSi slower (DEV 44.9 on vs 45.2 off): the main-RAM
@@ -4180,6 +4223,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
 {
     if (xg) gba_bus_fix(xg);                                 // v109: before the code of a pending bus_site goes
     nslots = 0;                                              // all code goes: no links
+    slot_nocache = false; slot_nfree = 0;
     dtab_clear();
     dtab_a_clear();
     if (!gba_xlnoxlink) dtab_x_clear();                     // release: links off (compiled out)
@@ -4216,7 +4260,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     E(0xE38BB001);                                           // orr r11, r11, #1    (tag: CPSR changed)
     E(0xE8BD0003);                                           // ldmfd sp!, {r0, r1}
     E(0xE12FFF1E);                                           // bx lr
-    if (ttx_link_w) {
+    if (ttx_link_w && !gba_xlnoxlink) {                     // (NULL when links are off; v149n: folded in release)
         // v146b: Thumb BX to ARM at tx_exit (registers and flags in g, r11 =
         // target | 1, CPSR T clear, refill counted): dtab_a hit -> the ARM
         // block's linked entry. xl_slot = 6 either way (xlate_enter fills
@@ -4224,8 +4268,9 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
         *ttx_link_w = (u32)(uintptr_t)(cb + cn);
         u32 gmiss = gba_xlnoxgate ? 0 : emit_link_irq_gate(); // v148u: IRQ pending -> normal tagged exit
         E(0xE3A00001);                                       // mov r0, #1
-        E(0xE5CC0000 | OFF_BRK);                             // strb r0, [r12, #brk]   (as xl_cpsr_changed)
-        E(0xE3A00002);                                       // mov r0, #2   (as atx_dyn: fill dtab_a)
+        E(0xE28C1A01);                                       // add r1, r12, #4096   (v149n: brk is past the 12-bit offset)
+        E(0xE5C10000 | (OFF_BRK - 4096));                    // strb r0, [r1, #brk - 4096]   (as xl_cpsr_changed)
+        E(0xE3A00006);                                       // mov r0, #6   (v149n: Thumb->ARM miss: fill dtab_a, tier rule)
         str_g(0xE, 0, OFF_XLSLOT);
         E(0xE3CB1001);                                       // bic r1, r11, #1
         E(0xE59F0000);                                       // ldr r0, [pc, #0]
@@ -4370,7 +4415,8 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
         E(0xE580B000);                                       // str r11, [r0]
 #endif
         E(0xE3A0B001);                                       // mov r11, #1
-        E(0xE5CCB000 | OFF_BRK);                             // strb r11, [r12, #brk]   (state changed: the interpreter's loop)
+        E(0xE28C1A01);                                       // add r1, r12, #4096   (v149n: brk is past the 12-bit offset)
+        E(0xE5C1B000 | (OFF_BRK - 4096));                    // strb r11, [r1, #brk - 4096]   (state changed: the interpreter's loop)
         ldr_g(SA, OFF_NZCV);                                 // ldr r11, [r12, #nzcv]
         E(0xE128F00B);                                       // msr cpsr_f, r11
         ldr_g(8, 13 * 4);                                    // SP
@@ -4515,6 +4561,17 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     jita_stats.flushes++;
 }
 
+// v149l: slot entry (tagged pointer e) now holds value v.
+static inline void slot_note(u32 *e, u32 v, bool fresh)
+{
+    u32 h = slot_h(e), i = slot_hix[h];
+    if (!fresh && i < nslots && slot_list[i] == e) { slot_tgt[i] = v; return; }
+    if (!fresh && gba_xlnoslotc) return;                    // before v149l: an entry per slot only
+    if (slot_nfree) i = slot_free[--slot_nfree];
+    else if (nslots < XL_SLOTS) i = nslots++;
+    else { slot_nocache = true; return; }
+    slot_list[i] = e; slot_tgt[i] = v; slot_hix[h] = (u16)i;
+}
 // Link an exit slot to block b (once per slot: NWRAM, out of the ITCM).
 #define LENT_SEQ 6                      // v124: words of the due check at the start of every linked entry
 GBA_NWS(xl_link) __attribute__((noinline)) static void xl_link(ablock_t *b, u32 pc, u32 t, u32 *link_slot, u32 *link_pcw, bool link_arm, bool seq)
@@ -4524,13 +4581,13 @@ GBA_NWS(xl_link) __attribute__((noinline)) static void xl_link(ablock_t *b, u32 
         if (!t && !b->fixed && pc != m4a_o && pc != m4a_o + 8) {
             bool fresh = *link_slot == (u32)(uintptr_t)atx_exit;
             *link_slot = (u32)(uintptr_t)lent;
-            if (fresh) slot_list[nslots++] = (u32 *)((uintptr_t)link_slot | 1);
+            slot_note((u32 *)((uintptr_t)link_slot | 1), (u32)(uintptr_t)lent, fresh);
         }
     } else if (!link_pcw || t) {                            // dynamic slot: Thumb targets only
         bool fresh = *link_slot == (u32)(uintptr_t)tx_exit;   // not in the list yet
         *link_slot = (u32)(uintptr_t)lent;
         if (link_pcw) { *link_pcw = pc; dtab_put(pc, b->lent); }   // dynamic: the site's cache and the shared table
-        if (fresh) slot_list[nslots++] = link_slot;
+        slot_note(link_slot, (u32)(uintptr_t)lent, fresh);
     }
 }
 
@@ -4652,16 +4709,23 @@ static void slots_evict(const u32 *lo, const u32 *hi)
             if (tx >= lo && tx < hi) { dtab_x[2 * i] = 1; dtab_x[2 * i + 1] = 0; }
         }
     }
-    u32 k = 0;
+    const bool all = slot_nocache || gba_xlnoslotc;
     for (u32 i = 0; i < nslots; i++) {
-        bool arm = (uintptr_t)slot_list[i] & 1;                     // v61: an ARM slot (unlinked: atx_exit)
-        u32 *sl = (u32 *)((uintptr_t)slot_list[i] & ~(uintptr_t)1);
-        if (sl >= lo && sl < hi) continue;                          // the slot itself goes
-        const u32 *t = (const u32 *)(uintptr_t)*sl;
-        if (t >= lo && t < hi) { *sl = (u32)(uintptr_t)(arm ? atx_exit : tx_exit); continue; }   // its target goes: unlink
-        slot_list[k++] = slot_list[i];
+        u32 *e = slot_list[i];
+        if (!e) continue;                                           // a free index
+        bool arm = (uintptr_t)e & 1;                                // v61: an ARM slot (unlinked: atx_exit)
+        u32 *sl = (u32 *)((uintptr_t)e & ~(uintptr_t)1);
+        bool drop = sl >= lo && sl < hi;                            // the slot itself goes
+        if (!drop) {
+            u32 c = all ? *sl : slot_tgt[i];
+            const u32 *t = (const u32 *)(uintptr_t)c;
+            if (t >= lo && t < hi) {                                // its target goes: unlink
+                if (all || *sl == c) *sl = (u32)(uintptr_t)(arm ? atx_exit : tx_exit);
+                drop = true;                                        // (else an old entry: the slot's newer one stays)
+            } else if (all) slot_tgt[i] = c;
+        }
+        if (drop) { slot_list[i] = NULL; slot_free[slot_nfree++] = (u16)i; }
     }
-    nslots = k;
 }
 
 // Room for one more block at aused: evict the oldest chunk(s) ahead.
@@ -5056,8 +5120,16 @@ __attribute__((noinline, cold)) static void xl_dyn_fill(gba_t *g, u32 pc, u32 t,
 #ifdef ODSI_DEV
     if (gba_xlverify) return;
 #endif
-    if (dyn == 2 && !t && !b->fixed && pc != m4a_o && pc != m4a_o + 8) dtab_a_put(pc, b->lent);
-    else if (dyn == 4 && t && !gba_xlnoxlink && !gba_xlnofill4) dtab_x_put(pc, b->lent);   // v148u: own table
+    if ((dyn == 2 || (!gba_xlnoxlink && dyn == 6)) && !t && !b->fixed && pc != m4a_o && pc != m4a_o + 8
+#ifndef ODSI_RNOTDEF
+        && !(dyn == 6 && gba_xltier && tier_base && !b->itcm && !b->smc && !gba_xlxtall)   // v149n: as dtab_x
+#endif
+       ) dtab_a_put(pc, b->lent);
+    else if (dyn == 4 && t && !gba_xlnoxlink && !gba_xlnofill4
+#ifndef ODSI_RNOTDEF
+             && !(gba_xltier && tier_base && !b->itcm && !b->smc && !gba_xlxtall)   // v149n: as v126: only a block that
+#endif                                                                             // cannot move (else no hits: no tier)
+            ) dtab_x_put(pc, b->lent);                                    // v148u: own table
 }
 
 // Called by the interpreter after a taken branch (key = pc | 1 in Thumb).
@@ -5116,6 +5188,18 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
     u32 dyn = 0;                                                  // v100: the last run left through atx_dyn (2: ARM target; v146b: or Thumb BX to ARM; 4: ARM BX to Thumb)
 #ifdef ODSI_DEV
     xe_n[0]++;                                                    // calls
+    if (gba_xlxchk && !gba_xlnoxlink) {                           // DEV XLXCHK: every dtab_x entry = the current block's lent
+        static int shown;
+        for (u32 i = 0; i < 256; i++) {
+            u32 k = dtab_x[2 * i]; const u32 *l = (const u32 *)(uintptr_t)dtab_x[2 * i + 1];
+            if (k == 1) continue;
+            ablock_t *e = afind(k | 1);
+            if ((!e || e->lent != l || !e->code) && shown++ < 20)
+                TRAPLOG("XL_XCHK", "f=%lu i=%lu key=%08lx lent=%08lx blk=%08lx blent=%08lx code=%08lx bad=%u careful=%u",
+                        (unsigned long)g->frames, (unsigned long)i, (unsigned long)k, (unsigned long)(uintptr_t)l, (unsigned long)(uintptr_t)e,
+                        (unsigned long)(e ? (uintptr_t)e->lent : 0), (unsigned long)(e ? (uintptr_t)e->code : 0), e ? e->bad : 0, e ? e->careful : 0);
+        }
+    }
 #define XE(k) xe_n[k]++
 #define N0(k) n0_note(k)
 #else
@@ -5126,7 +5210,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
     for (chain = 0; chain < 64; chain++) {
         u32 r = pc >> 24;
         if (r < 2 || r == 4 || r > 0xD || (r >= 5 && r <= 7)) { XE(1); break; }
-        if (__builtin_expect(gba_xlm4a && jita_m4a_on && r == 3 && !t, 0) && m4a_try(g, &pc, key, chain, &tn, &tx, avail, left)) {
+        if (__builtin_expect(gba_xlm4a && jita_m4a_on && r == 3 && !t, 0) && m4a_word(g, pc) && m4a_try(g, &pc, key, chain, &tn, &tx, avail, left)) {
             link_slot = NULL;
             continue;
         }
@@ -5198,13 +5282,13 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #ifdef ODSI_DEV
         if (link_slot) {                                         // why a slot exit is not linked (GBA_JITA_LINK)
             if (!b->lent) lk_n[0]++;
-            else if (nslots >= XL_SLOTS) lk_n[1]++;
+            else if (nslots >= XL_SLOTS && !slot_nfree) lk_n[1]++;
             else if (link_pcw && !t) lk_n[2]++;
             else if (link_pcw) { if (*link_slot == (u32)(uintptr_t)tx_exit) lk_n[3]++; else lk_n[4]++; }   // dynamic: new / retarget
             else lk_n[5]++;                                       // static slot linked
         }
 #endif
-        if (link_slot && b->lent && !g->on_trace && nslots < XL_SLOTS && !gba_xlnolink
+        if (link_slot && b->lent && !g->on_trace && (nslots < XL_SLOTS || slot_nfree) && !gba_xlnolink
 #ifdef ODSI_DEV
             && !gba_xlverify
 #endif
@@ -5267,7 +5351,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         if (!gba_xlnoxlink) t = (g->cpsr >> 5) & 1;               // v146b: a cross-state link inside the run (it set brk)
         if (__builtin_expect(npc & 1, 0)) { npc &= ~1u; cstop = xl_cpsr_changed(g, &t); }   // v68: state / mode switched
         if (g->xl_slot && g->xl_seq == 1 && !(npc & 1)) link_seq = true;   // v124: sequential exit through a slot
-        if (g->xl_slot == 2 || g->xl_slot == 4) dyn = g->xl_slot;     // v100: atx_dyn (ARM target): fill dtab_a; v146b 4: ARM BX to Thumb: dtab
+        if (g->xl_slot == 2 || g->xl_slot == 4 || (!gba_xlnoxlink && g->xl_slot == 6)) dyn = g->xl_slot;     // v100: atx_dyn (ARM target): fill dtab_a; v146b 4: ARM BX to Thumb: dtab
         else if (g->xl_slot & 1) {                                    // v61: an ARM slot word (tagged)
             link_slot = (u32 *)(uintptr_t)(g->xl_slot & ~1u);
             link_arm = true;
@@ -5323,7 +5407,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         xe_n[7]++;                                               // native runs
         if (g->xl_slot) xe_n[8]++;                               // left through a link slot (target not linked yet)
         {   // run exit kind: 0 none, 1 cpsr change, 2 ARM dyn, 3 ARM slot, 4 Thumb dyn slot, 5 Thumb static slot, 6 n=0, 7 miss (xl_seq 2)
-            u32 s = g->xl_slot, k = (npc_tag || s == 4) ? 1 : s == 2 ? 2 : (s & 1) ? 3 : s ? (((*(const u32 *)(uintptr_t)s) & (1u << 23)) ? 5 : 4) : 0;
+            u32 s = g->xl_slot, k = (npc_tag || s == 4 || s == 6) ? 1 : s == 2 ? 2 : (s & 1) ? 3 : s ? (((*(const u32 *)(uintptr_t)s) & (1u << 23)) ? 5 : 4) : 0;
             if (!(g->jit_dyn_n & 0xFFFF)) k = 6; else if (g->xl_seq == 2) k = 7;
             rk_n[k]++;
             if (k == 0 || k == 7) {
@@ -5380,6 +5464,19 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
     // M3: the last exit was a taken branch with the event due: the caller
     // processes it now (as the interpreter does after a taken branch).
     if (tn && !g->xl_seq && tn + tx >= avail) g->xl_due = 1;
+#ifdef ODSI_DEV
+    if (gba_xltrace && tn && g->frames >= gba_xltrace) {          // DEV XLTRACE f: state after every native call (A/B diff)
+        static u32 nshown;
+        u32 h = g->cpsr ^ g->nzcv;
+        for (int i = 0; i < 15; i++) h = (h * 31) ^ g->r[i];
+        if (nshown++ < 4000)
+            TRAPLOG("XL_TR", "i=%llu pc=%08lx cpsr=%08lx brk=%u cyc=%llu tp=%lu ne=%lu due=%u seq=%u slot=%08lx tn=%lu tx=%lu h=%08lx r0=%08lx r1=%08lx r2=%08lx r3=%08lx r4=%08lx r5=%08lx r6=%08lx r7=%08lx r13=%08lx r14=%08lx nzcv=%08lx",
+                    (unsigned long long)(g->instructions + g->ins_pending + tn), (unsigned long)pc, (unsigned long)g->cpsr, g->brk, (unsigned long long)g->cycles,
+                    (unsigned long)g->tick_pending, (unsigned long)g->next_event, g->xl_due, g->xl_seq, (unsigned long)g->xl_slot, (unsigned long)tn, (unsigned long)tx, (unsigned long)h,
+                    (unsigned long)g->r[0], (unsigned long)g->r[1], (unsigned long)g->r[2], (unsigned long)g->r[3], (unsigned long)g->r[4],
+                    (unsigned long)g->r[5], (unsigned long)g->r[6], (unsigned long)g->r[7], (unsigned long)g->r[13], (unsigned long)g->r[14], (unsigned long)g->nzcv);
+    }
+#endif
     *n_out = tn;
     *x_out = tx;
     g->phase = ph_in;

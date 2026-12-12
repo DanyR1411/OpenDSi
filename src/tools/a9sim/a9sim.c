@@ -14,7 +14,16 @@
 // ================================================================ symbols
 typedef struct { u32 addr, size; char *name; } sym_t;
 static sym_t *syms; static int nsyms;
-static int sym_cmp(const void *a, const void *b) { u32 x = ((const sym_t *)a)->addr, y = ((const sym_t *)b)->addr; return x < y ? -1 : x > y; }
+// Same address: section labels (__nw_N, __hm_N, ...: names with "__") sort first, so the
+// lookup (last symbol at or below) returns the function name, the same in every build.
+static int sym_rank(const char *n) { return n[0] == '_' && n[1] == '_' ? 0 : n[0] == '$' ? -1 : 1; }
+static int sym_cmp(const void *a, const void *b)
+{
+    const sym_t *p = a, *q = b;
+    if (p->addr != q->addr) return p->addr < q->addr ? -1 : 1;
+    int d = sym_rank(p->name) - sym_rank(q->name);
+    return d ? d : strcmp(p->name, q->name);
+}
 static const char *sym_name(u32 a, u32 *off)
 {
     int lo = 0, hi = nsyms - 1, best = -1;
@@ -136,6 +145,11 @@ static void hazard(int kind, u32 addr)
         fprintf(stderr, "A9SIM_HAZARD %s pc=%s addr=%08x lr=%s\n", hz_name[kind], symfmt(last_pc), addr, symfmt(C.r[14])); }
 }
 static bool cache_check = true;
+// Line fills by source (0 main RAM, 1 NWRAM / WRAM 0x03, 2 other): I-cache and D-cache. DSi costs
+// per fill: fitted to 24 DSi A/B results (v149f->h, h->i; rms 0.51 fps-%): I main RAM 50, NWRAM 25,
+// D main RAM 80, D NWRAM 25 (BENCH3 single-fill costs 93 / 40: fills overlap with other work).
+static u64 miss_ic[3], miss_dc[3];
+static inline int miss_src(u32 a) { u32 r = a >> 24; return (r == 2 || r == 0xC || r == 0xD) ? 0 : r == 3 ? 1 : 2; }
 static dline_t *dc_find(u32 a)
 {
     u32 tag = a >> 5, s = tag & (DSETS - 1);
@@ -145,6 +159,7 @@ static dline_t *dc_find(u32 a)
 static void dc_read(u32 a)                     // read-allocate
 {
     if (!(page_attr(a) & 1) || dc_find(a)) return;
+    miss_dc[miss_src(a)]++;
     u32 tag = a >> 5, s = tag & (DSETS - 1), w = dc_rr[s]++ & 3;
     dc[s][w].tag = tag; dc[s][w].valid = 1; dc[s][w].dirty = 0;   // eviction writes back (memory is current here)
 }
@@ -173,6 +188,7 @@ static inline void fetch_check(u32 a, int size)
         }
         return;
     }
+    miss_ic[miss_src(a)]++;
     u32 w = ic_rr[s]++ & 3;
     ic[s][w].tag = tag; ic[s][w].valid = 1; memcpy(ic[s][w].data, h, 32);
 }
@@ -472,7 +488,8 @@ static void hostpath(u32 a, char *out, size_t n)
 static void ret_val(u32 v) { C.r[0] = v; }
 static int verbose;
 static const char *count_sym, *profsym;
-static bool count_r1mem;
+static bool count_r1mem, count_r1val;   // -count1: key = word at [r1]; -countv: key = r1
+static const char *peek_sym[8]; static int npeek;          // -peek SYM: the u32 at SYM at the end (A9SIM_PEEK)
 
 typedef void (*hle_fn)(void);
 static void h_nop(void) { }                       // return, no register change
@@ -528,7 +545,12 @@ static void h_autorun(void) { ret_trap = C.r[14] & ~1u; }       // runs on (pass
 static bool probe_seen;
 static u64 probes;
 static u32 probe_ret; static u64 probe_i0, probe_icount;
-static void h_probe(void) { probe_seen = true; probes++; probe_ret = C.r[14] & ~1u; probe_i0 = C.icount; }    // pass-through
+// -profc: profile weights = instructions + the fitted fill costs, at the instruction that caused them
+static bool prof_cost; static u32 *pslot; static u64 pw0;
+static inline u64 fill_cost(void) { return 50 * miss_ic[0] + 25 * (miss_ic[1] + miss_dc[1]) + 80 * miss_dc[0]; }
+static u64 pm0[6], pmiss[6];                       // fills at the probe start; fills in probe runs
+static void h_probe(void) { probe_seen = true; probes++; probe_ret = C.r[14] & ~1u; probe_i0 = C.icount;
+    for (int i = 0; i < 3; i++) { pm0[i] = miss_ic[i]; pm0[3 + i] = miss_dc[i]; } }    // pass-through
 // -prof: instructions per 4-byte code address while a probe runs (ITCM, main RAM 4 MB, NWRAM 1 MB)
 static u32 *prof_itcm, *prof_ram, *prof_nw; static bool prof_on;
 static u64 prof_other;
@@ -536,7 +558,7 @@ static u32 cnt_lr[64]; static u64 cnt_n[64]; static int ncnt; static u64 cnt_tot
 static void h_count(void)                         // -count sym: calls and callers (pass-through)
 {
     cnt_total++; if (probe_ret) cnt_in_probe++;
-    u32 lr = count_r1mem ? mem_r32(C.r[1]) : C.r[14] & ~1u; int k = 0;   // -count1: key = word at [r1] (e.g. *ppc)
+    u32 lr = count_r1val ? C.r[1] : count_r1mem ? mem_r32(C.r[1]) : C.r[14] & ~1u; int k = 0;   // -count1: key = word at [r1] (e.g. *ppc)
     while (k < ncnt && cnt_lr[k] != lr) k++;
     if (k == ncnt && ncnt < 64) { cnt_lr[ncnt] = lr; cnt_n[ncnt] = 0; ncnt++; }
     if (k < ncnt) cnt_n[k]++;
@@ -635,9 +657,12 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-v")) verbose = 1;
         else if (!strcmp(argv[i], "-nocache")) cache_check = false;
         else if (!strcmp(argv[i], "-prof")) prof_on = true;
+        else if (!strcmp(argv[i], "-profc")) prof_on = prof_cost = true;   // cost-weighted profile (est units)
         else if (!strcmp(argv[i], "-profsym") && i + 1 < argc) { prof_on = true; profsym = argv[++i]; }
         else if (!strcmp(argv[i], "-count") && i + 1 < argc) count_sym = argv[++i];
         else if (!strcmp(argv[i], "-count1") && i + 1 < argc) { count_sym = argv[++i]; count_r1mem = true; }
+        else if (!strcmp(argv[i], "-countv") && i + 1 < argc) { count_sym = argv[++i]; count_r1mem = true; count_r1val = true; }
+        else if (!strcmp(argv[i], "-peek") && i + 1 < argc && npeek < 8) peek_sym[npeek++] = argv[++i];
     }
     snprintf(sdroot, sizeof sdroot, "%s", argv[2]);
     ram = calloc(1, 0x1000000); wram = calloc(1, 0x1000000); vram = calloc(1, 0x1000000);
@@ -674,11 +699,13 @@ int main(int argc, char **argv)
             }
         }
         skip_hle = 0;
-        if (probe_ret && pc == probe_ret) { probe_icount += C.icount - probe_i0; probe_ret = 0; }
+        if (probe_ret && pc == probe_ret) { probe_icount += C.icount - probe_i0; probe_ret = 0;
+            for (int i = 0; i < 3; i++) { pmiss[i] += miss_ic[i] - pm0[i]; pmiss[3 + i] += miss_dc[i] - pm0[3 + i]; } }
+        if (pslot) { *pslot += (u32)(fill_cost() - pw0); pslot = NULL; }   // -profc: the last instruction's fills
         if (prof_on && probe_ret) {
-            if ((pc >> 24) == 1) prof_itcm[(pc & 0x7FFF) >> 1]++;
-            else if ((pc >> 24) == 2) prof_ram[(pc & 0xFFFFFF) >> 1]++;
-            else if ((pc >> 20) == 0x037) prof_nw[(pc & 0xFFFFF) >> 1]++;
+            u32 *sl = (pc >> 24) == 1 ? &prof_itcm[(pc & 0x7FFF) >> 1] : (pc >> 24) == 2 ? &prof_ram[(pc & 0xFFFFFF) >> 1] :
+                      (pc >> 20) == 0x037 ? &prof_nw[(pc & 0xFFFFF) >> 1] : NULL;
+            if (sl) { (*sl)++; if (prof_cost) { pslot = sl; pw0 = fill_cost(); } }
             else prof_other++;
         }
         u32 before = C.r[15];
@@ -706,7 +733,36 @@ int main(int argc, char **argv)
     }
     if (count_sym) { fprintf(stderr, "A9SIM_COUNT %s calls=%llu in_probe=%llu\n", count_sym, (unsigned long long)cnt_total, (unsigned long long)cnt_in_probe);
         for (int k = 0; k < ncnt; k++) fprintf(stderr, "A9SIM_COUNT   %llu %s %s\n", (unsigned long long)cnt_n[k], count_r1mem ? "[r1]=" : "from", count_r1mem ? symfmt(cnt_lr[k]) + 0 : symfmt(cnt_lr[k])); }
-    fprintf(stderr, "A9SIM_PROBE runs=%llu instructions=%llu\n", (unsigned long long)probes, (unsigned long long)probe_icount);
+    for (int k = 0; k < npeek; k++) { char nb[96]; snprintf(nb, sizeof(nb), "%s", peek_sym[k]); char *plus = strchr(nb, '+'); u32 off = 0;
+        if (plus) { *plus = 0; off = (u32)strtoul(plus + 1, NULL, 0); }
+        u32 a = sym_addr(nb); if (a) a += off; fprintf(stderr, "A9SIM_PEEK %s %s=%08x (%u)\n", peek_sym[k], a ? "" : "missing", a ? mem_r32(a) : 0, a ? mem_r32(a) : 0); }
+    fprintf(stderr, "A9SIM_PROBE runs=%llu instructions=%llu ic_main=%llu ic_nw=%llu dc_main=%llu dc_nw=%llu est=%llu\n",
+            (unsigned long long)probes, (unsigned long long)probe_icount, (unsigned long long)pmiss[0], (unsigned long long)pmiss[1],
+            (unsigned long long)pmiss[3], (unsigned long long)pmiss[4],
+            (unsigned long long)(probe_icount + 50 * pmiss[0] + 80 * pmiss[3] + 25 * (pmiss[1] + pmiss[4])));
+    if (prof_on) {   // the translator's ITCM stubs (pointer tables, read now) and its ITCM blocks: own names
+        static const char *tabs[] = { "stub_ld", "stub_st", "rstub", "rstub_ld", "stub_ldf", "stub_stf", "stub_ldp", "stub_stp", "stub_st0" };
+        u32 ib = sym_addr("itcm_base"), ie = sym_addr("itcm_stub_end");
+        u32 base = ib ? mem_r32(ib) : 0, end = base && ie ? base + 4 * mem_r32(ie) : 0;
+        int extra = 0; sym_t *ns = realloc(syms, sizeof(sym_t) * (size_t)(nsyms + 160));
+        if (ns && base) {
+            syms = ns;
+            for (unsigned t = 0; t < sizeof(tabs) / sizeof(tabs[0]); t++) {
+                u32 a = sym_addr(tabs[t]); int sz = 0;
+                for (int k = 0; k < nsyms; k++) if (syms[k].addr == a && !strcmp(syms[k].name, tabs[t])) sz = (int)syms[k].size;
+                for (int w = 0; a && w < sz / 4 && extra < 150; w++) {
+                    u32 v = mem_r32(a + 4 * (u32)w);
+                    if (v < base || v >= end) continue;
+                    char nm[48]; snprintf(nm, sizeof(nm), "stub:%s[%d]", tabs[t], w);
+                    syms[nsyms + extra].addr = v; syms[nsyms + extra].size = 0; syms[nsyms + extra].name = strdup(nm); extra++;
+                }
+            }
+            syms[nsyms + extra].addr = base; syms[nsyms + extra].size = 0; syms[nsyms + extra].name = strdup("stub:(other)"); extra++;
+            if (end) { syms[nsyms + extra].addr = end; syms[nsyms + extra].size = 0; syms[nsyms + extra].name = strdup("[itcm blocks]"); extra++; }
+            nsyms += extra;
+            qsort(syms, (size_t)nsyms, sizeof(sym_t), sym_cmp);
+        }
+    }
     if (prof_on) {   // per symbol; code without a symbol (translated code: arena on the heap, NWRAM tier) by area
         u32 heap0 = sym_addr("__twl_end__"); if (!heap0) heap0 = 0x02100000;
         typedef struct { const char *n; u64 c; } ps_t; static ps_t ps[8192]; int np = 0; u64 xl_arena = 0, xl_tier = 0, tot = 0;

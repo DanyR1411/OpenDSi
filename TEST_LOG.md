@@ -1785,3 +1785,39 @@ one-off), DBZ 48.1, 48.1 / 48.5, 48.3, DBZ [E] 50.6, 49.2 / 48.2, 46.7, Batman 6
 no regression beyond the fast-mode spread. v149f ships.
 v149g second idea (normal pass after a halt wake unless the halt step reached a limit): exact on
 59/59 but a9sim work +0.76 % mean (Jurassic Park 3 +8.4 %, Contra +6.5 %, Van Helsing +5.6 %): dropped.
+
+### v149h-v149m: IRQ path, m4a filter, est cache model, slot cache (DSi verified)
+
+| Build | Change | Mac (a9sim) | DSi |
+|---|---|---|---|
+| v149h | m4a first-word filter at the xlate_enter call site; m4a CRC miss memory | work -3 % (12 IRQ ROMs) | 24.62 -> 25.31 fps (+2.8 %), 12/12 EXACT |
+| v149i | bios_irq_fast (direct IRQ entry/return in C, Thumb -Os, NWRAM) | instr -5 % | +-0 (NWRAM I-cache fills) |
+| v149k | bios_irq_fast in ITCM, ARM -O2 | est +5.77 % pred. | 26.10 -> 27.72 (+6.2 %), 12/12 EXACT. Full run: exact 59/59 EXACT 34.79 fps (v149f 33.90); fast 77.8 fps, 49 of 59 >= 59.8 (v149f 47) |
+| v149l | slot target cache (hash + free list; stable indices) | est -0.42 %, pred. +1.56 % | 28.60 -> 28.73 (+0.45 %), 10/10 EXACT |
+| v149m | spin skip reuse | 28/59 DIFF (skip with brk set) | dropped |
+
+a9sim est model (fit on 24 DSi points): est = instr + 50 I-fill(main) + 25 fill(NWRAM) + 80 D-fill(main).
+rms 0.51 % in sample; out of sample v149k: pred +5.77 %, DSi +6.2 %. Instruction count alone: rms 4.13 %.
+
+### v149n: cross-state link crash (v146d-v148u) root cause found
+
+a9sim reproduces it in 54 of 59 ROMs (links on: `make XDEF=-DODSI_XLINK`). Tang Tang crashes 3 frames
+after its saved state. New DEV tools: XLTRACE f (state after every xlate_enter: instructions, pc, CPSR,
+brk, timing, register hash), XLXCHK (every dtab_x entry = the current block's linked entry).
+A/B trace links on vs XLNOXLT: same registers and instruction count at 69141110 (pc 08025590), but
+brk = 0 with links on and 1 with links off. Cause: offsetof(gba_t, brk) = 0x16AC. The 12-bit strb
+immediate cannot hold it: `0xE5CCB000 | 0x16AC` = strb r11, [r12, #0x6AC]. Both link paths (ARM->Thumb
+and Thumb->ARM) never set brk and wrote one byte into another gba_t field. With brk = 0, the ARM
+interpreter loop went on and ran the Thumb code as ARM.
+Fix: brk through g + 4096 (as the other fields past 4095); _Static_assert on the offset; DEV XL_BADOFF
+check in ldr_g / str_g. Links on: 59/59 EXACT (a9sim).
+Second problem: links bypass the dispatcher, so their targets never reach TIER_HITS and stay in main
+RAM (JP3: arena code 143 -> 229 M est cycles). Fix as v126: dtab_x is filled only with blocks that
+cannot move (in the tier, or tier off). est vs v149l: +0.82 % -> +0.22 % mean; instr -1.67 %;
+Star Wars -11.3 %, Jimmy Neutron -5.3 %; JP3 +3.8 %, 3 Games +3.3 %. DSi A/B (12 ROMs x 2) queued.
+DSi A/B v149l vs links on (v149n_xlink2: both directions, tier rule for dtab_x), 12 ROMs x 2, 12/12 EXACT:
+33.32 -> 33.55 (+0.68 %). Star Wars +15.2 % (pred +11.3), Jimmy +2.5, Contra +2.4, Digimon +2.0; JP3 -2.8 (pred -3.8),
+3 Games -3.1 (pred -3.3), DBZ [E] -2.3. The per-game predictions hold: the losses are real. Library est for the
+variants +0.22 / +0.34 / +0.41 %: links stay OFF in release (make XDEF=-DODSI_XLINK, -DODSI_NOXLA: ARM->Thumb
+only). Open: why links raise main-RAM (arena) time in JP3 / spin_check in 3 Games.
+v149n release (links off): a9games EXACT, a9lib 59/59 EXACT, est vs v149l -0.004 % (layout +-3 % per game).

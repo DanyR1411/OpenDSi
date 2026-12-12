@@ -34,6 +34,12 @@
 
 static u32 m4a_copy[M4A_WORDS];         // the matched code (cheap re-check)
 static bool m4a_seen;
+static u32 m4a_no_a[2], m4a_no_sum[2];   // v149h: recent non-loop blocks (address, word sum)
+#ifdef ODSI_DEV
+u32 gba_m4a_nocache;                      // A/B M4ANOCACHE (before v149h)
+#else
+#define gba_m4a_nocache 0
+#endif
 
 static u32 crc32_words(const u32 *w, int n)
 {
@@ -53,12 +59,19 @@ GBA_NWS(gba_m4a_at) bool gba_m4a_at(const gba_t *g, u32 o)
     if (off + M4A_WORDS * 4 > 0x8000 || off < END_OFF) return false;
     const u32 *p = (const u32 *)&g->iwram[off];
     if (p[0] != 0xE5956000u) return false;              // ldr r6,[r5]
+    // v149h: a block with the same first word that is not the loop: remember it (address and
+    // a rotate-xor sum of the words), not the bitwise CRC again (Jimmy Neutron: ~2900 ARM9
+    // instructions per call). A wrong "no" only loses speed (the block runs translated).
+    u32 sum = 0;
+    for (int i = 0; i < M4A_WORDS; i++) sum = ((sum << 5) | (sum >> 27)) ^ p[i];
+    u32 k = (o >> 2) & 1;
+    if (m4a_no_a[k] == o && m4a_no_sum[k] == sum && !gba_m4a_nocache) return false;
     if (m4a_seen) {                                     // word compare (libc memcmp: one byte per step)
         u32 d = 0;
         for (int i = 0; i < M4A_WORDS; i++) d |= p[i] ^ m4a_copy[i];
         if (!d) return true;
     }
-    if (crc32_words(p, M4A_WORDS) != M4A_CRC) return false;
+    if (crc32_words(p, M4A_WORDS) != M4A_CRC) { m4a_no_a[k] = o; m4a_no_sum[k] = sum; return false; }
     memcpy(m4a_copy, p, sizeof(m4a_copy));
     m4a_seen = true;
     return true;

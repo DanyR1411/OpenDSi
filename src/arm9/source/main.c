@@ -674,6 +674,9 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "XLNOFILL4")) { extern u32 gba_xlnofill4; gba_xlnofill4 = 1; }     // DEV A/B: no dtab fill after an ARM->Thumb link miss
     else if (!strcmp(line, "XLNOXGATE")) { extern u32 gba_xlnoxgate; gba_xlnoxgate = 1; }     // A/B: links without the v148u IRQ gate
     else if (!strcmp(line, "XLNOXLA")) { extern u32 gba_xlnoxla; gba_xlnoxla = 1; }           // A/B: Thumb->ARM link off
+    else if (!strncmp(line, "XLTRACE ", 8)) { extern u32 gba_xltrace; gba_xltrace = (u32)strtoul(line + 8, NULL, 10); }   // DEV: native-call state trace from frame N
+    else if (!strcmp(line, "XLXTALL")) { extern u32 gba_xlxtall; gba_xlxtall = 1; }           // A/B: dtab_x fill also with arena blocks (v149n: tier only)
+    else if (!strcmp(line, "XLXCHK")) { extern u32 gba_xlxchk; gba_xlxchk = 1; }             // DEV: dtab_x entries vs blocks
     else if (!strcmp(line, "XLNOXLT")) { extern u32 gba_xlnoxlt; gba_xlnoxlt = 1; }           // A/B: ARM->Thumb link off
     else if (!strcmp(line, "XLNOVRNGL")) { extern u32 gba_xlnovrng; gba_xlnovrng = 1; }   // A/B: loads only
     else if (!strcmp(line, "XLNOVRNGS")) { extern u32 gba_xlnovrng; gba_xlnovrng = 2; }   // A/B: stores only
@@ -702,6 +705,10 @@ static void autorun_one(const char *line)
         gba_xlnovimm = 1;
     }
     else if (!strcmp(line, "XLNODISPS")) { extern u32 gba_xlnodisps; gba_xlnodisps = 1; }     // A/B: DISPCNT stores leave native code (v148v)
+    else if (!strcmp(line, "XLNOM4N")) { extern u32 gba_xlnom4n; gba_xlnom4n = 1; }       // A/B: no inline first-word filter before m4a_try (v149h)
+    else if (!strcmp(line, "XLNOIRQFAST")) { extern u32 gba_noirqfast; gba_noirqfast = 1; }   // A/B: IRQ stub entry/return step by step (before v149i)
+    else if (!strcmp(line, "M4ANOCACHE")) { extern u32 gba_m4a_nocache; gba_m4a_nocache = 1; }   // A/B: no non-loop memory in gba_m4a_at (v149h)
+    else if (!strcmp(line, "XLNOSLOTC")) { extern u32 gba_xlnoslotc; gba_xlnoslotc = 1; }   // A/B: slots_evict reads every slot (before v149l)
     else if (!strcmp(line, "XLNODMAWR")) { extern u32 gba_xlnodmawr; gba_xlnodmawr = 1; }     // A/B: native DMA starts into video only (v149f)
     else if (!strcmp(line, "XLNOIRQF")) { extern u32 gba_xlnoirqf; gba_xlnoirqf = 1; }       // A/B: IE/IF/IME through the C helper (v149e)
     else if (!strcmp(line, "XLNOIRQD")) { extern u32 gba_xlnoirqd; gba_xlnoirqd = 1; }       // A/B: IE/IF/IME stores through gba_write16 (v148v)

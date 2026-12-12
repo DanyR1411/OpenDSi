@@ -1656,11 +1656,9 @@ GBA_HOTREL static u32 jit_resume(gba_t *g, u32 *pc, bool thumb, u32 left)
 u32 gba_noirqhle;                        // A/B: the interpreter runs the stub (before v93)
 // v133: in ITCM (release), ARM, -Os: the IRQ path ran it cold from NWRAM (I-cache
 // misses after the game's native code: DSi DEV Jimmy Neutron ~450 cycles per BIOS step).
-#if defined(ARM9) && !defined(ODSI_DEV) && !defined(ODSI_RIRQNW)
-__attribute__((section(".itcm.text.irqhle"), target("arm"), noinline, optimize("Os"))) static u32 bios_irq_hle(gba_t *g, u32 *ppc, u32 left)
-#else
+// v149k: the step-by-step stub is the rare path now (bios_irq_fast takes ~all IRQs): NWRAM;
+// bios_irq_fast has its ITCM place (DSi A/B v149i: the fast path from NWRAM gained nothing).
 GBA_NWS(bios_irq_hle) __attribute__((noinline)) static u32 bios_irq_hle(gba_t *g, u32 *ppc, u32 left)
-#endif
 {
     static const u8 rl[6] = { 0, 1, 2, 3, 12, 14 };
     u32 pc = *ppc, n = 0;
@@ -1731,6 +1729,92 @@ GBA_NWS(bios_irq_hle) __attribute__((noinline)) static u32 bios_irq_hle(gba_t *g
     }
     *ppc = pc;
     return n;
+}
+
+// v149i: the BIOS IRQ stub's entry (0x18 or 0x128 .. 0x134) or return (0x138, 0x13C) in one
+// step: the costs of bios_irq_hle's steps added first (the same t_fetch / t_branch / t_data
+// values), then the state changes in the same order. Only when bios_irq_hle would run all the
+// steps without a stop: brk clear, left covers them, the stack in IWRAM, and no event check
+// fires (bios_irq_hle checks after each taken branch; tick + ins only grow, so an end before
+// next_event means no check fired). Else 0: bios_irq_hle (Jimmy Neutron: ~650 ARM9
+// instructions per IRQ there, 7 % of the run). DEV A/B XLNOIRQFAST.
+#ifdef ODSI_DEV
+u32 gba_noirqfast;
+#else
+#define gba_noirqfast 0
+#endif
+#if defined(ARM9) && !defined(ODSI_DEV) && !defined(ODSI_RIRQNW)
+__attribute__((section(".itcm.text.irqhle"), target("arm"), noinline, optimize("O2")))
+#else
+GBA_NWS(bios_irq_fast) GBA_ARMFN __attribute__((noinline, optimize("O2")))
+#endif
+static u32 bios_irq_fast(gba_t *g, u32 *ppc, u32 left)
+{
+    u32 pc = *ppc;
+    if (gba_noirqfast || g->brk) return 0;
+    const u32 s32 = g->ts32[0], fx = s32 > 1 ? s32 - 1 : 0;      // BIOS opcode fetch, no branch: fc - 1
+    if (pc == 0x18 && left == 1) {                                // after a halt wake: only 0x18 b 0x128
+        u32 c = s32 + g->tn32[0] + g->ts32[0] - 1;
+        if (g->tick_pending + g->ins_pending + 1 + c >= g->next_event) return 0;
+        g->r[15] = 0x20;
+        g->ins_pending++;
+        GBA_CYC(g, c);
+        *ppc = 0x128;
+        return 1;
+    }
+    if (pc == 0x18 || pc == 0x128) {
+        u32 n = pc == 0x18 ? 5 : 4;
+        u32 start = g->r[13] - 24;
+        if (left < n || (start >> 24) != 3 || (start & 0x7FFF) > 0x7FE0) return 0;   // IWRAM, no wrap, not over 0x03007FFC (read after)
+        u32 v = *(const u32a *)&g->iwram[0x7FFC], h = v & ~3u, hr = (h >> 24) & 15;
+        if (h < 0x4000) return 0;                                 // handler in the BIOS area: slow path
+        u32 c = g->tn32[3] + 5 * g->ts32[3] + 3 * fx              // 0x128 stmfd (6 words), 0x12C, 0x130
+              + g->tn32[3] + 1 + s32 + g->tn32[hr] + g->ts32[hr] - 1;   // 0x134 ldr pc: load + refill at h
+        if (pc == 0x18) c += s32 + g->tn32[0] + g->ts32[0] - 1;   // 0x18 b 0x128: refill
+        if (g->tick_pending + g->ins_pending + n + c >= g->next_event) return 0;
+        g->r[13] = start;
+        u32 o = start & 0x7FFC;                                   // no wrap inside (checked above)
+        u32 *w = (u32 *)(void *)&g->iwram[o];
+        w[0] = g->r[0]; w[1] = g->r[1]; w[2] = g->r[2]; w[3] = g->r[3]; w[4] = g->r[12]; w[5] = g->r[14];
+        g->mem_writes += 6;
+        gba_rdirty[(GBA_EWRAM_SIZE >> 8) + (o >> 8)] = 0;         // = gba_rmark of the 6 words (1 or 2 pages)
+        gba_rdirty[(GBA_EWRAM_SIZE >> 8) + ((o + 20) >> 8)] = 0;
+#ifdef GBA_CACHESIM
+        for (u32 i = 0; i < 6; i++) CSIM(start + 4 * i, 1);
+#endif
+        g->r[0] = 0x04000000;
+        g->r[14] = 0x138;
+        CSIM(0x03FFFFFC, 0);
+        g->r[15] = left > n ? h + 8 : v;                          // bios_irq_hle: the loop top at h, or the stop
+        g->ins_pending += n;
+        GBA_CYC(g, c);
+        *ppc = h;
+        return n;
+    }
+    if (pc == 0x138) {
+        u32 start = g->r[13];
+        if (left < 2 || (start >> 24) != 3 || (start & 0x7FFF) > 0x7FE8) return 0;   // IWRAM, no 32 KB wrap
+        u32 sp = g->spsr, t = sp & F_T, ret = *(const u32a *)&g->iwram[(start + 20) & 0x7FFC] - 4;
+        u32 npc = t ? ret & ~1u : ret & ~3u, hr = (npc >> 24) & 15;
+        if (!t && npc == 0x140) return 0;                         // no branch: slow path
+        u32 c = g->tn32[3] + 5 * g->ts32[3] + 1 + fx              // 0x138 ldmfd (6 words)
+              + s32 + (t ? g->tn16[hr] + g->ts16[hr] : g->tn32[hr] + g->ts32[hr]) - 1;   // 0x13C subs pc: refill
+        if (g->tick_pending + g->ins_pending + 2 + c >= g->next_event) return 0;
+        g->r[13] = start + 24;
+        const u32 *w = (const u32 *)(const void *)&g->iwram[start & 0x7FFC];
+        g->r[0] = w[0]; g->r[1] = w[1]; g->r[2] = w[2]; g->r[3] = w[3]; g->r[12] = w[4]; g->r[14] = w[5];
+#ifdef GBA_CACHESIM
+        for (u32 i = 0; i < 6; i++) CSIM(start + 4 * i, 0);
+#endif
+        g->r[15] = ret;
+        g->nzcv = sp; gba_set_mode(g, sp & 0x1F); g->cpsr = sp;  // sets brk: bios_irq_hle stops here too
+        g->bios_last = 0xE55EC002;
+        g->ins_pending += 2;
+        GBA_CYC(g, c);
+        *ppc = npc;
+        return 2;
+    }
+    return 0;
 }
 
 GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
@@ -1811,12 +1895,12 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
             (pc == 0x18 || (pc >= 0x128 && !(pc & 3))) && (g->cpsr & 0x1F) == M_IRQ) {
 #ifdef ODSI_DEV
             u32 ht0 = g->prof_ticks ? g->prof_ticks() : 0;
-            u32 hn = bios_irq_hle(g, &pc, left);
+            u32 hn = bios_irq_fast(g, &pc, left); if (!hn) hn = bios_irq_hle(g, &pc, left);
             if (g->prof_ticks) { extern u32 gba_hle_ticks, gba_hle_calls, gba_hle_steps; gba_hle_ticks += g->prof_ticks() - ht0; gba_hle_calls++; gba_hle_steps += hn; }
             if (!hn) gba_hle_zero++;
             if (ptr) ptr[2] = pc | (g->brk ? 0x80000000u : 0);
 #else
-            u32 hn = bios_irq_hle(g, &pc, left);
+            u32 hn = bios_irq_fast(g, &pc, left); if (!hn) hn = bios_irq_hle(g, &pc, left);
 #endif
             if (hn) {
                 gba_fold(g);

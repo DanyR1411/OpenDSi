@@ -326,7 +326,7 @@ static ablock_t *atab GBA_DTCMB;
 #define XV_N 128
 static ablock_t xvar[XV_N];
 static u32 xvar_rr, xvar_hits, xvar_saves;
-static const gba_t *tg;                 // core during translation (ROM literals, timing tables)
+static const gba_t *tg GBA_DTCMB;                 // core during translation (ROM literals, timing tables)
 static u32 *stub_ld[2][4], *stub_st[2][4], *rstub[2], *rstub_ld[2], *tseg_stub, *tseg_k, *tseg_a;   // [prefetch variant]
 static u32 *vr_lit[2], vr_help[2], vr_miss[2];      // v121: [load] the range stub's helper literal, the helper (arena; 0: none)
 static u32 *stub_ldf[3][4];             // fast load front-ends (no prefetch): [guess IW, EW, ROM][amask], NULL: none
@@ -394,6 +394,11 @@ static u16 amap[A_ARENA_WORDS / 64];
 // v150d (PLAN P3.2): release knob TIERHITS n (same-binary A/B). DTCM .sbss (an initialized DTCM
 // variable moves .sbss off 0x02FF4000: gba_core then wastes 252 B for its alignment, F37); 0 = TIER_HITS (jita_init).
 u32 gba_xltierhits GBA_DTCMB;
+// v150i: the threshold in use (per run): starts at gba_xltierhits (or its default); doubles at each
+// tier ring wrap up to TIER_HITS (the hot code does not fit: a9lib 640 KB, TIERHITS 32, ROMs with
+// >= 6 evicted chunks +5.6 % est, the others -1.8 %). Knob TIERADAPT 0: fixed (v150f-h).
+static u32 tier_hits GBA_DTCMB;
+u32 gba_xltiernoadapt GBA_DTCMB;
 #define TIER_RESET_FRAMES 1800          // at most one tier reset per 30 s (else: no more moves until then)
 #define TIER_VEN 128                    // veneers at the tier start (2 words each)
 // "Use credit" helpers per K (tseg with add = 0), after the veneer pool, made
@@ -1831,7 +1836,7 @@ static inline bool is_ldr_pc(const rec_t *r)
 }
 
 static rec_t rec[AMAX] GBA_NWB;          // v150g: NWRAM
-static u8 hmap[16];                     // GBA reg -> host reg or NOMAP
+static u8 hmap[16] GBA_DTCMB;                     // GBA reg -> host reg or NOMAP
 
 static bool mapped(u32 r) { return r != 15 && hmap[r] != NOMAP; }
 
@@ -2524,7 +2529,7 @@ static bool xl_link_on = true;          // emit link slots and linked entries (T
 // return to xlate_enter, which links the slot), then straight to the next
 // block's linked entry (budget, source pages, then its own register loads).
 static bool A_LINK;
-static u32 *atx_exit;                   // shared ARM exit: str r10 -> jit_dyn_n; r0 = r11; return
+static u32 *atx_exit GBA_DTCMB;                   // shared ARM exit: str r10 -> jit_dyn_n; r0 = r11; return
 static u32 epi_link_at;                 // the block's link epilogue (word index)
 // v68: dynamic ARM exits (BX, MOV pc) store the registers and flags (the
 // block's epi_dyn) and go to atx_dyn (shared): pipeline refill at the target,
@@ -4913,7 +4918,10 @@ static void tier_reset(void)
 __attribute__((long_call, noinline)) static void tier_room(void)
 {
     while (tier_evpos - tier_used < BLOCK_MAX_WORDS) {
-        if (tier_evpos >= tier_words) { tier_used = TIER_FIRST; tier_evpos = TIER_FIRST; }   // wrap
+        if (tier_evpos >= tier_words) {                          // wrap
+            tier_used = TIER_FIRST; tier_evpos = TIER_FIRST;
+            if (!gba_xltiernoadapt && tier_hits < TIER_HITS) tier_hits *= 2;   // v150i: hot code > tier: move less
+        }
         u32 lo = tier_evpos, hi = lo + TIER_CHUNK;
         if (hi > tier_words) hi = tier_words;
         const u32 *clo = tier_base + lo, *chi = tier_base + hi;
@@ -5004,9 +5012,9 @@ GBA_NWS(jita_smc_sweep) void jita_smc_sweep(gba_t *g)
 
 void jita_tier_log(void)
 {
-    if (gba_xltier) TRAPLOG("GBA_TIER", "on=%d used_words=%lu of=%lu moved=%lu resets=%lu veneers=%lu redirects=%lu live=%lu chunks=%lu", tier_base != NULL,
+    if (gba_xltier) TRAPLOG("GBA_TIER", "on=%d used_words=%lu of=%lu moved=%lu resets=%lu veneers=%lu redirects=%lu live=%lu chunks=%lu hits=%lu", tier_base != NULL,
                             (unsigned long)tier_used, (unsigned long)tier_words, (unsigned long)tier_moved, (unsigned long)tier_resets,
-                            (unsigned long)tier_nven, (unsigned long)rd_made, (unsigned long)rd_n, (unsigned long)tier_chunks);
+                            (unsigned long)tier_nven, (unsigned long)rd_made, (unsigned long)rd_n, (unsigned long)tier_chunks, (unsigned long)tier_hits);
 }
 // The translation fields of an entry (not key, hits, bad, mru, smc).
 static inline void xv_take(ablock_t *to, const ablock_t *from)
@@ -5129,7 +5137,7 @@ GBA_NWS(samp_promote) __attribute__((noinline)) static void samp_promote(gba_t *
             const u32 *lo = (b->lent && b->lent < b->code) ? b->lent : b->code;
             u32 a = (u32)(uintptr_t)lo - (u32)(uintptr_t)arena;
             if (off < a || off >= a + 4u * b->nwords) continue;
-            if (!b->smc && b->hits < gba_xltierhits && (b->hits += SAMP_W) >= gba_xltierhits) tier_move(g, b->key, b);
+            if (!b->smc && b->hits < tier_hits && (b->hits += SAMP_W) >= tier_hits) tier_move(g, b->key, b);
             break;
         }
     }
@@ -5180,7 +5188,7 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
         }
         if (b->bad || (!hot && ++b->hits < XL_HOT)) return NULL;
     } else {
-        if (gba_xltier && tier_base && !b->itcm && !b->smc && ++b->hits >= gba_xltierhits) tier_move(g, key, b);
+        if (gba_xltier && tier_base && !b->itcm && !b->smc && ++b->hits >= tier_hits) tier_move(g, key, b);
         if (!b->nsrc) return b;                                  // ROM: never changes
 #ifdef ODSI_DEV
         jita_stats.checks++;
@@ -5879,6 +5887,7 @@ bool jita_init(gba_t *g)
     if (gba_xltier) tier_init();
 #endif
     if (!gba_xltierhits) gba_xltierhits = tier_end == TIER_END_A ? 32 : TIER_HITS;   // v150f: 32 with the 640 KB tier (a9lib -2.1 %)
+    tier_hits = gba_xltierhits;                                // v150i: per run
     if (!arena || !atab) jita_alloc();
     if (!arena || !atab) return false;
     jita_arena_lo = arena; jita_arena_hi = arena + A_ARENA_WORDS;

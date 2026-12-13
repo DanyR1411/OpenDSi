@@ -97,7 +97,7 @@ GBA_NWTAIL void *gba_dma_state(u32 *n) { *n = sizeof(dma_latch); return dma_latc
 static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl);
 static bool dma_disp(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl);
 u32 gba_dmadisp_off GBA_DTCMB;                    // A/B (autorun V144OFF): DMA into display registers unit by unit (before v144)
-u32 gba_dma_slow;                       // A/B: 1 = no contiguous DMA path (per-halfword loop)
+u32 gba_dma_slow GBA_DTCMB;                       // A/B: 1 = no contiguous DMA path (per-halfword loop)
 // DMA duration (GBATEK DMA Transfers): 2N + 2(n-1)S + xI with each side's
 // wait states, xI = 2 (4 if both are Game Pak); a Game Pak read that crosses
 // a 128 KB boundary is N again. The CPU stands still: the time is ticked, its
@@ -552,15 +552,15 @@ GBA_HOT u32 gba_line_dist(gba_t *g, bool hblank)
 // bytes or less starts its sound DMA (memory reads, bus cycles): an event at
 // that exact overflow (gba_event_dist). A FIFO on a cascaded timer: every
 // overflow of the timers is an event (rare, conservative).
-u32 gba_snd_lazy;                       // A/B (reference check only): 1 = sound refill overflows are not events (old)
-u32 gba_sync_all;                       // test: every HBlank start and line end is an event (results must not change)
-u32 gba_hb_lineend;                     // A/B: 1 = HBlank DMA/IRQ scenes also stop at every line end (old)
+u32 gba_snd_lazy GBA_DTCMB;                       // A/B (reference check only): 1 = sound refill overflows are not events (old)
+u32 gba_sync_all GBA_DTCMB;                       // test: every HBlank start and line end is an event (results must not change)
+u32 gba_hb_lineend GBA_DTCMB;                     // A/B: 1 = HBlank DMA/IRQ scenes also stop at every line end (old)
 u32 gba_hb_allines;                     // A/B: 1 = HBlank DMA only scenes stop at every HBlank (blanking lines too)
 // The HBlank part of the next event (next HBlank start that does something),
 // from DISPSTAT / VCOUNT / line position only: the rest of the next event
 // (line ends, sound, timers) does not move when an HBlank event passes, so
 // gba_event_dist recomputes only this part after one (ev_split).
-static u64 ev_oabs;                     // absolute time of the next event other than HBlank
+static u64 ev_oabs GBA_DTCMB;           // v150h: DTCM                     // absolute time of the next event other than HBlank
 static u8 ev_split GBA_DTCMB, ev_hb GBA_DTCMB;   // v150g: DTCM;              // ev_oabs valid (with ev_ok); HBlank part active
 GBA_HOTD static inline u32 hb_dist(const gba_t *g, u16 stat)
 {
@@ -846,7 +846,7 @@ GBA_NWS(io_read_cpu) GBA_ARMFN __attribute__((noinline)) static u16 io_read_cpu(
     }
 }
 
-u32 *gba_lnlog, gba_lnlog_n, gba_lnlog_max;   // per-line display effects (gba.h)
+u32 *gba_lnlog GBA_DTCMB, gba_lnlog_n GBA_DTCMB, gba_lnlog_max GBA_DTCMB;   // v150h: DTCM   // per-line display effects (gba.h)
 // Backdrop color (palette entry 0) changed by an HBlank DMA: logged as
 // offset 0x58 (after the display registers) when it differs after the
 // line's DMAs. pre: remember the value; post: log a change.

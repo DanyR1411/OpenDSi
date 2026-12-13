@@ -29,7 +29,7 @@ static s8 *ring GBA_DTCMB;               // v150g: DTCM                        /
 void *gbaa_bufs(int i);                 // v148q: ring / psg_buf address (GBA_HEAP log)
 static gba_t *ag;
 static bool started GBA_DTCMB;
-static u32 wpos[2];                     // samples written (absolute)
+static u32 wpos[2] GBA_DTCMB;            // v150h: DTCM                     // samples written (absolute)
 static u32 ds_period;                   // DS channel timer period now (16.76 MHz ticks)
 static u32 ds_nominal;                  // period at the GBA sample rate
 static u64 played_fp;                   // samples played, 16.16 fixed point

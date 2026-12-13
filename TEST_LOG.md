@@ -1963,3 +1963,16 @@ v150g: 25 hot zero-init scalars -> DTCM .sbss.gbahot (+116 B); dtab_a, dtab, rpg
 dma_count_mask -> .nwram.rodata. Tier starts at __nwfree (628 KB). a9games EXACT; melonDS FireRed 300 +
 Lazarus 600 EXACT (GBA_NWCODE data=9984, wram_a=on). a9lib vs v150f: est -1.95 % mean, median -1.86 %,
 54 better / 2 worse (DBZ Taiketsu +1.0 / +0.5), 59/59 EXACT; D-fill main -2.61 % of est, NWRAM +0.43 %.
+
+### v150f DSi (BREAKTHROUGH), v150h, v150i
+
+DSi v150f vs v150c_k2: +3.31 % mean (35.54 -> 36.74), median +1.92 %, 39 up / 1 down (Driver 2 -7.3 %,
+named by the Mac), 59/59 EXACT, ROMs at 60: 3 -> 4 (Rayman 10th 60.7). Spiderman 3 +18.5, Crash Fusion
++15.4, Shrek 2 +14.3, MMZ2 +12.7, Batman Begins +12.4. Split (same binary, TIERNOA 1 = 448 KB ring, 64):
+ring + v150c..e parts +0.89 % (35.84); 640 KB tier + threshold 32 +2.38 % (43 up / 5 down).
+v150h: 12 more hot scalars to DTCM (wpos, gba_hb_lineend, gba_sync_all, ev_oabs, gba_lnlog*, ...).
+a9lib vs v150f: est -2.45 % mean, 55 better / 0 worse. Main-RAM D-fills 96.8 M -> ~67 M (v150a -> h).
+v150i: adaptive tier threshold: starts at 32 (640 KB), doubles at each tier ring wrap up to 64, per run
+(knob TIERADAPT). Basis: at 32, ROMs with >= 6 evicted chunks +5.6 % est, others -1.8 %. a9lib vs fixed:
+-0.47 % mean, 8 better / 0 worse (Mario Kart -10.7, THPS3 -6.4, Colin McRae -3.1, Driver 2 -2.8).
+DSi v150i full run queued.

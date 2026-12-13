@@ -856,7 +856,7 @@ static inline bool spin_clean(gba_t *g, u32 npc, u32 C)
 {
     return !gba_spin_noclean && C && npc == spin_cpc && C == spin_cC && !(IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF);
 }
-u32 gba_spin_notimer;                   // A/B: 1 = timer delay loops run every pass
+u32 gba_spin_notimer GBA_DTCMB;                   // A/B: 1 = timer delay loops run every pass
 
 static bool spin_timer(gba_t *g, u32 npc, u64 max_instructions)
 {

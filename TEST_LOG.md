@@ -2074,3 +2074,27 @@ v151s (rejected): known m4a mixer pc instead of the IWRAM word test: no change (
 Calls per frame (a9sim, Jimmy Neutron): xlate_enter 361 x 428 instructions (~4 chain steps per call,
 ~100 instructions per step), get_block 908 x 89 (RAM page checks ~35), event_dist_full 327 x 252,
 gba_tick 501 x 182, bios_irq_fast 616 x 103.
+
+### v151t-w (2026-12-13): DMA re-arm, IRQ return, DMA event cache
+
+Review (3 runs since v151k): sim est vs DSi v151p -> v151r on 45 ROMs < 57 fps: mean error -0.04 %, SD 0.73 %.
+DEV v151r (Jimmy Neutron, Chessmaster): Chessmaster's sound IRQ re-arms DMA1/2 (FIFO timing, no repeat)
+~68 times per frame; native code refused every non-immediate DMA enable (interpreter round trip each).
+v151t: xl_dma_ok takes a VBlank / HBlank / FIFO enable when gba_ev_probe_dmac (event_dist_full with the new
+control and latched destination, state restored) is not earlier than g->next_event. First version: Driver 2
+not EXACT. Cause: HBlank DMA runs in VBlank lines too (gba_tick, v149b), but hb_dist does not count those
+HBlank starts as events; native code stores the enable before the not-yet-ticked cycles, so the DMA ran in
+them. Fix: the probe counts HBlank on all lines for timing 2. Chessmaster sim -10.6 %.
+v151u: the BIOS IRQ return (0x138) inside xlate_enter (as bios_irq_fast). Alone mixed (same-binary DEV
+A/B -0.23 %: Stuntman / GTA -4.5 %, Jimmy Neutron +2.9 %: its returns go to swi 4 IntrWait, no block).
+v151v: io_write16 and dma_run keep the next-event cache for immediate / VBlank DMA (only enabled HBlank /
+FIFO channels are event inputs). IRQ ROMs -1 %.
+a9lib 59/59 EXACT, est -1.26 % vs v151r. DSi quick 14/14 EXACT 60.81 (+1.4 %); DSi full 59/59 EXACT,
+44.85 fps (+0.8 %), median 37.8 -> 38.6, 11 at 60 (Eragon 60.1 -> 59.4). Chessmaster 35.9 -> 40.3,
+DBZ Taiketsu +3.5, Stuntman +2.4. main = v151v (1aaa6a4).
+v151w (rejected): IRQ return only when the return pc has a block: DEV A/B -0.07 %, release +0.42 % (layout).
+Findings: Mario Golf (58.3) 19 % run_arm = IWRAM ARM renderer that patches its own instructions and starts
+DMA3 by STM to I/O (SMC -> interpreter). Doom 2: IWRAM ARM keys bad=9 (SMC limit), 77 k chain ends.
+I-fill from NWRAM = 16 % of est (mean); Jimmy Neutron tier lines 86.7 % used (exec-weighted): packing
+cold exits gains <= ~2 %. Hot emitted code is tight; MUL timing costs 5 host instructions per MUL.
+

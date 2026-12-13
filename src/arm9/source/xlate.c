@@ -5374,8 +5374,8 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
     int chain;
     for (chain = 0; chain < 64; chain++) {
         u32 r = pc >> 24;
-        if (r < 2 || r == 4 || r > 0xD || (r >= 5 && r <= 7)) { XE(1); break; }
-        if (__builtin_expect(gba_xlm4a && jita_m4a_on && r == 3 && !t, 0) && m4a_word(g, pc) && m4a_try(g, &pc, key, chain, &tn, &tx, avail, left)) {
+        if (r > 0xD || !((0x3F0Cu >> r) & 1)) { XE(1); break; }  // v151d: regions 2, 3, 8-0xD (one test)
+        if (__builtin_expect(r == 3 && !t && gba_xlm4a && jita_m4a_on, 0) && m4a_word(g, pc) && m4a_try(g, &pc, key, chain, &tn, &tx, avail, left)) {
             link_slot = NULL;
             continue;
         }

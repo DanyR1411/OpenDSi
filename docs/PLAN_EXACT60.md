@@ -172,6 +172,27 @@ Model note: a9sim runs odsi_crc32 natively since 2026-12-13 (the end-of-run
 state CRC was inside the window: up to 8 % of est on fast ROMs, not in DSi fps).
 Compare new builds only with a9lib runs made after this change.
 
+### P4b. Idle waits near 60 fps (2026-12-13, v151b DSi + a9lib)
+
+The ROMs closest to 60 (Iridion 56.4, 3 Games 57.3, CT Special Forces 56.9,
+Tang Tang 55.3, Wario Ware 56.8) wait for VBlank in short polling loops
+(Iridion 08001174: ldrb/cmp/beq on a RAM flag; MMZ4 08000906: counter +
+VCOUNT; 3 Games 08003a56: I/O bit). DSi samples and a9sim agree: 25-35 % of
+their time is the idle machinery (spin_check, run_thumb, gba_run, jit_resume,
+event_dist_full), not game work. Cause: gba_sync sets brk at every event
+(~450 per frame), so each scanline event runs the outer gba_run pass and
+two real interpreted passes before the spin skip works again.
+Fix (exact): brk only when the outer pass has work: an IRQ can be taken,
+the frame/instruction limit, halt, or native code must resume (xl_due).
+Expected: most of the 25-35 % on these ROMs -> 4-5 ROMs over 60.
+Tried v151f (brk only for outer-pass work): exact, gba_run cost halved on
+Iridion, but spin_check (the per-event re-detection) unchanged: library est
++0.65 %, rejected. Next: a wake-event predictor in the core: for a polling loop
+without I/O reads, skip across events that cannot raise a taken IRQ, start a
+DMA, write memory or end a frame (process them in one gba_tick, as the halt
+path does); stop at the first event that can. ITCM budget: the emitted stubs
+sit at the ITCM end (~0xBC bytes free); new hot code goes to NWRAM.
+
 ### P5. Last mile
 
 | ID | Item | Basis |

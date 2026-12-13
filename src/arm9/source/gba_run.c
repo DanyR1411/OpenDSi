@@ -46,11 +46,6 @@ typedef struct {
     u32 save_bytes, save_crc, save_quiet;
     u32 play_t0;                // real ms at frame 0
     u32 last_vbl, waits, late, refill;  // frame lock: DS VBlank of the last frame, frames that waited / were late
-    u32 gov_t, gov_wait, gov_f;  // fast mode: last frame start (ticks), wait ticks in it, CPU share (1/4096)
-    u32 gov_wsum, gov_bsum;       // v148j: wanted CPU share sum (governor), work time sum (% of a DSi frame)
-    u32 gov_sum, gov_n, gov_over; // fast mode, measure window: CPU share sum, frames, frames over the DSi frame time
-    u32 gov_hold;                 // governor v2: frames left without a raise (after a late frame)
-    u32 gov_hist[9], gov_max;     // fast mode, measure window: frame work time histogram (% of a DSi frame: <50 <75 <90 <100 <110 <125 <150 <200 >=200), max %
 } run_t;
 
 static run_t *R;
@@ -292,9 +287,7 @@ static void play_frame(run_t *r, u32 frame)
         r->refill++;                                    // early, sound buffer low: catch up (no wait)
     } else {
         r->waits++;
-        u32 tw = (u32)cpuGetTiming();
         while (gbav_vblanks == r->last_vbl) cothread_yield_irq(IRQ_VBLANK);
-        r->gov_wait += (u32)cpuGetTiming() - tw;
     }
     r->last_vbl = gbav_vblanks;
 }
@@ -307,61 +300,10 @@ static void on_trace(void *ctx, int kind, u32 a, u32 b, u32 c)
         TRAPLOG("TRC", "f=%lu k=%d a=%08lx b=%lu c=%lu", (unsigned long)f, kind, (unsigned long)a, (unsigned long)b, (unsigned long)c);
 }
 
-// Fast mode (settings): the DSi frame time is the limit. Each GBA frame the
-// governor measures the work time (DS VBlank waits not counted) and sets the
-// CPU stall per scanline (g->fast_stall): late frame -> less CPU at once,
-// time left -> more CPU, slowly. Display, timers and sound stay real time.
-bool gba_fast;
-#define CYC_LINE_N 1232                 // cycles per scanline (gba_mem.c CYC_LINE)
-#define GOV_TARGET (BUS_CLOCK / 63)     // work time aim: 63 fps (margin below the 59.83 Hz DSi frame)
-#define GOV_FRAME (BUS_CLOCK / 5983 * 100)   // one DSi frame (ticks)
-#define GOV2_AIM (GOV_FRAME / 100 * 85)  // governor v2: work time aim, 85 % of one DSi frame
 u32 gba_romslots;                 // ROMSLOTS n (DEV) / SLOTS n (release, v148p): ROM cache limited to n pages (0 = all)
 u32 gba_heap_info[12];                  // ewram, vram, arena, cache, slots, heap end, ring, psg, run stack, slot table, DTCM room, stack path (0 DTCM+aux, 1 all aux, 2 all DTCM)
 u32 gba_heapoff[3];                     // v148l: arena, block table, ROM cache: offset in a 4 KB page (autorun HEAPOFF a,t,c)
 static u8 *cache_raw;
-u32 gba_gov_ver;                        // autorun GOV 1 / GOV 2 (A/B); 0 = v2 (v148l default: DSi vsync +5.4 points)
-#define GOV_FMIN 256                    // CPU share floor: 6 % (Mac sweep, 59 ROMs: no crash at 6 %, 1 at 3 %)
-GBA_COLD static void fast_gov(run_t *r, gba_t *g)
-{
-    u32 now = (u32)cpuGetTiming();
-    u32 busy = now - r->gov_t - r->gov_wait;
-    u32 first = !r->gov_t;
-    r->gov_t = now ? now : 1;
-    r->gov_wait = 0;
-    if (first) return;
-    u32 f = r->gov_f;                                   // CPU share in the visible lines (1/4096)
-    if (gba_gov_ver == 1) {                             // v1 (v147-v148g): 63 fps aim, symmetric
-        if (busy > GOV_TARGET) f = f * (GOV_TARGET / 64) / (busy / 64);
-        else if (busy < GOV_TARGET - GOV_TARGET / 8) f += f / 32 + 8;
-    } else {                                            // v2 (v148i): aim 85 % of a DSi frame; a late
-        // frame cuts harder and holds the share 30 frames (v1 oscillated: Advance
-        // GTA 70 fps mean but 20 % of the frames late); slow raise below 75 %.
-        if (busy > GOV_FRAME) { f = f * (GOV2_AIM / 64) / (busy / 64) * 9 / 10; r->gov_hold = 30; }
-        else if (busy > GOV2_AIM) f = f * (GOV2_AIM / 64) / (busy / 64);
-        else if (r->gov_hold) r->gov_hold--;
-        else if (busy < GOV_FRAME * 3 / 4) f += f / 64 + 4;
-    }
-    if (f > 4096) f = 4096;
-    if (f < GOV_FMIN) f = GOV_FMIN;
-    r->gov_f = f;
-    u32 stl = CYC_LINE_N - ((CYC_LINE_N * f) >> 12);
-    g->fast_stall = (u16)(stl ? stl : 1);              // >= 1: fast_line runs each line (its IRQ mask rule)
-    u32 st = gba_fast_stalled;                          // CPU share of the last frame: stall cycles given
-    gba_fast_stalled = 0;
-    r->gov_sum += st < 280896 ? 4096 - (u32)((u64)st * 4096 / 280896) : 0;   // all 228 lines
-    r->gov_n++;
-    r->gov_wsum += f;
-    if (busy > GOV_FRAME) r->gov_over++;
-    {   // frame work time in % of one DSi frame: histogram and max
-        static const u16 lim[8] = { 50, 75, 90, 100, 110, 125, 150, 200 };
-        u32 pct = busy >= 40000000u ? 9999 : busy * 100u / GOV_FRAME, b = 0;
-        while (b < 8 && pct >= lim[b]) b++;
-        r->gov_hist[b]++;
-        r->gov_bsum += pct > 1000 ? 1000 : pct;
-        if (pct > r->gov_max) r->gov_max = pct;
-    }
-}
 
 static void on_frame_body(void *ctx, u32 frame);
 static void on_frame_aux(void *a) { cb_args_t *c = a; on_frame_body(c->ctx, c->arg); }
@@ -384,9 +326,6 @@ GBA_COLD static void measure_restart(run_t *r)
     r->f0 = r->g->frames;
     r->win_ms = 0;
     r->min_x10 = 0;
-    r->gov_sum = r->gov_n = r->gov_over = r->gov_wsum = r->gov_bsum = 0;
-    memset(r->gov_hist, 0, sizeof(r->gov_hist)); r->gov_max = 0;
-    memset(gba_fast_why, 0, sizeof(gba_fast_why));      // stall reasons: this window only
 #ifdef ODSI_DEV
     { extern void jita_rates(void *fp, int reset); jita_rates(NULL, 1); }   // DEV: dispatcher counters from here
 #endif
@@ -399,7 +338,6 @@ static void on_frame_body(void *ctx, u32 frame)
     u8 ph_in = g->phase;
     g->phase = GBA_PH_FRAME;
     crash_main_beat++;
-    if (gba_fast) fast_gov(r, g);
     if (IO16(g, 0) & 0x80)
         r->forced_blank_frames++;
     if (frame % 600 == 0) { extern void jita_smc_sweep(gba_t *g); jita_smc_sweep(g); }   // XL_SMC_FRAMES (xlate.c)
@@ -603,10 +541,7 @@ GBA_COLD static void gba_hang_state(void)
              (unsigned long)g->dma_cnt[0], (unsigned long)g->dma_cnt[1], (unsigned long)g->dma_cnt[2], (unsigned long)g->dma_cnt[3]);
     {   extern char __sbss_end[]; const u32 *gw = (const u32 *)(((uintptr_t)__sbss_end + 3) & ~3u);
         CRASHLOG("GBA_HANG_STACK", "guard=%s (BROKEN: the DTCM stack ran into gba_core, the values above are unreliable)", gw[0] == 0x57AC57ACu && gw[1] == 0x57AC57ACu && !crash_stack_bad ? "ok" : "BROKEN"); }
-    if (R) CRASHLOG("GBA_HANG2", "gov_f=%lu gov_n=%lu stalled=%lu why=%lu,%lu,%lu,%lu,%lu dma_src0=%08lx dma_dst0=%08lx",
-             (unsigned long)R->gov_f, (unsigned long)R->gov_n, (unsigned long)gba_fast_stalled,
-             (unsigned long)gba_fast_why[0], (unsigned long)gba_fast_why[1], (unsigned long)gba_fast_why[2], (unsigned long)gba_fast_why[3], (unsigned long)gba_fast_why[4],
-             (unsigned long)g->dma_src[0], (unsigned long)g->dma_dst[0]);
+    if (R) CRASHLOG("GBA_HANG2", "dma_src0=%08lx dma_dst0=%08lx", (unsigned long)g->dma_src[0], (unsigned long)g->dma_dst[0]);
 }
 
 static bool run_common(const char *path, u32 max_frames, int save_type, bool play, gba_run_result_t *out)
@@ -615,9 +550,6 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     memset(out, 0, sizeof(*out));
     run_t r;
     memset(&r, 0, sizeof(r));
-    r.gov_f = 4096;
-    gba_fast_sp_top = gba_fast_stalled = gba_fast_imask = 0;
-    gba_fast_all = 1;                                   // fast mode: stall in all lines (the IRQ rule keeps handlers whole)
     R = &r;
     crash_stage = "gba_run";
     {   // the hot GBA_NW code runs from NWRAM (nwcode.c): it must be there
@@ -918,13 +850,9 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     out->page_misses = r.misses;
     out->state_crc = (u32)state_crc(g);
     out->min_fps_x10 = r.min_x10;
-    out->fast = gba_fast;
-    out->cpu_x10 = !gba_fast ? 1000 : r.gov_n ? (u32)(r.gov_sum * 10ull / r.gov_n * 100 / 4096) : 0;
-    out->over = r.gov_over;
-    out->want_x10 = !gba_fast ? 1000 : r.gov_n ? (u32)(r.gov_wsum * 10ull / r.gov_n * 100 / 4096) : 0;
-    out->busy_pct = r.gov_n ? r.gov_bsum / r.gov_n : 0;
-    memcpy(out->ft_hist, r.gov_hist, sizeof(out->ft_hist)); out->ft_max = r.gov_max;
-    memcpy(out->why, gba_fast_why, sizeof(out->why));
+    out->fast = 0;                                      // fast mode removed (2026-12-13): exact only; columns kept
+    out->cpu_x10 = 1000;
+    out->want_x10 = 1000;
     snprintf(out->reason, sizeof(out->reason), "%s", crash_stack_bad ? "stack_overflow" : r.user_stop ? "user_stop" : stop_name(g->stop));
     out->stack_used = stack_used;
     extern u32 jita_stub_hi;

@@ -136,7 +136,7 @@ static void draw_top(void)
     printf("B      Go up one folder\n");
     printf("X      Examine the file\n");
     printf("Y      Tools\n");
-    printf("START  Settings (speed: %s)\n", gba_fast ? "FAST" : "EXACT");
+    printf("START  Settings\n");
     printf("L / R  Go up / down one page\n");
     printf("\n");
     printf("%.160s\n", message);
@@ -392,7 +392,7 @@ GBA_COLD static void batch_crash_row(void)
     if (!f) return;
     // same columns as batch_result: no crc, no frames, profile columns empty
     fprintf(f, "%d\t00000000\t0\t0\t0\tcrash_%s\t%08lx\t0\t%s\t0,0,0,0,0,0,0,0,0\t0,0,0,0\t%d\t0\t0\t0,0,0,0,0,0,0,0,0\t0\t0,0,0,0,0,0,0\t0\t0,0,0,0\t00000000\t00000000\t0\t0\t0\n",
-            idx, kind, pc, path, (int)gba_fast);
+            idx, kind, pc, path, 0);
     fclose(f);
 }
 
@@ -1091,10 +1091,7 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "JITA ON"))
         gba_jita_on = true;
 #endif
-    else if (!strcmp(line, "FAST ON"))                  // fast mode for this boot (not saved; release too)
-        gba_fast = true;
-    else if (!strcmp(line, "FAST OFF"))
-        gba_fast = false;
+    else if (!strcmp(line, "FAST ON") || !strcmp(line, "FAST OFF")) { }   // fast mode removed (2026-12-13): ignored
     else if (!strncmp(line, "HEAPOFF ", 8)) {           // v148l: heap placement A/B (one binary): arena,table,cache offsets
         extern u32 gba_heapoff[3];
         extern u32 gba_pool_off[2];
@@ -1119,10 +1116,7 @@ static void autorun_one(const char *line)
         extern u32 gbav_shotmode;
         gbav_shotmode = (u32)atoi(line + 9);
     }
-    else if (!strncmp(line, "GOV ", 4)) {               // fast-mode governor version (A/B; release too)
-        extern u32 gba_gov_ver;
-        gba_gov_ver = (u32)atoi(line + 4);
-    }
+    else if (!strncmp(line, "GOV ", 4)) { }             // fast mode removed (2026-12-13): ignored
     else if (!strcmp(line, "SHOTS AUTO")) {             // batch: a screenshot of each ROM after its run (release too)
         bool gbav_shot_prep(void);
         shots_auto = gbav_shot_prep();
@@ -1302,39 +1296,19 @@ static void volume_load(void)
     fclose(f);
 }
 
-// Settings: /OpenDSi/settings.cfg, lines "key=value". fast=1: fast mode
-// (gba_run.c fast_gov: the emulated CPU slows down in heavy scenes so that
-// every DSi frame is shown; exact mode, the default, runs the full GBA CPU).
-static void settings_save(void)
-{
-    if (!tm_sd_ok) return;
-    FILE *f = fopen(ODSI_DIR "/settings.cfg", "w");
-    if (f) { fprintf(f, "fast=%d\n", (int)gba_fast); fclose(f); }
-}
-static void settings_load(void)
-{
-    FILE *f = tm_sd_ok ? fopen(ODSI_DIR "/settings.cfg", "r") : NULL;
-    if (!f) return;
-    char ln[64];
-    while (fgets(ln, sizeof(ln), f))
-        if (!strncmp(ln, "fast=", 5)) gba_fast = ln[5] == '1';
-    fclose(f);
-    BOOTLOG("SETTINGS", "fast=%d", (int)gba_fast);
-}
+// Settings: the volume only (volume.cfg). Fast mode was removed (2026-12-13):
+// OpenDSi runs the GBA exactly; an old settings.cfg "fast=" line is ignored.
 static void settings_menu(void)
 {
     extern u32 gbaa_volume_pct;
     int sel = 0;
-    const int n = 3;
+    const int n = 2;
     while (1) {
         consoleSelect(&bot);
         consoleClear();
         printf("Settings\n\n");
-        printf("%c Speed:  %s\n", sel == 0 ? '>' : ' ', gba_fast ? "FAST" : "EXACT");
-        printf("%c Volume: %lu %%\n", sel == 1 ? '>' : ' ', (unsigned long)gbaa_volume_pct);
-        printf("%c Close\n\n", sel == 2 ? '>' : ' ');
-        printf("EXACT: the GBA CPU at full\nspeed. Heavy scenes can be\nslower than 60 fps.\n\n");
-        printf("FAST: always 60 fps. In heavy\nscenes the game logic can\nslow down (as on a busy GBA).\n\n");
+        printf("%c Volume: %lu %%\n", sel == 0 ? '>' : ' ', (unsigned long)gbaa_volume_pct);
+        printf("%c Close\n\n", sel == 1 ? '>' : ' ');
         printf("A/LEFT/RIGHT: change  B: close\n");
         cothread_yield_irq(IRQ_VBLANK);
         scanKeys();
@@ -1343,9 +1317,8 @@ static void settings_menu(void)
         int k = keysDownRepeat();
         if (k & KEY_UP) sel = (sel + n - 1) % n;
         if (k & KEY_DOWN) sel = (sel + 1) % n;
-        if (k & KEY_B || ((k & KEY_A) && sel == 2)) return;
-        if (sel == 0 && (k & (KEY_A | KEY_LEFT | KEY_RIGHT))) { gba_fast = !gba_fast; settings_save(); }
-        if (sel == 1 && (k & (KEY_LEFT | KEY_RIGHT))) {
+        if (k & KEY_B || ((k & KEY_A) && sel == 1)) return;
+        if (sel == 0 && (k & (KEY_LEFT | KEY_RIGHT))) {
             u32 v = gbaa_volume_pct;
             v = (k & KEY_RIGHT) ? (v >= 90 ? 100 : v + 10) : (v <= 10 ? 0 : v - 10);
             volume_set(v, true);
@@ -1388,7 +1361,6 @@ int main(int argc, char **argv)
     uint32_t fat_ms = tm_ms();
     tm_init(sd);
     volume_load();
-    settings_load();
     tm_defer(true);                 // boot lines: one SD write per log
     t_boot0 = 0;
     crash_stage = "boot";

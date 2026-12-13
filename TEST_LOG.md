@@ -1992,3 +1992,18 @@ Measured (v150i, DEV + IPROF a9lib, window = DSi measure window):
   ROM end (open bus); the translated load misses every iteration (GBA_XL_MISSAT).
 - I-cache line use (a9sim A9SIM_ILINE, words executed per fetched 8-word line): tier 5.83 (73 %), arena
   6.17 (77 %), C code 5.31 (66 %). Hot/cold layout of emitted code: at most ~25 % fewer translated I-fills.
+
+### v151a-f (2026-12-13)
+
+| Build | Change | Mac est | DSi mean | EXACT |
+|---|---|---|---|---|
+| v151a | GBA IWRAM in NWRAM (split page marks) | -0.90 % | 37.73 (+0.69 %) | 59/59 |
+| v151b | native Game Pak WS1/WS2 loads (xl_io.s filter) | -1.66 % | 38.52 (+6.22 %) | 59/59 |
+| v151c-e | get_block page check; chain-loop tests; fast mode removed | -2.2 % | 39.23 (+1.95 %) | 59/59 |
+| v151f | interpreter events: brk only for outer-pass work | +0.65 % | rejected | - |
+
+Xploder 5.8 -> 24.3 fps (Mac predicted 4.2x). Fast mode is removed (owner's decision): menu, governor,
+per-line hook, settings key, probe flags; autorun FAST ON/OFF and GOV are ignored.
+a9sim: odsi_crc32 runs natively (the end-of-run state CRC was in the window, up to 8 % of est).
+Near-60 ROMs: 25-35 % of their time is idle-wait machinery (PLAN P4b); next: wake-event predictor.
+ITCM: the emitted stubs sit at the ITCM end (~0xBC B free); +0x144 B pushed them to main RAM (+7 % est).

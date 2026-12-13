@@ -359,78 +359,6 @@ GBA_NWS(gba_timer_advance) __attribute__((noinline)) void gba_timer_advance(gba_
     if (ov) g->epoch++;
 }
 
-// Fast mode (settings; g->fast_stall set by the frontend governor): after a
-// line (gba_fast_all; else visible lines only) the CPU stands still for
-// fast_stall cycles (as in a DMA), time goes on. Never in a halt or a DMA, at
-// most one stall per tick span, never while
-// an IRQ is in service (IRQ mode, or a nested handler in System mode: the IRQ
-// stack is below its idle top; a slow handler would overrun the next IRQ:
-// Sword of Mana corrupt CPSR), never while SP is a scratch value.
-u32 gba_fast_inxl;                       // v149a: set by gba_xl_io around its work (see fast_line)
-static u64 gba_fast_base;                // start time of the tick span that got the last stall
-u32 gba_fast_nomask;                     // A/B (probe FASTNOMASK): no IRQ mask while SP is a scratch value
-static u32 gba_fast_debt;                // stall cycles owed (lines in a span that paid already)
-#ifdef GBA_PROBE
-u32 gba_probe_hstall;
-#endif
-u32 gba_fast_sp_top, gba_fast_stalled, gba_fast_all, gba_fast_imask, gba_fast_why[7];   // line ends: halt, IRQ mode, IRQ stack (other / System mode), stalled, stall pending or DMA, scratch SP
-GBA_COLD static void fast_line(gba_t *g)
-{
-    // Not in a halt: the CPU does no work there, and the halt path ticks
-    // outside gba_sync (a stall left pending > next_event wraps the budget).
-    // One stall per tick span: a span of many lines (events skipped) with a
-    // stall per line runs far past the next event; the HBlank DMA of each
-    // later line then runs inside the sync of the one before (DMA nesting
-    // without end, stack overflow: PocketNES 1942/1943 on the DSi). The span
-    // is known by its start time (cycles - tick_pending: the same during one
-    // gba_tick call, a stall adds to both). v148d used "tick_pending == 0":
-    // too strict on the DSi (translated code ticks with cycles pending: mean
-    // CPU share 30 % -> 55 %, Xploder 100 %).
-    // The game uses SP as a scratch register (a loop that ends before the next
-    // IRQ at full speed; NFS Most Wanted: a nested handler pushed to the
-    // scratch value and overwrote the IRQ vector): IRQs masked (CPSR I) until
-    // SP is a RAM address again, and no stall. Here, not in gba_run: no cost
-    // in the hot loop (the governor keeps fast_stall >= 1, so this runs).
-    // v149a: not inside the translator's I/O helper (a sync from a native run): a stall
-    // moves the clock while the run's budget does not see it; a native poll loop then
-    // passes a line per loop pass and never leaves for its IRQ (Batman Begins, Digimon
-    // Battle Spirit 2: ~16,700 frames in one run, ~1,000 fps, no IRQ delivered).
-    if (gba_fast_inxl) return;
-    u32 usp = g->r[13];
-    bool scratch = usp - 0x03000000u >= 0x8000u && usp - 0x02000000u >= 0x40000u;
-    if (scratch && !gba_fast_nomask && !gba_fast_imask && !(g->cpsr & F_I) && (g->cpsr & 0x1F) != 0x12) { g->cpsr |= F_I; gba_fast_imask = 1; }
-    else if (!scratch && gba_fast_imask) { gba_fast_imask = 0; g->cpsr &= ~F_I; g->brk = 1; }   // brk: gba_run checks for an IRQ
-    if (g->halted) { gba_fast_why[0]++; return; }
-    u64 base = g->cycles - g->tick_pending;
-    if (g->in_dma) { gba_fast_why[5]++; return; }
-    if (!gba_fast_all && g->vcount - 1u >= 160u) return;
-    // In an IRQ handler (IRQ mode, or the IRQ stack below its idle top: a
-    // nested handler): no stall, handlers must not pile up (a capped stall
-    // in handlers: small gain, crashes at some values; Mac 2026-12-11).
-    u32 sp = g->bank_r13[2];
-    if (sp > gba_fast_sp_top && (g->cpsr & 0x1F) != 0x12) gba_fast_sp_top = sp;
-    if ((g->cpsr & 0x1F) == 0x12 || sp < gba_fast_sp_top) {
-        gba_fast_why[(g->cpsr & 0x1F) == 0x12 ? 1 : 2 + ((g->cpsr & 0x1F) == 0x1F)]++;
-#ifdef GBA_PROBE                                         // Mac test: stall in System-mode handlers too
-        if (!(gba_probe_hstall && (g->cpsr & 0x1F) == 0x1F && !scratch))
-#endif
-        return;
-    }
-    if (scratch) { gba_fast_why[6]++; return; }
-    // Stall debt: each line owes fast_stall; a span pays at most one line's
-    // worth (< CYC_LINE: its tick crosses at most one line end, so the sync
-    // loop pays the rest line by line, never as one long span).
-    u32 d = gba_fast_debt + g->fast_stall;
-    gba_fast_debt = d < 8 * CYC_LINE ? d : 8 * CYC_LINE;
-    if (base == gba_fast_base) { gba_fast_why[5]++; return; }     // this span paid already
-    u32 st = gba_fast_debt < CYC_LINE - 1 ? gba_fast_debt : CYC_LINE - 1;
-    gba_fast_debt -= st;
-    gba_fast_why[4]++;
-    gba_fast_base = base;
-    g->cycles += st;
-    g->tick_pending += st;
-    gba_fast_stalled += st;
-}
 
 u32 gba_hb_visonly GBA_DTCMB;                      // A/B (probe env HBVISONLY): HBlank DMA in lines 0-159 only (before v149b)
 GBA_HOT void gba_tick(gba_t *g, u32 cyc)
@@ -463,7 +391,6 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
         *stat &= ~2;
         g->vcount = g->vcount + 1 == LINES ? 0 : g->vcount + 1;    // (no '%': no divide instruction)
         IO16(g, 0x006) = (u16)g->vcount;
-        if (__builtin_expect(g->fast_stall, 0)) fast_line(g);
         if (g->on_poll && (g->vcount & 31) == 0)
             g->on_poll(g->ctx);
         if (g->vcount == 160) {

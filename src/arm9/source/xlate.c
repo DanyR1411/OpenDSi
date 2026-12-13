@@ -756,7 +756,6 @@ u32 gba_xlnodmawr;                      // A/B XLNODMAWR: native DMA starts into
 #else
 #define gba_xlnodmawr 0
 #endif
-extern u32 gba_fast_inxl;               // v149a: inside the I/O helper of a native run (gba_mem.c fast_line: no stall)
 #ifdef ODSI_DEV
 static u32 xl_dmr[8];                                // v148v DEV: DMA start refusals: 0 no enable 1 was on 2 timing/IRQ 3 dest 4 src 5 count 6 budget
 #endif
@@ -1029,9 +1028,7 @@ GBA_NWS(gba_xl_io) __attribute__((used, noinline, target("arm"), optimize("O2"))
 #ifdef ODSI_DEV
     u32 xio_t0 = cpuGetTiming();
 #endif
-    gba_fast_inxl = 1;
     u64 r = xl_io_do(g, a, saved, site);
-    gba_fast_inxl = 0;
 #ifdef ODSI_DEV
     xio_ticks += cpuGetTiming() - xio_t0; xio_calls++;
     if (r) { jita_stats.io_hit++; iom_note(a, site, 1); } else { jita_stats.io_miss++; iom_note(a, site, 0); }

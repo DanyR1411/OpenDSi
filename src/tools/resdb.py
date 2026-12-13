@@ -88,18 +88,19 @@ def rom(s):
 def targets(ver=None):
     c = db()
     q = "select id, ver from runs where mode='{}' and list='all59'" + (f" and ver='{ver}'" if ver else '') + ' order by id desc limit 1'
-    fr = c.execute(q.format('fast')).fetchone(); er = c.execute(q.format('ex')).fetchone()
-    if not fr or not er: print('need an all59 ex + fast run'); return
+    er = c.execute(q.format('ex')).fetchone()   # exact only (fast mode removed 2026-12-13)
+    if not er: print('need an all59 ex run'); return
+    fr = er
     slow = c.execute('select name, fps from rom where run=? and fps < 59.8 and played not like "utility%" and played not like "menu%"', (fr[0],)).fetchall()
     tot = dict.fromkeys(CATS, 0.0)
-    print(f'fast < 60 ({fr[1]}): {len(slow)} ROMs; exact profile shares, weighted by the fps gap to 60:')
+    print(f'exact < 60 ({fr[1]}): {len(slow)} ROMs; exact profile shares, weighted by the fps gap to 60:')
     for name, fps in sorted(slow, key=lambda x: x[1]):
         p = c.execute('select ' + ','.join(CATS) + ' from prof where run=? and name=?', (er[0], name)).fetchone()
         if not p: continue
         gap = (59.8 - fps) / 59.8
         for k, v in zip(CATS, p): tot[k] += v * gap
         nf = c.execute('select native_fps, status, measured from games where name=?', (name,)).fetchone()
-        print(f'  {short(name):28s} pic {(nf[2] or "?") if nf else "?":>3s} fast {fps:5.1f} | ' + ' '.join(f'{k} {v:4.1f}' for k, v in zip(CATS, p)))
+        print(f'  {short(name):28s} pic {(nf[2] or "?") if nf else "?":>3s} ex {fps:5.1f} | ' + ' '.join(f'{k} {v:4.1f}' for k, v in zip(CATS, p)))
     s = sum(tot.values()) or 1
     print('weighted impact: ' + ', '.join(f'{k} {100 * v / s:.0f}%' for k, v in sorted(tot.items(), key=lambda x: -x[1])))
 

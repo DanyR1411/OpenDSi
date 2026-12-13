@@ -15,6 +15,7 @@ static void lnlog_hbpal(gba_t *g, bool pre);
 #define GBA_SMALL
 #endif
 
+u32 gba_evdma_old;                      // A/B EVDMAOLD: DMA addresses / counts, SOUNDCNT_L, bias clear the cache (before v151r)
 u32 gba_evcache_wide GBA_DTCMB;                   // A/B: every I/O write clears the next-event cache (old)
 
 // The large memories are allocated once and reused for every run: repeated
@@ -855,8 +856,14 @@ GBA_NWS(io_write16) GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
 {
     // Next event: recompute when an input changes (DISPSTAT, sound, FIFO
     // A/B, DMA, timers). Other registers do not move it (EVCHECK test).
-    if (off == 0x04 || (off >= 0x80 && off < 0x90) || (off >= 0xA0 && off < 0xA8) ||
-        (off >= 0xB0 && off < 0xE0) || (off >= 0x100 && off < 0x110) || gba_evcache_wide) {
+    // v151r: of DMA only the controls (0xBA + 12 n; event_dist_full reads dma_dst as latched at the
+    // enable edge, not SAD / DAD / count), of sound only SOUNDCNT_H / X (0x82, 0x84; not 0x80 PSG
+    // volume, 0x88 bias): HBlank code rewrites DMA addresses (DBZ Taiketsu 524 recomputes per frame).
+    u32 ob = off & 0x3FE;
+    bool dmac = ob >= 0xB0 && ob < 0xE0 && (gba_evdma_old || (ob - 0xBA) % 12 == 0);
+    bool sndc = ob >= 0x80 && ob < 0x90 && (gba_evdma_old || ob == 0x82 || ob == 0x84);
+    if (off == 0x04 || sndc || (off >= 0xA0 && off < 0xA8) ||
+        dmac || (off >= 0x100 && off < 0x110) || gba_evcache_wide) {
         // TM2/TM3: the next event uses their counters and controls, not the
         // reload, and skips stopped ones (a stopped timer also ends a cascade
         // chain): a reload write, or a control write that leaves the timer

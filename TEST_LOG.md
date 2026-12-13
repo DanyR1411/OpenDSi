@@ -2055,3 +2055,22 @@ DSi v151k full: 59/59 EXACT, 43.29 fps (+1.9 %), 11 at 60, median 36.3; main = v
 Median band (ROMs 23-37): 5 of 15 run HBlank IRQs (~230 per frame: Justice League, Van Helsing, Contra,
 Jimmy Neutron, Prehistorik Man): per IRQ ~1.4 CPSR exits + 0.7 ARM dynamic exits through the dispatcher;
 Justice League xlate_enter + get_block 19 % of est (get_block: atab D-miss on 25 % of its cost).
+
+### v151p-s (2026-12-13): IRQ round trips, event cache
+
+DEV top exit pcs (Justice League, 69 k HBlank IRQs per 300 frames): per IRQ 3 dispatcher round trips:
+CPSR exit into the handler, CPSR exit at the handler's MSR (mode switch), ARM dynamic exit to 0x138.
+v151p: MSR CPSR in a block calls xl_msr_go; no T change and no IRQ takeable: registers and flags back
+from g, sequential link to pc + 4. Sim -0.93 %; DSi full 59/59 EXACT, 44.36 fps (+2.5 %), median 37.7,
+12 at 60; Contra 39.4 -> 43.4. main = v151p.
+v151q (rejected): BIOS IRQ return (0x138) inside the xlate_enter chain. The handler's I/O syncs set brk
+(gba_run clears it at its loop top after its checks: the same checks needed). Taken on ~all returns, but
+-0.28 % only (gba_run -7 M est, xlate_enter +10 M, get_block +3 M: the interrupted pc is usually inside a
+block); with jit_resume's xl_want filter +1.02 % (a second xl_want call per return counts twice).
+v151r: io_write16 clears the next-event cache only for DMA controls (0xBA + 12 n) and SOUNDCNT_H / X, not
+DMA addresses / counts, SOUNDCNT_L, bias (event_dist_full reads dma_dst latched at enable). DBZ
+Taiketsu: 524 recomputes per frame. Sim -0.18 % (instructions -0.68 %; the rest is I-cache layout).
+v151s (rejected): known m4a mixer pc instead of the IWRAM word test: no change (m4a_o is 0 there).
+Calls per frame (a9sim, Jimmy Neutron): xlate_enter 361 x 428 instructions (~4 chain steps per call,
+~100 instructions per step), get_block 908 x 89 (RAM page checks ~35), event_dist_full 327 x 252,
+gba_tick 501 x 182, bios_irq_fast 616 x 103.

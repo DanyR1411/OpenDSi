@@ -225,7 +225,7 @@ GBA_COLD __attribute__((noinline)) static void dma_held_run(gba_t *g)
     }
 }
 
-__attribute__((noinline)) static void dma_trigger(gba_t *g, int timing)   // v149c: not inlined (ITCM room for the stubs)
+GBA_HOTREL static void dma_trigger(gba_t *g, int timing)   // v149c: not inlined; v151n: release ITCM (a9lib 1.1 % est in main RAM)
 {
     // v149b: during a running DMA (its time ticks inside it) a channel starts at once only
     // if it has a higher priority (lower number) than every running channel; a running or

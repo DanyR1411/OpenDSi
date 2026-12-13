@@ -612,7 +612,7 @@ static u32 xl_sink GBA_DTCMB;                      // loads read it, stores writ
 // Cycles not yet ticked before the current instruction: the interpreter's
 // pending ones, the blocks already run (g->xl_used), the running block's
 // counts (r10) and the counts its miss exit would add (not yet flushed).
-GBA_NWS(xl_pending) __attribute__((target("arm"), optimize("O2"))) static u32 xl_pending(const gba_t *g, const u32 *saved, const u32 *site)
+GBA_HOTREL __attribute__((optimize("O2"))) static u32 xl_pending(   /* v151n: release ITCM (was NWRAM) */const gba_t *g, const u32 *saved, const u32 *site)
 {
     u32 r10 = saved[9], p = (r10 & 0xFFFF) + (r10 >> 16), b = site[0];
     if ((b & 0xFF000000u) != 0xEA000000u) return ~0u;
@@ -4675,7 +4675,7 @@ GBA_NWS(xl_link) __attribute__((noinline)) static void xl_link(ablock_t *b, u32 
 // v68: a block left with CPSR changed (next pc tagged with bit 0; it set brk):
 // the new state, and true when an IRQ can be taken now (the chain stops; the
 // interpreter's outer loop takes it, as after an interpreted CPSR write).
-GBA_NWS(xl_cpsr_changed) __attribute__((noinline)) static bool xl_cpsr_changed(gba_t *g, u32 *t)
+GBA_HOTREL static bool xl_cpsr_changed(   /* v151n: release ITCM (was NWRAM) */gba_t *g, u32 *t)
 {
     g->brk = 1;                                             // as the interpreter's BX / MSR: leave its inner loop
     *t = (g->cpsr >> 5) & 1;

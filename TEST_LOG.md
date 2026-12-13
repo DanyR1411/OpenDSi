@@ -2040,3 +2040,18 @@ the table: sim -1.57 % mean, 41 better; THPS3 / Mario Kart +5 % (more tier moves
 v151l (rejected): the same for dtab_a (ARM dynamic exits; 1942 53 k collisions / 300 frames): +0.44 % est
 without the tier rule, +0.50 % with it.
 DSi v151j full: 59/59 EXACT, 42.49 fps (v151i 42.54), 8 at 60; main = v151j.
+
+### v151m-o (2026-12-13): I-cache footprint, ITCM placement
+
+a9sim A9SIM_IFOOT: code touched per frame is 2.4 k-9 k I-lines (75-290 KB; the I-cache holds 256): each
+line is filled about twice per frame. Tier lines are 74 % used (5.9 of 8 words): cold stubs are not the
+waste; the long tail is (MMZ4: top 64 lines = 59 % of tier instructions, 4096 lines for 95 %).
+v151m (rejected): tier_room scans a list of tier blocks: +0.12 %.
+v151n: dma_trigger (main RAM), xl_pending, xl_cpsr_changed, odsi_xl_io (NWRAM) to ITCM (release, +600 B,
+1284 B left): sim -1.44 % mean, 52 better; DSi quick 14/14 EXACT, +1.78 %.
+v151o (rejected): hb_dist out of ITCM (profile 0.01 %, but it was inlined: the profile hid its cost) +
+gba_read32 out + ln_build_old in: +8.7 %.
+DSi v151k full: 59/59 EXACT, 43.29 fps (+1.9 %), 11 at 60, median 36.3; main = v151k.
+Median band (ROMs 23-37): 5 of 15 run HBlank IRQs (~230 per frame: Justice League, Van Helsing, Contra,
+Jimmy Neutron, Prehistorik Man): per IRQ ~1.4 CPSR exits + 0.7 ARM dynamic exits through the dispatcher;
+Justice League xlate_enter + get_block 19 % of est (get_block: atab D-miss on 25 % of its cost).

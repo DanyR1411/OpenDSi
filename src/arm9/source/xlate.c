@@ -2578,23 +2578,31 @@ static void exit_link(u32 t)
 // sites miss the one-entry inline cache: Lazarus 906,302 re-links per bench).
 // Entry: Thumb target pc, its linked entry. xlate_enter fills it; every
 // eviction (slots_evict) and arena_reset clears what it removes.
-static u32 dtab[2 * 256] GBA_NWB __attribute__((aligned(32)));     // v150g: NWRAM
+#define DT_N 1024                       // v151k: entries (was 256: capacity misses, > 256 hot return targets)
+static u32 dtab[2 * DT_N] GBA_NWB __attribute__((aligned(32)));     // v150g: NWRAM
 // v123: empty entries hold pc 1 (never a Thumb r11: bit 0 clear); 0 is a real target (bx to 0).
-static void dtab_clear(void) { for (u32 i = 0; i < 256; i++) { dtab[2 * i] = 1; dtab[2 * i + 1] = 0; } }
+static void dtab_clear(void) { for (u32 i = 0; i < DT_N; i++) { dtab[2 * i] = 1; dtab[2 * i + 1] = 0; } }
 // v148u: own table for the ARM->Thumb cross-state link (filled after its misses, read only by it).
 // Sharing dtab with the Thumb dynamic exits crashed (lazarus frame 16, IRQ stack); see TEST_LOG v148u.
 static u32 dtab_x[2 * 256] __attribute__((aligned(32)));
 static void dtab_x_clear(void) { for (u32 i = 0; i < 256; i++) { dtab_x[2 * i] = 1; dtab_x[2 * i + 1] = 0; } }
 static inline void dtab_x_put(u32 pc, const u32 *lent) { u32 *e = &dtab_x[(pc >> 1) & 0x1FE]; e[0] = pc; e[1] = (u32)(uintptr_t)lent; }
-static inline void dtab_put(u32 pc, const u32 *lent) { u32 *e = &dtab[(pc >> 1) & 0x1FE]; e[0] = pc; e[1] = (u32)(uintptr_t)lent; }
+// v151k: 1024 entries, index ((pc ^ pc >> 11) >> 1) & 1023 (was 256, (pc >> 2) & 255: DEV a9lib: 98 % of
+// the dispatcher's dynamic relinks found another pc there, Spiderman 3 34 k / 300 frames).
+u32 gba_xldtold;                        // A/B XLDTOLD: the old index (256 entries used; emitted code and dtab_put)
+static inline u32 dtab_ix(u32 pc) { return gba_xldtold ? (pc >> 1) & 0x1FE : (((pc ^ (pc >> 11)) >> 1) & 0x3FF) * 2; }
+static inline void dtab_put(u32 pc, const u32 *lent) { u32 *e = &dtab[dtab_ix(pc)]; e[0] = pc; e[1] = (u32)(uintptr_t)lent; }
 // v100: the same for ARM dynamic exits (atx_dyn: BX, MOV pc, LDR pc to ARM
 // code): target pc -> the ARM block's linked entry (budget, due, source
 // pages). 1942's bytecode engine (IWRAM: ldrpl pc, [r10, r0, lsl #2] per
 // opcode) went through xlate_enter on every opcode: dispatcher 51 % of DSi
 // time. Empty entry: pc 1 (never an ARM target). xlate_enter fills it after
 // an ARM dynamic exit (xl_slot = 2); evictions and arena_reset clear it.
+// v151l (rejected): 1024 entries with a hashed index, with or without the v151k tier rule: a9lib +0.44 /
+// +0.50 % est (1942 -0.7 %; the bigger table costs more fills than the 53 k refills per 300 frames save).
 static u32 dtab_a[2 * 256] GBA_NWB __attribute__((aligned(32)));   // v150g: NWRAM
-static inline void dtab_a_put(u32 pc, const u32 *lent) { u32 *e = &dtab_a[2 * ((pc >> 2) & 255)]; e[0] = pc; e[1] = (u32)(uintptr_t)lent; }
+static inline u32 dtab_a_ix(u32 pc) { return 2 * ((pc >> 2) & 255); }
+static inline void dtab_a_put(u32 pc, const u32 *lent) { u32 *e = &dtab_a[dtab_a_ix(pc)]; e[0] = pc; e[1] = (u32)(uintptr_t)lent; }
 static void dtab_a_clear(void) { for (u32 i = 0; i < 256; i++) { dtab_a[2 * i] = 1; dtab_a[2 * i + 1] = 0; } }
 static void exit_dyn(void)
 {
@@ -2619,8 +2627,15 @@ static void exit_dyn(void)
         // instruction); r0 lent through the stack (DTCM).
         E(0xE52D0004);                           // str r0, [sp, #-4]!
         ldr_const(0xE, 0, (u32)(uintptr_t)dtab); // ldr r0, =dtab
-        E(0xE20BEFFF);                           // and lr, r11, #0x3FC     (index (pc >> 2) & 255, x4)
-        E(0xE080008E);                           // add r0, r0, lr, lsl #1  (8-byte entries)
+        if (!gba_xldtold) {                      // v151k: ((pc ^ pc >> 11) >> 1) & 1023, x8
+            E(0xE02BE5AB);                       // eor lr, r11, r11, lsr #11
+            E(0xE1A0EA8E);                       // mov lr, lr, lsl #21
+            E(0xE1A0EB2E);                       // mov lr, lr, lsr #22
+            E(0xE080018E);                       // add r0, r0, lr, lsl #3
+        } else {
+            E(0xE20BEFFF);                       // and lr, r11, #0x3FC     (index (pc >> 2) & 255, x4)
+            E(0xE080008E);                       // add r0, r0, lr, lsl #1  (8-byte entries)
+        }
         E(0xE590E000);                           // ldr lr, [r0]            (entry pc)
         E(0xE04EE00B);                           // sub lr, lr, r11
         E(0xE16FEF1E);                           // clz lr, lr
@@ -4646,7 +4661,13 @@ GBA_NWS(xl_link) __attribute__((noinline)) static void xl_link(ablock_t *b, u32 
     } else if (!link_pcw || t) {                            // dynamic slot: Thumb targets only
         bool fresh = *link_slot == (u32)(uintptr_t)tx_exit;   // not in the list yet
         *link_slot = (u32)(uintptr_t)lent;
-        if (link_pcw) { *link_pcw = pc; dtab_put(pc, b->lent); }   // dynamic: the site's cache and the shared table
+        if (link_pcw) {                                     // dynamic: the site's cache and the shared table
+            *link_pcw = pc;
+            // v151k: the shared table only for blocks that will not move (tier, SMC): entries
+            // count tier hits only through the dispatcher (a 1024-entry table kept hot code in
+            // the arena: Spiderman 3 arena +88 M est, tier -42 M).
+            if (gba_xldtold || b->itcm || b->smc || !gba_xltier || !tier_base) dtab_put(pc, b->lent);
+        }
         slot_note(link_slot, (u32)(uintptr_t)lent, fresh);
     }
 }
@@ -4759,9 +4780,10 @@ static inline __attribute__((always_inline)) ablock_t *afind(u32 key)
 static void slots_evict(const u32 *lo, const u32 *hi)
 {
     if (xg) gba_bus_fix(xg);                                 // v109: before the code of a pending bus_site goes
-    for (u32 i = 0; i < 256; i++) {                                 // shared dynamic-exit table: entries into the range go
+    for (u32 i = 0; i < DT_N; i++) {                                // shared dynamic-exit table: entries into the range go
         const u32 *t = (const u32 *)(uintptr_t)dtab[2 * i + 1];
         if (t >= lo && t < hi) { dtab[2 * i] = 1; dtab[2 * i + 1] = 0; }
+        if (i >= 256) continue;
         const u32 *ta = (const u32 *)(uintptr_t)dtab_a[2 * i + 1];
         if (ta >= lo && ta < hi) { dtab_a[2 * i] = 1; dtab_a[2 * i + 1] = 0; }
         if (!gba_xlnoxlink) {                                       // release: links off (compiled out)
@@ -4906,7 +4928,7 @@ void jita_ring_dump(void)
     }
 }
 #endif
-static u32 lk_n[6];
+static u32 lk_n[9];
 static u32 rk_n[8], rk_pc[32], rk_c[32];                         // DEV: run exits by kind (GBA_JITA_RUNK) and top exit pcs of slot-less runs                                              // DEV: slot exits: no target entry, list full, ARM dyn, dyn new, dyn retarget, static
 #endif
 // Translate a hot ring block again into the NWRAM tier (same code). Failure
@@ -5304,7 +5326,12 @@ __attribute__((noinline, cold)) static void xl_dyn_fill(gba_t *g, u32 pc, u32 t,
 #ifndef ODSI_RNOTDEF
         && !(dyn == 6 && gba_xltier && tier_base && !b->itcm && !b->smc && !gba_xlxtall)   // v149n: as dtab_x
 #endif
-       ) dtab_a_put(pc, b->lent);
+       ) {
+#ifdef ODSI_DEV
+        { u32 dp = dtab_a[dtab_a_ix(pc)]; lk_n[dp == 1 ? 6 : dp == pc ? 7 : 8] += 0x10000; }   // DEV: dtab_a state (high half)
+#endif
+        dtab_a_put(pc, b->lent);
+    }
     else if (dyn == 4 && t && !gba_xlnoxlink && !gba_xlnofill4
 #ifndef ODSI_RNOTDEF
              && !(gba_xltier && tier_base && !b->itcm && !b->smc && !gba_xlxtall)   // v149n: as v126: only a block that
@@ -5464,7 +5491,8 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             if (!b->lent) lk_n[0]++;
             else if (nslots >= XL_SLOTS && !slot_nfree) lk_n[1]++;
             else if (link_pcw && !t) lk_n[2]++;
-            else if (link_pcw) { if (*link_slot == (u32)(uintptr_t)tx_exit) lk_n[3]++; else lk_n[4]++; }   // dynamic: new / retarget
+            else if (link_pcw) { if (*link_slot == (u32)(uintptr_t)tx_exit) lk_n[3]++; else lk_n[4]++;   // dynamic: new / retarget
+                u32 dp = dtab[dtab_ix(pc)]; lk_n[dp == 1 ? 6 : dp == pc ? 7 : 8]++; }   // DEV: dtab entry empty / same pc / other pc
             else lk_n[5]++;                                       // static slot linked
         }
 #endif
@@ -5814,6 +5842,7 @@ void jita_log(void)
     TRAPLOG("GBA_JITA_RUNK", "none=%lu cpsr=%lu arm_dyn=%lu arm_slot=%lu t_dyn=%lu t_static=%lu n0=%lu miss=%lu", (unsigned long)rk_n[0], (unsigned long)rk_n[1],
             (unsigned long)rk_n[2], (unsigned long)rk_n[3], (unsigned long)rk_n[4], (unsigned long)rk_n[5], (unsigned long)rk_n[6], (unsigned long)rk_n[7]);
     for (int i = 0; i < 32; i++) if (rk_c[i] * 100 > rk_n[0] + rk_n[7] && rk_c[i]) TRAPLOG("GBA_JITA_RUNPC", "pc=%08lx n=%lu (bit31: miss)", (unsigned long)rk_pc[i], (unsigned long)rk_c[i]);
+    TRAPLOG("GBA_JITA_DTAB", "empty=%lu same=%lu other=%lu", (unsigned long)lk_n[6], (unsigned long)lk_n[7], (unsigned long)lk_n[8]);
     TRAPLOG("GBA_JITA_LINK", "no_lent=%lu list_full=%lu dyn_arm=%lu dyn_new=%lu dyn_retarget=%lu static_linked=%lu slots=%lu",
             (unsigned long)lk_n[0], (unsigned long)lk_n[1], (unsigned long)lk_n[2], (unsigned long)lk_n[3], (unsigned long)lk_n[4],
             (unsigned long)lk_n[5], (unsigned long)nslots);

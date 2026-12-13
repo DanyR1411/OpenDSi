@@ -2027,3 +2027,16 @@ chunk: ARM entries are at the block end) stayed; the body was overwritten later.
 tier_room (A/B knob XLEVOLD). a9sim tools added: fatal code dumps, branch trail with sources and lr,
 A9SIM_WATCHW (write watch), A9SIM_TRACE (call log), A9SIM_ENTERW (entries into a range), A9SIM_DUMPAT.
 fastbench.sh: stops when the last ROM's row is in (a crashed ROM has no row; it waited 90 min).
+
+### v151k-l (2026-12-13): dynamic-exit tables
+
+DEV a9lib: 98 % of the dispatcher's Thumb dynamic relinks (returns) found another pc in dtab (256 entries,
+(pc >> 2) & 255): Spiderman 3 34 k / 300 frames, MMZ4 14 k, THPS3 11 k. A hashed index alone: +0.3 % est
+(capacity, not the index). 1024 entries alone: +0.7 % est: hits through the shared table do not count tier
+hits, so hot code stayed in main RAM (Spiderman arena +88 M est, tier -42 M).
+v151k: 1024 entries, index ((pc ^ pc >> 11) >> 1) & 1023, only blocks that will not move (tier, SMC) go in
+the table: sim -1.57 % mean, 41 better; THPS3 / Mario Kart +5 % (more tier moves: ring churn). DSi quick
+(14 ROMs): 14/14 EXACT, +2.2 %; Crash Bandicoot 56.6 -> 61.0 (9 ROMs at 60), Spiderman 3 +6.2 %, CT SF +7.8 %.
+v151l (rejected): the same for dtab_a (ARM dynamic exits; 1942 53 k collisions / 300 frames): +0.44 % est
+without the tier rule, +0.50 % with it.
+DSi v151j full: 59/59 EXACT, 42.49 fps (v151i 42.54), 8 at 60; main = v151j.

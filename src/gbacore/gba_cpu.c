@@ -1777,8 +1777,8 @@ static u32 bios_irq_fast(gba_t *g, u32 *ppc, u32 left)
         u32 *w = (u32 *)(void *)&g->iwram[o];
         w[0] = g->r[0]; w[1] = g->r[1]; w[2] = g->r[2]; w[3] = g->r[3]; w[4] = g->r[12]; w[5] = g->r[14];
         g->mem_writes += 6;
-        gba_rdirty[(GBA_EWRAM_SIZE >> 8) + (o >> 8)] = 0;         // = gba_rmark of the 6 words (1 or 2 pages)
-        gba_rdirty[(GBA_EWRAM_SIZE >> 8) + ((o + 20) >> 8)] = 0;
+        gba_rdirty_iw[o >> 8] = 0;                                 // = gba_rmark of the 6 words (1 or 2 pages)
+        gba_rdirty_iw[(o + 20) >> 8] = 0;
 #ifdef GBA_CACHESIM
         for (u32 i = 0; i < 6; i++) CSIM(start + 4 * i, 1);
 #endif

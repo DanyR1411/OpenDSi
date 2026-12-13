@@ -53,6 +53,7 @@ u32 gba_xlnodisps;                      // A/B XLNODISPS: DISPCNT stores leave n
 u32 gba_xlnoirqd;                       // A/B XLNOIRQD: IE/IF/IME stores through gba_write16 (sync, brk; before v148v)
 u32 gba_xlnodmald;                      // A/B XLNODMALD: DMA count/control loads and DISPCNT stores leave native code (before v148v)
 u32 gba_xlnodmax;                       // A/B XLNODMAX: a DMA start (immediate) leaves native code (before v146c)
+u32 gba_xlnocart;                        // A/B XLNOCART: Game Pak WS1/WS2 (0x0A-0x0D) loads leave native code (before v151b)
 u32 gba_xlnohigh;                        // A/B XLNOHIGH: loads above 0x0FFFFFFF leave native code (before v140)
 u32 gba_xlnoopen;                        // A/B XLNOOPEN: wide SRAM loads and BIOS/unmapped loads leave native code (before v105)
 u32 gba_xlnobuspc;                      // A/B XLNOBUSPC: native slow reads leave g->bus_pc stale (before v103)
@@ -154,6 +155,7 @@ u32 gba_xlm4a = 1;                      // DEV default = release (M4AFAST=1, v14
 #define gba_xlnobuspc 0
 #define gba_xlnoopen 0
 #define gba_xlnohigh 0
+#define gba_xlnocart 0
 #define gba_xlnodmax 0
 #define gba_xlnodmald 0
 #define gba_xlnoirqd 0
@@ -275,7 +277,8 @@ static bool rm_ok GBA_DTCMB;                      // translated stores mark page
 XL_ITCM_SMALL static inline u32 rpage(u32 a) { return (a >> 24) == 2 ? (a & 0x3FFFF) >> 8 : (GBA_EWRAM_SIZE >> 8) + ((a & 0x7FFF) >> 8); }
 XL_ITCM_SMALL static inline u32 rpage_gen(u32 p)
 {
-    if (!gba_rdirty[p]) { gba_rdirty[p] = 1; rpgen[p]++; }
+    u8 *m = gba_rdp(p);
+    if (!*m) { *m = 1; rpgen[p]++; }
     return rpgen[p];
 }
 
@@ -961,6 +964,13 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
             if ((s32)g->jit_dyn_lim >> 16 < (s32)(used + XL_IO_MARGIN)) return 0;
             return xl_io_high(g, a, size, site);
         }
+    } else if (r >= 0x0A && r <= 0x0D && !store && !gba_xlnocart) {
+        // v151b: Game Pak WS1/WS2 loads (WS0 0x08/0x09 has the stub's own path): value
+        // and time as the interpreter's gba_read*: past the ROM end the open-bus value
+        // (address / 2), time t_data of region r as below. Not the EEPROM chip (0x0D of
+        // an EEPROM game: serial state). Xploder Advance: a strlen over 0x0B3Cxxxx (past
+        // its 128 KB ROM) left native code at every byte (99 % interpreted, 5.8 fps).
+        if (r == 0x0D && g->save_type == GBA_SAVE_EEPROM) return 0;
     } else if (r < 5 || r > 7) {
         return 0;
     }
@@ -3604,7 +3614,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
             }
             if (!rom) {                                      // v124: source pages unchanged (as the ARM linked entry)
                 for (u32 k = 0; k < anp; k++) {
-                    ldr_const(0xE, SB, (u32)(uintptr_t)&gba_rdirty[ap0 + k]);
+                    ldr_const(0xE, SB, (u32)(uintptr_t)gba_rdp(ap0 + k));
                     E(0xE5DEE000);                           // ldrb lr, [lr]           (0: written since)
                     E(0xE16FEF1E);                           // clz lr, lr
                     E(0xE1A0E2AE);                           // lsr lr, lr, #5          (1: written)
@@ -4049,7 +4059,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         E(0xE08FF10B);                                   // add pc, pc, r11, lsl #2
         leave_b[nleave++] = cn; E(0);                    // b leave
         for (u32 k = 0; k < anp; k++) {
-            ldr_const(0xE, SB, (u32)(uintptr_t)&gba_rdirty[ap0 + k]);
+            ldr_const(0xE, SB, (u32)(uintptr_t)gba_rdp(ap0 + k));
             E(0xE5DEE000);                               // ldrb lr, [lr]
             E(0xE35E0000);                               // cmp lr, #0       (0: written since)
             leave_b[nleave++] = cn; E(0);                // beq leave

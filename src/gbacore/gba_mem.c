@@ -26,12 +26,22 @@ static u8 *pool_ram, *pool_vram, *pool_sram, *pool_bios, *pool_scratch;
 // malloc before the run changed exact mode by +7 %).
 u32 gba_pool_off[2];                    // RAM pool (multiple of 256), VRAM pool (multiple of 32)
 static u8 *pool_at(u32 size, u32 off) { u8 *p = aligned_alloc(4096, (size + 8191) & ~4095u); return p ? p + off : NULL; }   // size: a multiple of the alignment (C11; macOS checks it)
-u8 *gba_rdirty GBA_DTCMB;               // written-page marks (gba.h), just before EWRAM
+u8 *gba_rdirty GBA_DTCMB, *gba_rdirty_iw GBA_DTCMB;   // written-page marks (gba.h)
+#if defined(ARM9) && defined(__NDS__) && !defined(ODSI_IWMAIN)
+// v151a: GBA IWRAM in DSi NWRAM (cached; a D-cache line fill costs ~25 cycles
+// there, ~80 from main RAM; a9sim 2026-12-13: IWRAM data took 2.4 % of est in
+// main-RAM D-fills). .nwbss: zeroed by nwcode_init, before the first ROM.
+static u8 iwram_nw[GBA_IWRAM_SIZE] GBA_NWB __attribute__((aligned(256)));
+static u8 *pool_marks;
+#define IW_NWRAM 1
+#endif
 
 bool gba_mem_alloc(gba_t *g)
 {
     // Marks, EWRAM, IWRAM in one block: page index = (host - EWRAM) >> 8
-    // (translated stores compute it from the host address).
+    // (translated stores compute it from the host address). v151a (IW_NWRAM):
+    // IWRAM in NWRAM; the marks get their own block that spans
+    // gba_rdirty .. gba_rdirty_iw + 128 (the bytes between are unused).
     if (!pool_ram) pool_ram = pool_at(2048 + GBA_EWRAM_SIZE + GBA_IWRAM_SIZE, gba_pool_off[0] & 0xF00);
     if (!pool_vram)  pool_vram  = pool_at(GBA_VRAM_SIZE, gba_pool_off[1] & 0xFE0);
     if (!pool_sram)  pool_sram  = pool_at(GBA_SRAM_SIZE, 0);
@@ -39,9 +49,18 @@ bool gba_mem_alloc(gba_t *g)
     if (!pool_scratch) pool_scratch = pool_at(GBA_SCRATCH_SIZE, 0);
     if (!pool_ram || !pool_vram || !pool_sram || !pool_bios || !pool_scratch)
         return false;
-    gba_rdirty = pool_ram + 2048 - GBA_RPAGES;
-    memset(gba_rdirty, 0, GBA_RPAGES);
     g->ewram = pool_ram + 2048; g->iwram = g->ewram + GBA_EWRAM_SIZE; g->vram = pool_vram;
+    gba_rdirty = pool_ram + 2048 - GBA_RPAGES;
+#ifdef IW_NWRAM
+    {
+        u32 d = (u32)(iwram_nw - g->ewram) >> 8;           // NWRAM (0x037...) is above main RAM
+        if (!pool_marks) pool_marks = pool_at((d + 128 + 4095) & ~4095u, 0);
+        if (pool_marks) { g->iwram = iwram_nw; gba_rdirty = pool_marks; }
+    }
+#endif
+    gba_rdirty_iw = gba_rdirty + ((u32)(g->iwram - g->ewram) >> 8);
+    memset(gba_rdirty, 0, GBA_EWRAM_SIZE >> 8);
+    memset(gba_rdirty_iw, 0, GBA_IWRAM_SIZE >> 8);
     g->sram = pool_sram; g->bios = pool_bios; g->scratch = pool_scratch;
     memset(g->ewram, 0, GBA_EWRAM_SIZE);
     memset(g->iwram, 0, GBA_IWRAM_SIZE);

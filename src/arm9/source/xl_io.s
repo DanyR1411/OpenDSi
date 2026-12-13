@@ -4,7 +4,7 @@
 @   stack: [sp] = saved CPSR (flags), [sp, #4] = saved r0
 @ Hit: r11 = host address for the block's load/store, return to lr + 4, the
 @ data cost added to r10. Miss: return to lr (the block leaves; the
-@ interpreter runs the instruction). Regions 0, 1 (v123), 4-7, 14 and 15 go to C.
+@ interpreter runs the instruction). Regions 0, 1 (v123), 4-7, 10-15 (v151b: 10-13) go to C.
     .syntax unified
     .section .nwram.text.odsi_xl_io, "ax", %progbits   @ DSi NWRAM (nwcode.c)
     .arm
@@ -16,8 +16,8 @@ odsi_xl_io:
     blo     3f                  @ the filter below sent them to the miss)
     sub     r0, r0, #4
     cmp     r0, #4              @ 4..7 -> lower
-    subhs   r0, r0, #10         @ 14, 15 -> 0, 1
-    cmphs   r0, #2
+    subhs   r0, r0, #6          @ v151b: 10..15 -> 0..5 (Game Pak WS1/WS2 loads, save)
+    cmphs   r0, #6
     bhs     2f
 3:  push    {r1-r12, lr}        @ 13 words: sp 8-byte aligned here
     mov     r0, r12             @ g

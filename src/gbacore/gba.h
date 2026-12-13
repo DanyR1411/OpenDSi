@@ -351,14 +351,23 @@ int gba_save_type_from_tag(const char *tag);   // "FLASH1M_V..." etc. -> GBA_SAV
 // The large memories are separate buffers, so the core struct (registers,
 // I/O, palette, OAM, page table) is small enough for DTCM on the DS.
 bool gba_mem_alloc(gba_t *g);
-// Written-page marks for translated RAM code (one byte per 256 bytes of EWRAM,
-// then IWRAM, which follows EWRAM in one allocation): 0 = written since the
-// translator last looked. Every write to EWRAM/IWRAM clears its page's byte.
+// Written-page marks for translated RAM code (one byte per 256 bytes of EWRAM
+// and of IWRAM): 0 = written since the translator last looked. Every write to
+// EWRAM/IWRAM clears its page's byte. The mark of a host byte h is at
+// gba_rdirty[(h - ewram) >> 8] (translated stores compute it so). v151a: IWRAM
+// can be in DSi NWRAM, far from EWRAM: its marks are at gba_rdirty_iw =
+// gba_rdirty + ((iwram - ewram) >> 8). Page numbers (rpage): EWRAM 0..1023,
+// IWRAM 1024..1151; gba_rdp(p) gives the mark byte of page p.
 #define GBA_RPAGES ((GBA_EWRAM_SIZE + GBA_IWRAM_SIZE) >> 8)
-extern u8 *gba_rdirty;
+extern u8 *gba_rdirty, *gba_rdirty_iw;
+static inline u8 *gba_rdp(u32 p)
+{
+    return p < (GBA_EWRAM_SIZE >> 8) ? gba_rdirty + p : gba_rdirty_iw + (p - (GBA_EWRAM_SIZE >> 8));
+}
 static inline void gba_rmark(u32 a)            // a: GBA address in region 2 or 3
 {
-    gba_rdirty[(a >> 24) == 2 ? (a & 0x3FFFF) >> 8 : (GBA_EWRAM_SIZE >> 8) + ((a & 0x7FFF) >> 8)] = 0;
+    if ((a >> 24) == 2) gba_rdirty[(a & 0x3FFFF) >> 8] = 0;
+    else gba_rdirty_iw[(a & 0x7FFF) >> 8] = 0;
 }
 static inline void gba_rmark_host(const u8 *ewram, const u8 *h, u32 bytes)   // host span inside EWRAM/IWRAM
 {

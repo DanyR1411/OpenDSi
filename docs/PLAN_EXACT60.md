@@ -152,6 +152,26 @@ Each step behind a knob in one binary, exact in a9lib before the DSi.
 Target: dispatcher + loop + event cost per GI near 0 -> HC/I near
 1.62 x (translated code + stubs) = ~30-40 before P3, ~20 after P3.
 
+### P4a. Dispatcher data (2026-12-13, v151b, a9lib, median ROM per frame)
+
+| Item | Value |
+|---|---|
+| `xlate_enter` calls | ~280; ~340 ARM9 instructions per call (without `get_block`) |
+| `get_block` calls | ~830; ~57 instructions per call; 45 % of them in the RAM-block page check (lines 5201-5211) |
+| Dispatcher share of est | `xlate_enter` 4.4 % + `get_block` 3.3 % + `gba_run` 1.8 % + `jit_resume` 1.0 % = 10.5 % |
+| Chain loop hot parts | entry checks (region, m4a, get_block call) 19 %; budget (lim) 14 %; after the run (exit kind, links) 12 % |
+| Interpreted guest instructions | 3.4 % of all (Xploder fixed in v151b) |
+| Budget ends per call | 40 % (an event is due: C is needed for it, P2.1 ~1.5 %) |
+
+Target of the assembly chain loop: ~110 -> ~30 instructions per run, get_block
+57 -> ~30 (precomputed page-mark pointers in the block): about -4.5 % est.
+The C loop stays as the slow path (translate, events, IRQ, careful, m4a,
+DEV). Exactness: the loop must keep every side effect of the C loop per run
+(tn/tx, xl_lo/xl_hi, pf_live, xl_used, phase, tier hits, links, dyn fills).
+Model note: a9sim runs odsi_crc32 natively since 2026-12-13 (the end-of-run
+state CRC was inside the window: up to 8 % of est on fast ROMs, not in DSi fps).
+Compare new builds only with a9lib runs made after this change.
+
 ### P5. Last mile
 
 | ID | Item | Basis |

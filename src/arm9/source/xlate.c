@@ -5205,10 +5205,20 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 #endif
         u32 maxb, pc0 = key & ~(1u | XL_CAREFUL);
         u32 nw = (b->nsrc + ((key & 2) ? 2 : 0) + 3) / 4, d = 0;
-        u32 *gw = b->src + nw, p0 = rpage(pc0), np = rpage(pc0 + b->nsrc - 1) - p0 + 1;
-        bool wg = rm_ok && !gba_xlnowg && np <= 3, same = wg;
-        if (wg)
-            for (u32 k = 0; k < np; k++) if (rpage_gen(p0 + k) != gw[k]) same = false;
+        // v151c: the marks and generations of the block's pages from one base each (was
+        // rpage + gba_rdp per page). A span past the region end (mirror wrap): no page check.
+        bool ew = (pc0 >> 24) == 2;
+        u32 rmask = ew ? 0x3FFFFu : 0x7FFFu, o0 = pc0 & rmask, o1 = o0 + b->nsrc - 1;
+        u32 *gw = b->src + nw, p0 = (ew ? 0 : (GBA_EWRAM_SIZE >> 8)) + (o0 >> 8), np = (o1 >> 8) - (o0 >> 8) + 1;
+        bool wg = rm_ok && !gba_xlnowg && np <= 3 && o1 <= rmask, same = wg;
+        if (wg) {
+            u8 *mk = (ew ? gba_rdirty : gba_rdirty_iw) + (o0 >> 8);
+            u32 *gn = rpgen + p0;
+            for (u32 k = 0; k < np; k++) {
+                if (!mk[k]) { mk[k] = 1; gn[k]++; }
+                if (gn[k] != gw[k]) same = false;
+            }
+        }
         if (same && !gba_xlwgcheck) return b;                    // no page written since: unchanged
 #ifdef ODSI_DEV
         smc_full++; smc_words += nw; if (!wg) smc_nowg++;        // full source compare (cost: nw words, both copies)

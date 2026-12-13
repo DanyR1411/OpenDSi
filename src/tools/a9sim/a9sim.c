@@ -571,6 +571,14 @@ static void h_opendir(void) { char p[1100]; hostpath(arg(0), p, sizeof p); sim_f
 static void h_vblank(void) { frames++; }
 static void h_timing(void) { ret_val((u32)BUS_TICKS()); }       // cpuGetTiming: bus ticks
 static void h_tm_ms(void) { ret_val((u32)(C.icount / 134000)); }
+// odsi_crc32 natively (2026-12-13): the end-of-run state CRC (~420 KB, bytewise) fell inside the
+// bench window (up to 8 % of est on fast ROMs; the DSi fps excludes it: frame timestamps).
+static void h_crc32(void)
+{
+    u32 crc = ~arg(0), b = arg(1), n = arg(2);
+    for (u32 i = 0; i < n; i++) { crc ^= mem_r8(b + i); for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & -(crc & 1)); }
+    ret_val(~crc);
+}
 static void h_stop(void) { stop_now = true; exit_code = (int)arg(0); }
 static void h_autorun(void) { ret_trap = C.r[14] & ~1u; }       // runs on (pass-through); stop at its return
 static bool probe_seen;
@@ -622,7 +630,7 @@ static const hle_t hle_list[] = {
     { "net_pause", h_ret0, 0 }, { "net_resume", h_ret0, 0 }, { "net_poll", h_ret0, 0 }, { "net_alive", h_ret0, 0 },
     { "net_shutdown", h_ret0, 0 }, { "net_set_quiet", h_ret0, 0 }, { "net_status", h_ret0, 0 }, { "net_reinit", h_ret0, 0 },
     { "net_retry", h_ret0, 0 }, { "net_reboot", h_stop, 0 }, { "net_close", h_ret0, 0 },
-    { "fifoSendValue32", h_ret1, 0 }, { "fifoSendAddress", h_ret1, 0 }, { "fifoSendDatamsg", h_ret1, 0 },
+    { "odsi_crc32", h_crc32, 0 }, { "fifoSendValue32", h_ret1, 0 }, { "fifoSendAddress", h_ret1, 0 }, { "fifoSendDatamsg", h_ret1, 0 },
     { "fifoCheckValue32", h_ret0, 0 }, { "fifoCheckDatamsg", h_ret0, 0 }, { "fifoCheckAddress", h_ret0, 0 },
     { "fifoGetValue32", h_ret0, 0 }, { "fifoMutexAcquire", h_ret0, 0 }, { "fifoMutexRelease", h_ret0, 0 },
     { "swiWaitForVBlank", h_vblank, 0 }, { "swiIntrWait", h_vblank, 0 },

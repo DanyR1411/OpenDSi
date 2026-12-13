@@ -761,6 +761,8 @@ u32 gba_xlnodmawr;                      // A/B XLNODMAWR: native DMA starts into
 #ifdef ODSI_DEV
 static u32 xl_dmr[8];                                // v148v DEV: DMA start refusals: 0 no enable 1 was on 2 timing/IRQ 3 dest 4 src 5 count 6 budget
 #endif
+u32 gba_xldmaarm_old;                   // A/B XLDMAARMOLD: non-immediate DMA enables leave native code (before v151t)
+extern u32 gba_ev_probe_dmac(gba_t *g, int n, u16 v);
 __attribute__((noinline, cold)) static int xl_dma_ok(gba_t *g, u32 off, u32 size, u32 val, u32 saved9)
 {
     int n = (int)(off - 0xB0) / 12;
@@ -772,6 +774,17 @@ __attribute__((noinline, cold)) static int xl_dma_ok(gba_t *g, u32 off, u32 size
 #endif
     if (!(v & 0x8000)) DMR(0);
     if (old & 0x8000) DMR(1);
+    u32 tm = (v >> 12) & 3;
+    if (tm && !gba_xldmaarm_old && (tm != 3 || n == 1 || n == 2)) {
+        // v151t: a VBlank / HBlank / sound FIFO enable: no copy now, only the latch
+        // (gba_write: as the interpreter). It can bring the next event earlier (HBlank,
+        // a FIFO refill): only when it does not (this block's budget came from
+        // g->next_event). Chessmaster: its sound IRQ re-arms DMA1/2 (no repeat),
+        // ~68 interpreter round trips per frame.
+        u32 pd_ = gba_ev_probe_dmac(g, n, v);
+        if (pd_ < g->next_event) DMR(2);
+        return n;
+    }
     if (v & 0x7000) DMR(2);                                  // not immediate, or IRQ
     u32 sad = *(const u32 *)&g->io[0xB0 + 12 * n] & (n == 0 ? 0x07FFFFFFu : 0x0FFFFFFFu);
     u32 dad = *(const u32 *)&g->io[0xB4 + 12 * n] & (n == 3 ? 0x0FFFFFFFu : 0x07FFFFFFu);
@@ -4705,6 +4718,34 @@ GBA_HOTREL static u32 xl_msr_go(gba_t *g, u32 v, u32 op)
     return (g->cpsr & 0x20) != t0 || (!(g->cpsr & 0x80) && (IO16(g, 0x208) & 1) && (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF));
 }
 
+// v151u: the BIOS IRQ return (0x138 ldmfd sp!, {r0-r3, r12, lr}; 0x13C subs pc, lr, #4)
+// inside the chain, as gba_cpu.c bios_irq_fast does it from gba_run (same state, the same
+// time c, 2 instructions): an IRQ handler's exit to 0x138 went back to gba_run (Jimmy
+// Neutron ~230 per frame). Only when the return ends before the event (rem: cycles left),
+// the stack is in IWRAM without wrap and it branches; else 0 (as before: gba_run).
+// Returns c (0: not done); *npc: where it goes on.
+u32 gba_xlirqret_old;                   // A/B XLIRQRETOLD: the IRQ return in gba_run (before v151u)
+GBA_HOTREL static u32 xl_irq_ret(gba_t *g, s32 rem, u32 *npc)
+{
+    u32 start = g->r[13];
+    if ((start >> 24) != 3 || (start & 0x7FFF) > 0x7FE8) return 0;
+    u32 sp = g->spsr, t = sp & 0x20, ret = *(const u32 *)(const void *)&g->iwram[(start + 20) & 0x7FFC] - 4;
+    u32 pc = t ? ret & ~1u : ret & ~3u, hr = (pc >> 24) & 15;
+    if (!t && pc == 0x140) return 0;
+    u32 sb = g->ts32[0], fx = sb > 1 ? sb - 1 : 0;
+    u32 c = g->tn32[3] + 5 * g->ts32[3] + 1 + fx
+          + sb + (t ? g->tn16[hr] + g->ts16[hr] : g->tn32[hr] + g->ts32[hr]) - 1;
+    if ((s32)(2 + c) >= rem) return 0;
+    g->r[13] = start + 24;
+    const u32 *w = (const u32 *)(const void *)&g->iwram[start & 0x7FFC];
+    g->r[0] = w[0]; g->r[1] = w[1]; g->r[2] = w[2]; g->r[3] = w[3]; g->r[12] = w[4]; g->r[14] = w[5];
+    g->r[15] = ret;
+    g->nzcv = sp; gba_set_mode(g, sp & 0x1F); g->cpsr = sp;   // sets brk (as bios_irq_fast)
+    g->bios_last = 0xE55EC002;
+    *npc = pc;
+    return c;
+}
+
 typedef u32 (*ablock_fn)(gba_t *g);
 typedef u32 (*tentry_fn)(gba_t *g, u32 *code);
 static u32 exit_pc[16], exit_n[16];
@@ -5438,6 +5479,16 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #endif
     int chain;
     for (chain = 0; chain < 64; chain++) {
+        if (__builtin_expect(pc == 0x138, 0) && !t && !gba_xlirqret_old && !g->on_trace && left >= tn + 2) {
+            u32 np, c = xl_irq_ret(g, (s32)avail - (s32)(tn + tx), &np);   // v151u: BIOS IRQ return here
+            if (c) {
+                tn += 2; tx += c;
+                pc = np; t = (g->cpsr >> 5) & 1;
+                dyn = 0; link_slot = NULL; link_pcw = NULL; link_arm = false; link_seq = false;
+                if (!(g->cpsr & 0x80) && (IO16(g, 0x208) & 1) && (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF)) { chain++; break; }
+                continue;
+            }
+        }
         u32 r = pc >> 24;
         if (r > 0xD || !((0x3F0Cu >> r) & 1)) { XE(1); break; }  // v151d: regions 2, 3, 8-0xD (one test)
         if (__builtin_expect(r == 3 && !t && gba_xlm4a && jita_m4a_on, 0) && m4a_word(g, pc) && m4a_try(g, &pc, key, chain, &tn, &tx, avail, left)) {

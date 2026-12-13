@@ -203,7 +203,11 @@ GBA_HOT static void dma_run(gba_t *g, int n)
     // Next event: DMA state changed. A repeating VBlank/HBlank DMA (not a
     // sound FIFO) keeps its configuration: the next event does not move
     // (its I/O writes invalidate through io_write16 as usual).
-    if (fifo || !((cnt & (1 << 9)) && (timing == 1 || timing == 2)) || gba_ev_nosplit)
+    // v151v: immediate and VBlank DMA are no input of event_dist_full (it reads enabled
+    // HBlank and FIFO channels only; line 160 is an event anyway): their end keeps it too
+    // (Jimmy Neutron: ~65 DMA3 per frame, each a full recompute).
+    if (gba_evdma_old ? (fifo || !((cnt & (1 << 9)) && (timing == 1 || timing == 2)))
+                      : (timing == 3 || (timing == 2 && !(cnt & (1 << 9)))) || gba_ev_nosplit)
         g->ev_ok = 0;
     g->in_dma--;
     dma_active &= ~(1u << n);
@@ -674,6 +678,27 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
     return d;
 }
 
+// v151t: the next-event distance (from the last sync, full computation) as it
+// would be after CNT_H of DMA channel n := v at its enable edge (destination
+// latched as dma_control_write does), the state left as it is. Native code
+// (xlate.c) stores a non-immediate DMA enable only when this is not earlier
+// than g->next_event (its budget was set from that).
+__attribute__((noinline, cold)) u32 gba_ev_probe_dmac(gba_t *g, int n, u16 v)
+{
+    u16 *c = &IO16(g, 0xBA + 12 * n), c0 = *c;
+    u32 d0 = g->dma_dst[n], o;
+    u8 hb0 = ev_hb;
+    u32 al0 = gba_hb_allines;
+    // HBlank DMA runs in VBlank lines too (gba_tick, v149b), where hb_dist does not make
+    // its HBlank an event: the ticks native code has not done yet could run it there.
+    if (((v >> 12) & 3) == 2) gba_hb_allines = 1;
+    *c = v;
+    g->dma_dst[n] = *(const u32a *)&g->io[0xB4 + 12 * n] & (n == 3 ? 0x0FFFFFFF : 0x07FFFFFF);
+    u32 d = event_dist_full(g, &o);
+    *c = c0; g->dma_dst[n] = d0; ev_hb = hb0; gba_hb_allines = al0;
+    return d;
+}
+
 GBA_HOT void gba_sync(gba_t *g)
 {
 #ifdef GBA_CACHESIM
@@ -861,6 +886,8 @@ GBA_NWS(io_write16) GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
     // volume, 0x88 bias): HBlank code rewrites DMA addresses (DBZ Taiketsu 524 recomputes per frame).
     u32 ob = off & 0x3FE;
     bool dmac = ob >= 0xB0 && ob < 0xE0 && (gba_evdma_old || (ob - 0xBA) % 12 == 0);
+    // v151v: a control that is not (and was not) an enabled HBlank / FIFO channel: no input
+    if (dmac && !gba_evdma_old && !(((IO16(g, ob) | v) & 0x8000) && (((IO16(g, ob) >> 12) & 3) >= 2 || ((v >> 12) & 3) >= 2))) dmac = false;
     bool sndc = ob >= 0x80 && ob < 0x90 && (gba_evdma_old || ob == 0x82 || ob == 0x84);
     if (off == 0x04 || sndc || (off >= 0xA0 && off < 0xA8) ||
         dmac || (off >= 0x100 && off < 0x110) || gba_evcache_wide) {

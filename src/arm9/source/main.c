@@ -727,6 +727,8 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "XLNODMAX")) { extern u32 gba_xlnodmax; gba_xlnodmax = 1; }       // A/B: immediate DMA starts leave native code (v146c)
     else if (!strcmp(line, "XLDTOLD")) { extern u32 gba_xldtold; gba_xldtold = 1; }   // A/B: dtab index before v151k
     else if (!strcmp(line, "XLMSROLD")) { extern u32 gba_xlmsrold; gba_xlmsrold = 1; }   // A/B: MSR CPSR always leaves tagged (before v151p)
+    else if (!strcmp(line, "XLDMAARMOLD")) { extern u32 gba_xldmaarm_old; gba_xldmaarm_old = 1; }   // A/B: before v151t
+    else if (!strcmp(line, "XLIRQRETOLD")) { extern u32 gba_xlirqret_old; gba_xlirqret_old = 1; }   // A/B: before v151u
     else if (!strcmp(line, "EVDMAOLD")) { extern u32 gba_evdma_old; gba_evdma_old = 1; }   // A/B: before v151r
     else if (!strcmp(line, "XLEVOLD")) { extern u32 gba_xlevold; gba_xlevold = 1; }   // A/B: ring chunks without the straddling-block fix (before v151j)
     else if (!strcmp(line, "CASCOLD")) { extern u32 gba_casc_old; gba_casc_old = 1; }   // A/B: before v151i

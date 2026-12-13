@@ -1153,7 +1153,7 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "DISPOFF")) { extern uint32_t gba_dmadisp_off; gba_dmadisp_off = 1; } // A/B: display DMA off only
     else if (!strncmp(line, "MEASURE ", 8))            // fps from GBA frame n (release too)
         gba_measure_from = (uint32_t)atoi(line + 8);
-    else if (!strncmp(line, "TMKEEP ", 7)) {            // v150b: 1 = moved ROM blocks keep links to their old copy (default), 0 = full scan
+    else if (!strncmp(line, "TMKEEP ", 7)) {            // v150c: 2 = moved ROM blocks: old copy jumps to the tier copy (default), 1 = keep links only, 0 = full scan
         extern u32 gba_xltmkeep;
         gba_xltmkeep = (u32)atoi(line + 7);
     }

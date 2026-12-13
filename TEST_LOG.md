@@ -1885,3 +1885,22 @@ H1 pass rr0b (pseudo-random, last): 34.70. ABBA result: round-robin vs pseudo-ra
 v150b TMKEEP 1 vs 0 (a9lib, same binary, 59/59 EXACT): est -0.91 % mean, median -0.16 %, 25 better /
 8 worse (max +2.2 % Chessmaster): instructions -1.19 %, NWRAM fills -0.96 %, but I-fill main +1.79 %
 (linked arena copies keep running from main RAM). DSi A/B queued.
+
+### v150b DSi results, v150c (tier-move redirect)
+
+| Run | Mean fps | vs | Change |
+|---|---|---|---|
+| v150b_k0 (TMKEEP 0 = v150a behavior) | 35.36 | rr1_v149o / rr1b_v149o | +1.27 % / +1.37 % (37 up, 3 down): DTCM variables (P1.1) confirmed |
+| v150b_k1 (TMKEEP 1) | 35.44 | v150b_k0 | +0.64 % mean, median 0.00, 16 up / 12 down |
+
+TMKEEP 1 losers on the DSi (Tang Tang -3.0, MMZ4 -2.6, Chessmaster -2.5, Beckham -2.4, JP3 -2.1) are the
+ROMs the Mac screen named (+1.3..+2.2 % est, I-fill main from the old arena copies): the model predicts
+the direction per ROM.
+v150c: TMKEEP 2 (default): the old copy's two link entries jump to the tier copy (4 words rewritten, kept
+in a 1024-entry list; tier reset restores them; ring eviction drops them; list full: TMKEEP 1 path).
+get_block +28 B ITCM (rd_drop kept in main RAM), +20 KB .bss. a9games EXACT; a9lib 59/59 EXACT both.
+Mac est TMKEEP 2 vs 1: -0.46 % mean, median -0.58 %, 31 better / 8 worse; I-fill main -1.70 % of est,
+NWRAM fills +0.98 %. First try (256 entries, full list -> full scan): +0.60 % (list full in 23 ROMs).
+Worse: Shrek 2 +6.3 %, Justice League +4.8 %: tier 98 % full in TMKEEP 1; TMKEEP 2 moves a few more
+blocks -> one tier reset -> xtranslate +11..13 M in the window (tier capacity edge, PLAN P3.2).
+DSi A/B v150c_k1 / v150c_k2 running.

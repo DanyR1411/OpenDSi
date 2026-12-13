@@ -2321,6 +2321,7 @@ u32 gba_xlnoslotc;                      // A/B XLNOSLOTC: read every slot (befor
 #define gba_xlnoslotc 0
 #endif
 static u32 nslots;
+static u32 rd_n, rd_made;               // v150c: tier-move redirects (see rd_make)
 
 
 static void flush(void)
@@ -4558,6 +4559,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     aused = cn;
     ring_lo = aused;
     evict_pos = RING_END;
+    rd_n = 0;                                                // v150c: old copies gone with the ring
     DC_FlushRange(arena, aused * 4);
     IC_InvalidateRange(arena, aused * 4);
     jita_stats.flushes++;
@@ -4730,6 +4732,43 @@ static void slots_evict(const u32 *lo, const u32 *hi)
     }
 }
 
+// v150c (PLAN P2.6): a moved ROM block's old arena copy jumps to its tier copy. Links into the old
+// copy enter at lent[0] (due check) or lent[LENT_SEQ] (sequential exit); both entries are rewritten:
+//   lent[0] ldr pc, [pc, #-4]   lent[1] new lent   lent[2] new lent + LENT_SEQ words
+//   lent[6] ldr pc, [pc, #-24]  (reads lent[2])
+// The 4 old words are kept: a tier reset puts them back (the old copy runs its own code again, as
+// with TMKEEP 1 without redirect); a ring eviction of the old copy drops its record (its links are
+// undone there, slots_evict). No room in the list: links kept without redirect (TMKEEP 1 path).
+#define RD_N 1024                       // 20 KB main RAM; 256 was full in 23 of 59 ROMs (a9lib v150c)
+static struct { u32 *at; u32 w[4]; } rd_list[RD_N];
+_Static_assert(LENT_SEQ == 6, "redirect: ldr pc, [pc, #-24] reads lent[2] from lent[6]");
+static bool rd_make(u32 *o, const u32 *n)
+{
+    if (rd_n >= RD_N) return false;
+    rd_list[rd_n].at = o;
+    rd_list[rd_n].w[0] = o[0]; rd_list[rd_n].w[1] = o[1]; rd_list[rd_n].w[2] = o[2]; rd_list[rd_n].w[3] = o[LENT_SEQ];
+    rd_n++; rd_made++;
+    o[0] = 0xE51FF004; o[1] = (u32)(uintptr_t)n; o[2] = (u32)(uintptr_t)(n + LENT_SEQ); o[LENT_SEQ] = 0xE51FF018;
+    DC_FlushRange(o, (LENT_SEQ + 1) * 4);
+    IC_InvalidateRange(o, (LENT_SEQ + 1) * 4);
+    return true;
+}
+static void rd_restore_all(void)
+{
+    for (u32 i = 0; i < rd_n; i++) {
+        u32 *o = rd_list[i].at;
+        o[0] = rd_list[i].w[0]; o[1] = rd_list[i].w[1]; o[2] = rd_list[i].w[2]; o[LENT_SEQ] = rd_list[i].w[3];
+        DC_FlushRange(o, (LENT_SEQ + 1) * 4);
+        IC_InvalidateRange(o, (LENT_SEQ + 1) * 4);
+    }
+    rd_n = 0;
+}
+__attribute__((long_call, noinline)) static void rd_drop(const u32 *lo, const u32 *hi)   // main RAM (ensure_room inlines into ITCM get_block)
+{
+    for (u32 i = 0; i < rd_n; )
+        if (rd_list[i].at + LENT_SEQ >= lo && rd_list[i].at < hi) rd_list[i] = rd_list[--rd_n]; else i++;
+}
+
 // Room for one more block at aused: evict the oldest chunk(s) ahead.
 static void ensure_room(void)
 {
@@ -4748,6 +4787,7 @@ static void ensure_room(void)
         }
         for (u32 v = 0; v < XV_N; v++)                                // saved translations in the chunk go too
             if (xvar[v].code && xvar[v].code < chi && xvar[v].code + xvar[v].nwords > clo) { xvar[v].code = NULL; xvar[v].key = 0; }
+        rd_drop(clo, chi);
         slots_evict(clo, chi);
         evict_pos = hi;
         jita_stats.flushes++;
@@ -4803,6 +4843,7 @@ static void tier_reset(void)
         if (t->itcm == 1 && t->code) { t->code = NULL; t->lent = NULL; t->hits = 0; }
         t->itcm = 0;
     }
+    rd_restore_all();                   // v150c: old arena copies run their own code again
     slots_evict(tier_base, tier_base + tier_words);
     tier_used = TIER_FIRST;
     tier_resets++;
@@ -4815,7 +4856,7 @@ static void tier_reset(void)
 // copy. RAM blocks: unlink now (an SMC flush finds only the new copy). The full scan (768 dynamic
 // exits + every link slot) cost 1.8 % of est at 0-3 moves per frame (KNOWLEDGE F31).
 // TMKEEP 0: scan on every move (v150a and before). Release knob (same-binary A/B).
-u32 gba_xltmkeep = 1;
+u32 gba_xltmkeep = 2;                   // v150c: 2 = also redirect the old copy's entries to the tier copy
 __attribute__((long_call, noinline)) static void tier_move(gba_t *g, u32 key, ablock_t *b)
 {
     if (tier_words - tier_used < BLOCK_MAX_WORDS) {
@@ -4839,7 +4880,11 @@ __attribute__((long_call, noinline)) static void tier_move(gba_t *g, u32 key, ab
     b->mru = old.mru;                                        // set[0]: the way-use bit
     b->key = old.key;
     u32 kr = (key & ~XL_CAREFUL) >> 24;
-    if (!gba_xltmkeep || kr < 8 || kr > 0xD) slots_evict(olo, olo + old.nwords);   // RAM (or other) source: unlink now
+    bool rom = kr >= 8 && kr <= 0xD;
+    if (!gba_xltmkeep || !rom) slots_evict(olo, olo + old.nwords);   // RAM (or other) source: unlink now
+    else if (gba_xltmkeep >= 2 && old.lent && !old.careful && b->lent && b->itcm == 1
+             && old.lent + LENT_SEQ < olo + old.nwords)
+        (void)rd_make((u32 *)old.lent, b->lent);                    // no record room: links kept (TMKEEP 1)
     tier_moved++;
 }
 #ifdef ODSI_DEV
@@ -4877,9 +4922,9 @@ GBA_NWS(jita_smc_sweep) void jita_smc_sweep(gba_t *g)
 
 void jita_tier_log(void)
 {
-    if (gba_xltier) TRAPLOG("GBA_TIER", "on=%d used_words=%lu of=%lu moved=%lu resets=%lu veneers=%lu", tier_base != NULL,
+    if (gba_xltier) TRAPLOG("GBA_TIER", "on=%d used_words=%lu of=%lu moved=%lu resets=%lu veneers=%lu redirects=%lu live=%lu", tier_base != NULL,
                             (unsigned long)tier_used, (unsigned long)tier_words, (unsigned long)tier_moved, (unsigned long)tier_resets,
-                            (unsigned long)tier_nven);
+                            (unsigned long)tier_nven, (unsigned long)rd_made, (unsigned long)rd_n);
 }
 // The translation fields of an entry (not key, hits, bad, mru, smc).
 static inline void xv_take(ablock_t *to, const ablock_t *from)
@@ -5747,7 +5792,7 @@ bool jita_init(gba_t *g)
     m4a_o = 0;                                                // a new run: no known mixer loop
     jita_m4a_on = 1;
     jita_m4a_found = 0;
-    tier_moved = 0; tier_resets = 0; tier_reset_frame = 0;
+    tier_moved = 0; tier_resets = 0; tier_reset_frame = 0; rd_made = 0;
 #ifndef XLB_HOST
     if (gba_xltier) tier_init();
 #endif

@@ -136,7 +136,8 @@ static inline u32 page_attr(u32 a)
 #define DSETS 32
 #define ISETS 64
 typedef struct { u32 tag; u8 valid; u32 dirty; } dline_t;           // dirty: byte mask
-typedef struct { u32 tag; u8 valid; u8 data[32]; } iline_t;
+typedef struct { u32 tag; u8 valid; u8 used; u8 data[32]; } iline_t;   // used: words fetched since the fill (line use, 2026-12-13)
+static u64 il_fills[4], il_words[4];   // per region of the line (0 other, 1 arena, 2 tier, 3 itcm): evicted lines, words used
 static dline_t dc[DSETS][4]; static u8 dc_rr[DSETS];
 static iline_t ic[ISETS][4]; static u8 ic_rr[ISETS];
 static u64 hz_count[4];
@@ -210,11 +211,17 @@ static inline void fetch_check(u32 a, int size)
             hazard(1, a);
             memcpy(ic[s][w].data, h, 32);      // report once per change
         }
+        ic[s][w].used |= 1u << ((a & 31) >> 2);
         return;
     }
     { int ms = miss_src(a); miss_ic[ms]++; if (ms < 2 && probe_ret) rfill[cur_reg][ms]++; } pg_count(a, true);
     u32 w = ic_rr[s]++ & 3;
-    ic[s][w].tag = tag; ic[s][w].valid = 1; memcpy(ic[s][w].data, h, 32);
+    if (ic[s][w].valid && probe_ret) {          // line use of the evicted line, by its region
+        u32 la = ic[s][w].tag << 5;
+        int r = (la >> 24) == 2 ? (la >= reg_heap0) : (la >> 20) == 0x037 ? (la >= tier0 ? 2 : 0) : (la >> 24) == 1 ? 3 : 0;
+        il_fills[r]++; il_words[r] += (u64)__builtin_popcount(ic[s][w].used);
+    }
+    ic[s][w].tag = tag; ic[s][w].valid = 1; ic[s][w].used = (u8)(1u << ((a & 31) >> 2)); memcpy(ic[s][w].data, h, 32);
 }
 static void dma_read_check(u32 a, u32 bytes)
 {
@@ -577,7 +584,7 @@ static void h_probe(void) { probe_seen = true; probes++; probe_ret = C.r[14] & ~
     if (!pg_d && getenv("A9SIM_PAGES")) { pg_d = calloc(4096, 4); pg_i = calloc(4096, 4); pg_dt = calloc(4096, 4); pg_dsym = calloc((size_t)nsyms + 1, 8); pg_unn = calloc(0x40000, 4);
         pg_heap0 = sym_addr("__twl_end__"); if (!pg_heap0) pg_heap0 = 0x02100000; }
     for (int i = 0; i < 3; i++) { pm0[i] = miss_ic[i]; pm0[3 + i] = miss_dc[i]; }
-    if (probes == 1) { memset(rfill, 0, sizeof(rfill)); memset(rins, 0, sizeof(rins)); } }    // pass-through
+    if (probes == 1) { memset(rfill, 0, sizeof(rfill)); memset(rins, 0, sizeof(rins)); memset(il_fills, 0, sizeof(il_fills)); memset(il_words, 0, sizeof(il_words)); } }    // pass-through
 // -prof: instructions per 4-byte code address while a probe runs (ITCM, main RAM 4 MB, NWRAM 1 MB)
 static u32 *prof_itcm, *prof_ram, *prof_nw; static bool prof_on;
 static u64 prof_other;
@@ -602,7 +609,7 @@ static void h_present(void)
     for (int i = 0; i < 3; i++) { pm0[i] = miss_ic[i]; pm0[3 + i] = miss_dc[i]; }
     if (prof_itcm) { memset(prof_itcm, 0, 0x4000 * 4); memset(prof_ram, 0, 0x800000 * 4); memset(prof_nw, 0, 0x80000 * 4); prof_other = 0; }
     if (pg_d) { memset(pg_d, 0, 4096 * 4); memset(pg_i, 0, 4096 * 4); memset(pg_dt, 0, 4096 * 4); memset(pg_dsym, 0, ((size_t)nsyms + 1) * 8); memset(pg_unn, 0, 0x40000 * 4); }
-    memset(rfill, 0, sizeof(rfill)); memset(rins, 0, sizeof(rins));
+    memset(rfill, 0, sizeof(rfill)); memset(rins, 0, sizeof(rins)); memset(il_fills, 0, sizeof(il_fills)); memset(il_words, 0, sizeof(il_words));
 }   // main loop after the autorun's probe runs
 
 typedef struct { const char *name; hle_fn fn; bool pass; } hle_t;
@@ -798,6 +805,9 @@ int main(int argc, char **argv)
             u32 a = 0x02000000u + ((u32)b << 5); fprintf(stderr, "A9SIM_DLINE %08x %u after %s\n", a, pg_unn[b], symfmt(a)); pg_unn[b] = 0; }
     }
     {   static const char *rn[4] = { "other", "arena", "tier", "itcm" };
+        { static const char *rn[4] = { "other", "arena", "tier", "itcm" };
+          for (int r = 0; r < 4; r++) if (il_fills[r]) fprintf(stderr, "A9SIM_ILINE %s evicted=%llu words=%llu per_line=%.2f\n", rn[r],
+              (unsigned long long)il_fills[r], (unsigned long long)il_words[r], (double)il_words[r] / il_fills[r]); }
         fprintf(stderr, "A9SIM_RFILL tier0=%08x (fills by region of the executing code: I main, I NWRAM, D main, D NWRAM)\n", tier0);
         for (int r = 0; r < 4; r++)
             fprintf(stderr, "A9SIM_RFILL %s ins=%llu imain=%llu inw=%llu dmain=%llu dnw=%llu\n", rn[r], (unsigned long long)rins[r],

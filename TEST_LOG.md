@@ -1976,3 +1976,19 @@ v150i: adaptive tier threshold: starts at 32 (640 KB), doubles at each tier ring
 (knob TIERADAPT). Basis: at 32, ROMs with >= 6 evicted chunks +5.6 % est, others -1.8 %. a9lib vs fixed:
 -0.47 % mean, 8 better / 0 worse (Mario Kart -10.7, THPS3 -6.4, Colin McRae -3.1, Driver 2 -2.8).
 DSi v150i full run queued.
+
+### v150i DSi; measurements for the next step
+
+DSi v150i vs v150f: +2.63 % mean (36.74 -> 37.58), median +2.23 %, 53 up / 3 down (Digimon BS2 -2.7, DBZ
+Taiketsu -1.7 / -1.5), 59/59 EXACT, 4 ROMs at 60. Mac predicted -2.9 % est. Mario Kart +15.5, THPS3 +9.5,
+Driver 2 +8.4, Colin McRae +7.0, ISS +6.4 (the adaptive threshold). Session total: 34.82 (v149o rr0) ->
+37.58 fps mean (+7.9 %).
+Measured (v150i, DEV + IPROF a9lib, window = DSi measure window):
+- Interpreted guest instructions: 3.4 % of all (after a break 0.8 %, after a native exit 0.5 %, other
+  2.1 %; Xploder alone 24.4 M of 28.3 M "other").
+- Translator calls per ROM-frame, median ROM: 169 calls; ends: budget 68, noblock 15, n0 12, region 2
+  (IRQ-heavy ROMs: region 190-220). P2.1 (no C round trip at budget ends) is ~1.5 % est on the median ROM.
+- Xploder (5.8 fps): 99 % interpreted. strlen loop at 0x0800254e reads the ROM mirror 0x0B3Cxxxx past the
+  ROM end (open bus); the translated load misses every iteration (GBA_XL_MISSAT).
+- I-cache line use (a9sim A9SIM_ILINE, words executed per fetched 8-word line): tier 5.83 (73 %), arena
+  6.17 (77 %), C code 5.31 (66 %). Hot/cold layout of emitted code: at most ~25 % fewer translated I-fills.

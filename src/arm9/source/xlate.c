@@ -574,6 +574,7 @@ static void off_chk(u32 off) { if (off > 0xFFF) { static int shown; if (shown++ 
 static void ldr_g(u32 rd, u32 off) { off_chk(off); E(0xE59C0000 | (rd << 12) | off); }
 static void str_g(u32 cond, u32 rd, u32 off) { off_chk(off); E((cond << 28) | 0x058C0000 | (rd << 12) | off); }
 
+extern u32 gba_xlmsrold; static u32 xl_msr_go(gba_t *g, u32 v, u32 op);   // v151p (below)
 static u32 b_word(u32 cond, u32 from, u32 to) { return (cond << 28) | 0x0A000000 | (((s32)to - (s32)(from + 2)) & 0x00FFFFFF); }
 // A B/BL reaches +-32 MB. The NWRAM tier (0x0371xxxx-0x0377xxxx) is ~39 MB from the
 // ITCM stubs: there an out-of-range target goes through a veneer
@@ -3826,9 +3827,20 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
             E(0xE1A0000C);                                  // mov r0, r12
             E(0xE1A0100B);                                  // mov r1, r11
             ldr_const(0xE, 2, op);
-            ldr_const(0xE, 3, (u32)(uintptr_t)gba_msr_cpsr);
+            bool go = A_LINK && !gba_xlmsrold;              // v151p
+            ldr_const(0xE, 3, go ? (u32)(uintptr_t)xl_msr_go : (u32)(uintptr_t)gba_msr_cpsr);
             E(0xE12FFF33);                                  // blx r3
             E(0xE1A0C004);                                  // mov r12, r4
+            if (go) {                                       // 0: registers and flags back from g, link to pc + 4
+                E(0xE3500000);                              // cmp r0, #0
+                u32 bne = cn; E(0);
+                ldr_g(SB, OFF_NZCV);
+                E(0xE128F00E);                              // msr cpsr_f, lr
+                for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) ldr_g(hmap[r], r * 4);
+                set_seq();
+                exit_link(pc + 4);
+                cb[bne] = b_word(0x1, bne, cn);             // bne: the tagged exit below
+            }
             ldr_const(0xE, SA, (pc + 4) | 1);               // next pc, tagged: CPSR changed
             set_seq();                                      // M3: MSR is no branch: no event point
             str_g(0xE, RC, OFF_DN);
@@ -4680,6 +4692,17 @@ GBA_HOTREL static bool xl_cpsr_changed(   /* v151n: release ITCM (was NWRAM) */g
     g->brk = 1;                                             // as the interpreter's BX / MSR: leave its inner loop
     *t = (g->cpsr >> 5) & 1;
     return !(g->cpsr & 0x80) && (IO16(g, 0x208) & 1) && (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF);
+}
+
+// v151p: MSR CPSR from a block: gba_msr_cpsr, then 1 when the block must leave tagged as before
+// (T changed, or an IRQ can be taken now: xl_cpsr_changed), 0: it goes on through a sequential
+// link to pc + 4 (HBlank IRQ handlers switch mode once per IRQ: Justice League 69 k round trips).
+u32 gba_xlmsrold;                       // A/B XLMSROLD: every MSR CPSR leaves tagged (before v151p)
+GBA_HOTREL static u32 xl_msr_go(gba_t *g, u32 v, u32 op)
+{
+    u32 t0 = g->cpsr & 0x20;
+    gba_msr_cpsr(g, v, op);
+    return (g->cpsr & 0x20) != t0 || (!(g->cpsr & 0x80) && (IO16(g, 0x208) & 1) && (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF));
 }
 
 typedef u32 (*ablock_fn)(gba_t *g);
@@ -5618,8 +5641,8 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             u32 s = g->xl_slot, k = (npc_tag || s == 4 || s == 6) ? 1 : s == 2 ? 2 : (s & 1) ? 3 : s ? (((*(const u32 *)(uintptr_t)s) & (1u << 23)) ? 5 : 4) : 0;
             if (!(g->jit_dyn_n & 0xFFFF)) k = 6; else if (g->xl_seq == 2) k = 7;
             rk_n[k]++;
-            if (k == 0 || k == 7) {
-                u32 key = (npc & ~1u) | t | (k == 7 ? 0x80000000u : 0), i, lo = 0;
+            if (k == 0 || k == 7 || k == 1 || k == 2) {
+                u32 key = (npc & ~1u) | t | (k == 7 ? 0x80000000u : k == 1 ? 0x40000000u : k == 2 ? 0x20000000u : 0), i, lo = 0;
                 for (i = 0; i < 32 && rk_pc[i] != key; i++) if (rk_c[i] < rk_c[lo]) lo = i;
                 if (i == 32) { i = lo; rk_pc[i] = key; rk_c[i] = 0; }
                 rk_c[i]++;
@@ -5841,7 +5864,7 @@ void jita_log(void)
             (unsigned long)xe_n[5], (unsigned long)xe_n[6], (unsigned long)xe_n[7], (unsigned long)xe_n[8]);
     TRAPLOG("GBA_JITA_RUNK", "none=%lu cpsr=%lu arm_dyn=%lu arm_slot=%lu t_dyn=%lu t_static=%lu n0=%lu miss=%lu", (unsigned long)rk_n[0], (unsigned long)rk_n[1],
             (unsigned long)rk_n[2], (unsigned long)rk_n[3], (unsigned long)rk_n[4], (unsigned long)rk_n[5], (unsigned long)rk_n[6], (unsigned long)rk_n[7]);
-    for (int i = 0; i < 32; i++) if (rk_c[i] * 100 > rk_n[0] + rk_n[7] && rk_c[i]) TRAPLOG("GBA_JITA_RUNPC", "pc=%08lx n=%lu (bit31: miss)", (unsigned long)rk_pc[i], (unsigned long)rk_c[i]);
+    for (int i = 0; i < 32; i++) if (rk_c[i] * 100 > rk_n[0] + rk_n[7] + rk_n[1] + rk_n[2] && rk_c[i]) TRAPLOG("GBA_JITA_RUNPC", "pc=%08lx n=%lu (bit31: miss, 30: cpsr, 29: arm dyn)", (unsigned long)rk_pc[i], (unsigned long)rk_c[i]);
     TRAPLOG("GBA_JITA_DTAB", "empty=%lu same=%lu other=%lu", (unsigned long)lk_n[6], (unsigned long)lk_n[7], (unsigned long)lk_n[8]);
     TRAPLOG("GBA_JITA_LINK", "no_lent=%lu list_full=%lu dyn_arm=%lu dyn_new=%lu dyn_retarget=%lu static_linked=%lu slots=%lu",
             (unsigned long)lk_n[0], (unsigned long)lk_n[1], (unsigned long)lk_n[2], (unsigned long)lk_n[3], (unsigned long)lk_n[4],

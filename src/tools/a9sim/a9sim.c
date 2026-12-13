@@ -937,10 +937,10 @@ int main(int argc, char **argv)
         if (getenv("A9SIM_PROFPC")) {       // A9SIM_PROFPC=sym,sym: weight per instruction of ITCM functions
             char buf[256]; snprintf(buf, sizeof buf, "%s", getenv("A9SIM_PROFPC"));
             for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
-                u32 a0 = sym_addr(t) & ~1u; if ((a0 >> 24) != 1) continue;
+                u32 a0 = sym_addr(t) & ~1u; if ((a0 >> 24) != 1 && (a0 >> 24) != 2 && (a0 >> 20) != 0x037) continue;
                 u32 a1 = a0; for (int i = 0; i < nsyms; i++) if ((syms[i].addr & ~1u) == a0 && syms[i].size) a1 = a0 + syms[i].size;
                 if (a1 == a0) a1 = a0 + 0x400;
-                for (u32 a = a0; a < a1; a += 2) { u32 w = prof_itcm[(a & 0x7FFF) >> 1]; if (w) fprintf(stderr, "A9SIM_PROFPC %s %08x %u\n", t, a, w); }
+                for (u32 a = a0; a < a1; a += 2) { u32 w = (a >> 24) == 1 ? prof_itcm[(a & 0x7FFF) >> 1] : (a >> 24) == 2 ? prof_ram[(a & 0xFFFFFF) >> 1] : prof_nw[(a & 0xFFFFF) >> 1]; if (w) fprintf(stderr, "A9SIM_PROFPC %s %08x %u\n", t, a, w); }
             }
         }
     }

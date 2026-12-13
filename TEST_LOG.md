@@ -1929,3 +1929,22 @@ Mario Kart +74 %): the hot code at 16 does not fit 448 KB. The old reset hid thi
 Decision: ring on, TIERHITS 64. A lower threshold needs an eviction that keeps used blocks (next item).
 F38: P2.0 closed by code read (no interpreted gap after a budget exit).
 DSi: v150c_k1 (TMKEEP 1) 35.47 fps (v150b_k1 35.44: repeat); v150c_k2 running.
+
+### v150c DSi A/B, v150f (640 KB tier: WRAM-A slots 1-3)
+
+DSi v150c same binary: TMKEEP 2 vs 1: +0.34 % mean, median +0.68 %, 22 up / 9 down, 59/59 EXACT
+(35.47 -> 35.54). Up: Mario Kart +5.3, Rayman 10th +3.7, Crash XS +3.4, JP3 +2.9, Tang Tang +2.5.
+Down: 3 Games in 1 -10.6, Supercampeones -6.9, Justice League -5.4, ISS -4.1, Shrek 2 -3.3.
+Repeat of 4 ROMs alone (loser4.txt; k1, k2, k1, k2): 3 Games 55.3 / 55.2 / 55.3 / 55.4, Supercampeones
+90.0 / 90.9 / 90.0 / 90.1, Tang Tang 51.8 / 52.7 / 51.7 / 52.8, Mario Kart 26.7 / 27.7 / 26.5 / 27.7:
+the two big losses do not repeat (batch-run outliers: their extra time was in swiIntrWait + gba_copy_plain,
+not translated code; cause open), the gains repeat. Justice League / Shrek 2: tier-reset edge (v150e).
+v150f: the ARM7 clears MBK9 bits 1-3 at boot; the ARM9 maps WRAM-A slots 1-3 at 0x03780000 (MBK1
+8d898581 -> 88848081, MBK6 07b03780), pattern test per slot, fallback to 448 KB (log `wram_a=locked/fail`).
+Tier 448 -> 640 KB; TIERHITS default 32 with 640 KB (64 without). PC sampler tier buckets 1792 -> 2560.
+melonDS DSi: before the ARM7 change `wram_a=locked mbk9=0000000f` (fallback EXACT); after: `wram_a=on`,
+FireRed 300 + Lazarus 600 EXACT. a9games EXACT. a9lib vs v150e TIERRESET 1 (= v150d behavior):
+est -2.23 % mean, median -1.54 %, 43 better / 10 worse (max +4.9 % Driver 2, Froggers +3.8), 59/59 EXACT;
+ROMs that reset before: -7.1 % (Spiderman 3 -14.8, Monster House -12.4, Crash Fusion -12.4).
+640 KB experiment (a9sim build) vs 448 KB ring: TIERHITS 64 -0.90 % (0 worse), 32 -2.07 % (49 / 7), 16 +0.17 %.
+DSi: v150f and v150f TIERNOA 1 running.

@@ -363,6 +363,9 @@ static u32 tier_evpos;                  // v150e: tier ring: words [tier_used, t
 static u32 tier_chunks;                 // v150e: tier chunks evicted (ring mode)
 u32 gba_xltierreset GBA_DTCMB;           // v150e knob TIERRESET 1: full tier reset when full (v150d and before); 0: ring
 #define TIER_END 0x03780000u          // WRAM-C 0x03700000 + WRAM-B 0x03740000 (256 KB each)
+#define TIER_END_A 0x037B0000u        // v150f: + WRAM-A slots 1-3 (192 KB) at 0x03780000
+static u32 tier_end = TIER_END;
+u32 gba_xltiernoa GBA_DTCMB;           // v150f knob TIERNOA 1: no WRAM-A (448 KB tier, before v150f); per boot
 u32 jita_tier_lo, jita_tier_hi;         // PC sampler (gba_video.c)
 // v128: tier moves from PC samples. The sampler (gba_video.c, 3 per DS frame)
 // puts arena pcs in a ring; the dispatcher maps them to blocks (amap: the
@@ -451,6 +454,36 @@ __attribute__((target("arm"), noinline)) static void tier_mpu(void)
     DC_InvalidateAll();
     leaveCriticalSection(old);
 }
+// v150f: WRAM-A slots 1-3 (192 KB) to the ARM9, right after WRAM-B: tier 448 -> 640 KB. The ARM7
+// uses only slot 0 (.twl + .twl_bss end at 0x03009108, arm7.elf). MBK1 (slot owner, offset, enable)
+// is ARM9-writable unless the ARM7's MBK9 protects the slot (GBATEK DSi New Shared WRAM). Each slot
+// gets a distinct pattern at both ends (also catches a mirrored window); any failure: slots back to the
+// ARM7 (their old offsets), 448 KB tier. a9lib (TIER_END 0x037B0000 build): est -0.9 % at TIERHITS 64,
+// -2.1 % at 32 vs the 448 KB ring.
+static u32 tier_map_a(void)
+{
+    u32 m1 = XMBK(1), m9 = *(vu32 *)0x04004060;
+    if (m9 & 0xE) { TRAPLOG("GBA_TIER", "wram_a=locked mbk1=%08lx mbk9=%08lx", (unsigned long)m1, (unsigned long)m9); return TIER_END; }
+    bool ok = true;
+    for (int s = 1; s <= 3 && ok; s++) ok = nwramMapWramASlot(s, NWRAM_A_SLOT_MASTER_ARM9, s - 1, true) == 0;
+    if (ok) {
+        nwramSetBlockMapping(NWRAM_BLOCK_A, TIER_END, TIER_END_A - TIER_END, NWRAM_BLOCK_IMAGE_SIZE_256K);
+        vu32 *a = (vu32 *)TIER_END, *bb = (vu32 *)(TIER_END - 0x40000);
+        u32 b0 = bb[0];
+        for (u32 k = 0; k < 3; k++) { a[k * 0x4000] = 0xA5A50000u + k; a[k * 0x4000 + 0x3FFF] = 0x5A5A0000u + k; }
+        for (u32 k = 0; k < 3; k++) ok = ok && a[k * 0x4000] == 0xA5A50000u + k && a[k * 0x4000 + 0x3FFF] == 0x5A5A0000u + k;
+        ok = ok && bb[0] == b0;
+    }
+    if (!ok) {
+        nwramSetBlockMapping(NWRAM_BLOCK_A, TIER_END, 0, NWRAM_BLOCK_IMAGE_SIZE_256K);
+        for (int s = 1; s <= 3; s++) nwramMapWramASlot(s, NWRAM_A_SLOT_MASTER_ARM7, s, true);
+        TRAPLOG("GBA_TIER", "wram_a=fail mbk1=%08lx->%08lx mbk9=%08lx", (unsigned long)m1, (unsigned long)XMBK(1), (unsigned long)m9);
+        return TIER_END;
+    }
+    TRAPLOG("GBA_TIER", "wram_a=on mbk1=%08lx->%08lx mbk6=%08lx mbk9=%08lx end=%08lx", (unsigned long)m1, (unsigned long)XMBK(1),
+            (unsigned long)XMBK(6), (unsigned long)m9, (unsigned long)TIER_END_A);
+    return TIER_END_A;
+}
 static bool tier_init(void)
 {
     if (tier_base) return true;
@@ -472,8 +505,9 @@ static bool tier_init(void)
     nw[0] = 0x12345678; nw[0xFFFF] = 0x9ABCDEF0;
     if (nw[0] != 0x12345678 || nw[0xFFFF] != 0x9ABCDEF0) { TRAPLOG("GBA_TIER", "off=rw"); return false; }
     tier_mpu();
+    tier_end = gba_xltiernoa ? TIER_END : tier_map_a();
     u32 base = ((u32)(uintptr_t)__nwram_end + 0xFFF) & ~0xFFFu;
-    tier_base = (u32 *)(uintptr_t)base; tier_words = (TIER_END - base) / 4; tier_used = TIER_FIRST; tier_evpos = tier_words; tier_nven = 0;
+    tier_base = (u32 *)(uintptr_t)base; tier_words = (tier_end - base) / 4; tier_used = TIER_FIRST; tier_evpos = tier_words; tier_nven = 0;
     if (!gba_xlnotkn) {
         u32 *w = tier_base + 2 * TIER_VEN;
         for (u32 K = 1; K <= TK_MAX; K++, w += 7) {   // s = min(c, K): x -= s, c -= s (as tseg_k)
@@ -489,7 +523,7 @@ static bool tier_init(void)
         DC_FlushRange(tier_base + 2 * TIER_VEN, TK_WORDS * 4);
         IC_InvalidateRange(tier_base + 2 * TIER_VEN, TK_WORDS * 4);
     }
-    jita_tier_lo = base; jita_tier_hi = TIER_END;
+    jita_tier_lo = base; jita_tier_hi = tier_end;
     TRAPLOG("GBA_TIER", "on=1 base=%08lx words=%lu", (unsigned long)base, (unsigned long)tier_words);
     return true;
 }
@@ -5831,7 +5865,6 @@ void odsi_xl_io(void);                  // xl_io.s
 
 bool jita_init(gba_t *g)
 {
-    if (!gba_xltierhits) gba_xltierhits = TIER_HITS;   // v150d: knob default
 #ifndef XLB_HOST
     g->xl_io = (u32)(uintptr_t)odsi_xl_io;
 #endif
@@ -5845,6 +5878,7 @@ bool jita_init(gba_t *g)
 #ifndef XLB_HOST
     if (gba_xltier) tier_init();
 #endif
+    if (!gba_xltierhits) gba_xltierhits = tier_end == TIER_END_A ? 32 : TIER_HITS;   // v150f: 32 with the 640 KB tier (a9lib -2.1 %)
     if (!arena || !atab) jita_alloc();
     if (!arena || !atab) return false;
     jita_arena_lo = arena; jita_arena_hi = arena + A_ARENA_WORDS;

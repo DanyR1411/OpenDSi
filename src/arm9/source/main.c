@@ -1153,6 +1153,10 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "DISPOFF")) { extern uint32_t gba_dmadisp_off; gba_dmadisp_off = 1; } // A/B: display DMA off only
     else if (!strncmp(line, "MEASURE ", 8))            // fps from GBA frame n (release too)
         gba_measure_from = (uint32_t)atoi(line + 8);
+    else if (!strncmp(line, "TIERNOA ", 8)) {          // v150f: 1 = no WRAM-A for the tier (448 KB); before the first run of a boot
+        extern u32 gba_xltiernoa;
+        gba_xltiernoa = (u32)atoi(line + 8);
+    }
     else if (!strncmp(line, "TIERRESET ", 10)) {       // v150e: 1 = full tier reset when full (before v150e), 0 = tier ring (default)
         extern u32 gba_xltierreset;
         gba_xltierreset = (u32)atoi(line + 10);

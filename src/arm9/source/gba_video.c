@@ -40,7 +40,7 @@ u32 gbav_phase_hist[16];
 #define GBAV_MR_N 1536                 // also in gba_run.c
 // PC sampler: interrupted pc from the BIOS IRQ frame {r0-r3, r12, lr}.
 u32 gbav_pc_itcm[64], gbav_pc_arena, gbav_pc_main, gbav_pc_other, gbav_pc_mr[GBAV_MR_N], gbav_pc_fine[512];   // mr: 256-byte buckets of 0x02000000-0x0205FFFF
-u32 gbav_pc_ar[8192 + 1792], gbav_pc_tier;   // arena (2 MB) and NWRAM tier (up to 448 KB) in 256-byte buckets
+u32 gbav_pc_ar[8192 + 2560], gbav_pc_tier;   // arena (2 MB) and NWRAM tier (up to 640 KB, v150f) in 256-byte buckets
 u32 gbav_pc_nw[256];             // NWRAM code (nwcode.c, 0x03700000-0x0370FFFF) in 256-byte buckets
 u32 gbav_pc_lo, gbav_pc_hi;      // PCWIN lo hi: sample only in GBA frames [lo, hi) (0 0: all)
 u32 gbav_pc_phase;               // PCPHASE n: pc samples only in phase n - 1 (GBA_PH_*; 0: all)

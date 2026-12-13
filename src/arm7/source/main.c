@@ -201,6 +201,11 @@ static void do_boot_handoff(void)
 
 int main(void)
 {
+    // v150f: WRAM-A slots 1-3 open for the ARM9 (MBK9 bits 1-3 = write protect of their MBK1 settings;
+    // MBK9 is R/W for the ARM7 only, GBATEK DSi New Shared WRAM). The ARM7 uses slot 0 only (.twl and
+    // .twl_bss end at 0x03009108); the ARM9 translation tier takes slots 1-3 (xlate.c tier_map_a;
+    // melonDS before this: mbk9=0000000f, wram_a=locked).
+    if (isDSiMode()) REG_MBK9 &= ~0xEu;
     readUserSettings();
     ledBlink(0);
     touchInit();

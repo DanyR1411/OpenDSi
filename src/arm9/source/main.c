@@ -1153,6 +1153,15 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "DISPOFF")) { extern uint32_t gba_dmadisp_off; gba_dmadisp_off = 1; } // A/B: display DMA off only
     else if (!strncmp(line, "MEASURE ", 8))            // fps from GBA frame n (release too)
         gba_measure_from = (uint32_t)atoi(line + 8);
+    else if (!strncmp(line, "TIERRESET ", 10)) {       // v150e: 1 = full tier reset when full (before v150e), 0 = tier ring (default)
+        extern u32 gba_xltierreset;
+        gba_xltierreset = (u32)atoi(line + 10);
+    }
+    else if (!strncmp(line, "TIERHITS ", 9)) {         // v150d: tier move threshold (runs of a block; default 64)
+        extern u32 gba_xltierhits;
+        int v = atoi(line + 9);
+        if (v >= 1 && v <= 60000) gba_xltierhits = (u32)v;
+    }
     else if (!strncmp(line, "TMKEEP ", 7)) {            // v150c: 2 = moved ROM blocks: old copy jumps to the tier copy (default), 1 = keep links only, 0 = full scan
         extern u32 gba_xltmkeep;
         gba_xltmkeep = (u32)atoi(line + 7);

@@ -1904,3 +1904,28 @@ NWRAM fills +0.98 %. First try (256 entries, full list -> full scan): +0.60 % (l
 Worse: Shrek 2 +6.3 %, Justice League +4.8 %: tier 98 % full in TMKEEP 1; TMKEEP 2 moves a few more
 blocks -> one tier reset -> xtranslate +11..13 M in the window (tier capacity edge, PLAN P3.2).
 DSi A/B v150c_k1 / v150c_k2 running.
+
+### v150d (TIERHITS knob), v150e (tier ring), F38 (Mac)
+
+v150d: release knob `TIERHITS n` (DTCM .sbss, 0 = 64; an initialized DTCM variable moved .sbss to
+0x02FF4004, so gba_core lost 252 B to its alignment: not used). a9lib same binary vs 64:
+
+| TIERHITS | Mean est | Median | No reset (base and new) | Reset already at 64 | New reset |
+|---|---|---|---|---|---|
+| 32 | +0.49 % | -1.11 % | -1.63 % (33) | -2.60 % (12) | +8.12 % (14) |
+| 16 | -0.76 % | -1.36 % | -2.22 % (22) | -9.02 % (12) | +4.49 % (25) |
+
+v150e: tier ring (`TIERRESET 0`, default): full tier -> evict the oldest 32 KB chunk ahead (blocks,
+redirect records into it, link slots), as the arena ring. a9games EXACT; a9lib same binary vs TIERRESET 1:
+
+| Config | Mean est | Median | Better / worse | ROMs that reset at base |
+|---|---|---|---|---|
+| ring, 64 | -0.70 % | 0.00 % | 12 / 0 | -3.44 % (12) |
+| ring, 32 | +2.49 % | -0.08 % | 29 / 28 | +8.99 % |
+| ring, 16 | +13.19 % | +5.94 % | 19 / 36 | +34.4 % |
+
+Ring at 64: no ROM worse. Lower thresholds thrash a FIFO tier (moves 24.9 k -> 45.9 k (32) -> 92.5 k (16);
+Mario Kart +74 %): the hot code at 16 does not fit 448 KB. The old reset hid this with its 30 s throttle.
+Decision: ring on, TIERHITS 64. A lower threshold needs an eviction that keeps used blocks (next item).
+F38: P2.0 closed by code read (no interpreted gap after a budget exit).
+DSi: v150c_k1 (TMKEEP 1) 35.47 fps (v150b_k1 35.44: repeat); v150c_k2 running.

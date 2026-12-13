@@ -359,6 +359,9 @@ u32 gba_xltier = 1;                     // DEV default = release (TIER=1, v145f)
 #define gba_xltier 0
 #endif
 static u32 *tier_base GBA_DTCMB, tier_words GBA_DTCMB, tier_used GBA_DTCMB;
+static u32 tier_evpos;                  // v150e: tier ring: words [tier_used, tier_evpos) are free (tier_words: no ring wrap yet)
+static u32 tier_chunks;                 // v150e: tier chunks evicted (ring mode)
+u32 gba_xltierreset GBA_DTCMB;           // v150e knob TIERRESET 1: full tier reset when full (v150d and before); 0: ring
 #define TIER_END 0x03780000u          // WRAM-C 0x03700000 + WRAM-B 0x03740000 (256 KB each)
 u32 jita_tier_lo, jita_tier_hi;         // PC sampler (gba_video.c)
 // v128: tier moves from PC samples. The sampler (gba_video.c, 3 per DS frame)
@@ -385,6 +388,9 @@ static u16 amap[A_ARENA_WORDS / 64];
 #ifndef TIER_HITS
 #define TIER_HITS 64                    // entries after translation before the move (24: 15,164 moves, 45 resets per Lazarus bench)
 #endif
+// v150d (PLAN P3.2): release knob TIERHITS n (same-binary A/B). DTCM .sbss (an initialized DTCM
+// variable moves .sbss off 0x02FF4000: gba_core then wastes 252 B for its alignment, F37); 0 = TIER_HITS (jita_init).
+u32 gba_xltierhits GBA_DTCMB;
 #define TIER_RESET_FRAMES 1800          // at most one tier reset per 30 s (else: no more moves until then)
 #define TIER_VEN 128                    // veneers at the tier start (2 words each)
 // "Use credit" helpers per K (tseg with add = 0), after the veneer pool, made
@@ -467,7 +473,7 @@ static bool tier_init(void)
     if (nw[0] != 0x12345678 || nw[0xFFFF] != 0x9ABCDEF0) { TRAPLOG("GBA_TIER", "off=rw"); return false; }
     tier_mpu();
     u32 base = ((u32)(uintptr_t)__nwram_end + 0xFFF) & ~0xFFFu;
-    tier_base = (u32 *)(uintptr_t)base; tier_words = (TIER_END - base) / 4; tier_used = TIER_FIRST; tier_nven = 0;
+    tier_base = (u32 *)(uintptr_t)base; tier_words = (TIER_END - base) / 4; tier_used = TIER_FIRST; tier_evpos = tier_words; tier_nven = 0;
     if (!gba_xlnotkn) {
         u32 *w = tier_base + 2 * TIER_VEN;
         for (u32 K = 1; K <= TK_MAX; K++, w += 7) {   // s = min(c, K): x -= s, c -= s (as tseg_k)
@@ -3473,7 +3479,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
     // 8 words of slack: after an overflow, fix-ups still patch cb[cn] (one
     // word past the last one written). At the end of ITCM that is no memory
     // (data abort, found with melonDS + GDB).
-    if (to_itcm) { cb = tier_base + tier_used; climit = tier_used + 8 < tier_words ? tier_words - tier_used - 8 : 0; }   // the NWRAM tier
+    if (to_itcm) { cb = tier_base + tier_used; climit = tier_used + 8 < tier_evpos ? tier_evpos - tier_used - 8 : 0; }   // the NWRAM tier
     else { cb = arena + aused; climit = evict_pos - aused - 8; }   // 8 words slack: live code behind evict_pos
     cn = 0; nlit = 0; ovf = false; ovf_cap = false; nmiss = 0; nfwd = 0; pn = px = 0; ntex = 0; npool = 0;
     // Budget segments: a check point at the block start, at labels that need
@@ -4235,7 +4241,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     memset(xvar, 0, sizeof(xvar));
     if (xg) memset(xg->xl_hot, 0, sizeof(xg->xl_hot));
     itcm_used = itcm_stub_end;
-    tier_used = TIER_FIRST; tier_nven = 0;                   // tier blocks go too (veneer pool and credit helpers stay)
+    tier_used = TIER_FIRST; tier_evpos = tier_words; tier_nven = 0;   // tier blocks go too (veneer pool and credit helpers stay)
     cb = arena; cn = 0; nlit = 0; ovf = false; climit = A_ARENA_WORDS;
     u32 cap = e_cap;
     e_cap = 4096;                                            // stubs (maybe) + shared entry/exit, one emission
@@ -4763,6 +4769,20 @@ static void rd_restore_all(void)
     }
     rd_n = 0;
 }
+// v150e: tier chunk [lo, hi) goes: old copies that jump into it run their own code again.
+static void rd_untarget(const u32 *lo, const u32 *hi)
+{
+    for (u32 i = 0; i < rd_n; ) {
+        u32 *o = rd_list[i].at;
+        const u32 *t = (const u32 *)(uintptr_t)o[1];             // its tier target (lent[1])
+        if (t >= lo && t < hi) {
+            o[0] = rd_list[i].w[0]; o[1] = rd_list[i].w[1]; o[2] = rd_list[i].w[2]; o[LENT_SEQ] = rd_list[i].w[3];
+            DC_FlushRange(o, (LENT_SEQ + 1) * 4);
+            IC_InvalidateRange(o, (LENT_SEQ + 1) * 4);
+            rd_list[i] = rd_list[--rd_n];
+        } else i++;
+    }
+}
 __attribute__((long_call, noinline)) static void rd_drop(const u32 *lo, const u32 *hi)   // main RAM (ensure_room inlines into ITCM get_block)
 {
     for (u32 i = 0; i < rd_n; )
@@ -4846,8 +4866,35 @@ static void tier_reset(void)
     rd_restore_all();                   // v150c: old arena copies run their own code again
     slots_evict(tier_base, tier_base + tier_words);
     tier_used = TIER_FIRST;
+    tier_evpos = tier_words;
     tier_resets++;
     jita_stats.flushes++;
+}
+
+// v150e: the tier as a ring (as the arena ring, ensure_room): room for one more block at tier_used,
+// evicting the oldest tier chunk(s) ahead. Was: forget the whole tier when full (tier_reset), which
+// cost a full re-translation (twice: ring, then tier) of the hot code: a9lib v150d TIERHITS 16, ROMs
+// with a new reset +4.5 % est, the others -2.2..-9 %.
+#define TIER_CHUNK 8192                 // words (32 KB; the tier: 114,688 words)
+__attribute__((long_call, noinline)) static void tier_room(void)
+{
+    while (tier_evpos - tier_used < BLOCK_MAX_WORDS) {
+        if (tier_evpos >= tier_words) { tier_used = TIER_FIRST; tier_evpos = TIER_FIRST; }   // wrap
+        u32 lo = tier_evpos, hi = lo + TIER_CHUNK;
+        if (hi > tier_words) hi = tier_words;
+        const u32 *clo = tier_base + lo, *chi = tier_base + hi;
+        for (u32 i = 0; i < (1u << A_HASH_BITS); i++) {
+            ablock_t *t = &atab[i];
+            if (t->itcm != 1 || !t->code) continue;
+            const u32 *c = (t->lent && t->lent < t->code) ? t->lent : t->code;
+            if (c < chi && c + t->nwords > clo) { t->code = NULL; t->lent = NULL; t->hits = 0; t->itcm = 0; jita_stats.evicted++; }
+        }
+        rd_untarget(clo, chi);
+        slots_evict(clo, chi);
+        tier_evpos = hi;
+        tier_chunks++;
+        jita_stats.flushes++;
+    }
 }
 
 // v150b (PLAN P2.6): a moved ROM block keeps the links into its old arena copy. The old copy stays
@@ -4859,7 +4906,8 @@ static void tier_reset(void)
 u32 gba_xltmkeep = 2;                   // v150c: 2 = also redirect the old copy's entries to the tier copy
 __attribute__((long_call, noinline)) static void tier_move(gba_t *g, u32 key, ablock_t *b)
 {
-    if (tier_words - tier_used < BLOCK_MAX_WORDS) {
+    if (!gba_xltierreset && tier_evpos - tier_used < BLOCK_MAX_WORDS) tier_room();   // v150e: ring
+    if (tier_words - tier_used < BLOCK_MAX_WORDS && gba_xltierreset) {
 #ifdef ODSI_TNORESET
         b->itcm = 2; return;
 #endif
@@ -4922,9 +4970,9 @@ GBA_NWS(jita_smc_sweep) void jita_smc_sweep(gba_t *g)
 
 void jita_tier_log(void)
 {
-    if (gba_xltier) TRAPLOG("GBA_TIER", "on=%d used_words=%lu of=%lu moved=%lu resets=%lu veneers=%lu redirects=%lu live=%lu", tier_base != NULL,
+    if (gba_xltier) TRAPLOG("GBA_TIER", "on=%d used_words=%lu of=%lu moved=%lu resets=%lu veneers=%lu redirects=%lu live=%lu chunks=%lu", tier_base != NULL,
                             (unsigned long)tier_used, (unsigned long)tier_words, (unsigned long)tier_moved, (unsigned long)tier_resets,
-                            (unsigned long)tier_nven, (unsigned long)rd_made, (unsigned long)rd_n);
+                            (unsigned long)tier_nven, (unsigned long)rd_made, (unsigned long)rd_n, (unsigned long)tier_chunks);
 }
 // The translation fields of an entry (not key, hits, bad, mru, smc).
 static inline void xv_take(ablock_t *to, const ablock_t *from)
@@ -5047,7 +5095,7 @@ GBA_NWS(samp_promote) __attribute__((noinline)) static void samp_promote(gba_t *
             const u32 *lo = (b->lent && b->lent < b->code) ? b->lent : b->code;
             u32 a = (u32)(uintptr_t)lo - (u32)(uintptr_t)arena;
             if (off < a || off >= a + 4u * b->nwords) continue;
-            if (!b->smc && b->hits < TIER_HITS && (b->hits += SAMP_W) >= TIER_HITS) tier_move(g, b->key, b);
+            if (!b->smc && b->hits < gba_xltierhits && (b->hits += SAMP_W) >= gba_xltierhits) tier_move(g, b->key, b);
             break;
         }
     }
@@ -5098,7 +5146,7 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
         }
         if (b->bad || (!hot && ++b->hits < XL_HOT)) return NULL;
     } else {
-        if (gba_xltier && tier_base && !b->itcm && !b->smc && ++b->hits >= TIER_HITS) tier_move(g, key, b);
+        if (gba_xltier && tier_base && !b->itcm && !b->smc && ++b->hits >= gba_xltierhits) tier_move(g, key, b);
         if (!b->nsrc) return b;                                  // ROM: never changes
 #ifdef ODSI_DEV
         jita_stats.checks++;
@@ -5783,6 +5831,7 @@ void odsi_xl_io(void);                  // xl_io.s
 
 bool jita_init(gba_t *g)
 {
+    if (!gba_xltierhits) gba_xltierhits = TIER_HITS;   // v150d: knob default
 #ifndef XLB_HOST
     g->xl_io = (u32)(uintptr_t)odsi_xl_io;
 #endif
@@ -5792,7 +5841,7 @@ bool jita_init(gba_t *g)
     m4a_o = 0;                                                // a new run: no known mixer loop
     jita_m4a_on = 1;
     jita_m4a_found = 0;
-    tier_moved = 0; tier_resets = 0; tier_reset_frame = 0; rd_made = 0;
+    tier_moved = 0; tier_resets = 0; tier_reset_frame = 0; rd_made = 0; tier_chunks = 0;
 #ifndef XLB_HOST
     if (gba_xltier) tier_init();
 #endif

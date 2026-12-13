@@ -131,6 +131,7 @@ instructions/GI.
 |---|---|---|---|---|
 | P3.1 | Measure code density: host bytes and host instructions per GI per block kind; I-lines touched per frame (Q15) | 0.25 I-fills per GI now | - | numbers in DATA.md |
 | P3.2 | **Tier threshold** as a runtime knob (`TIERHITS n`; now `TIER_HITS` 64 at compile time): A/B 16 / 32 / 64, after P2.6 | 31 % of translated instructions still run from the arena (main-RAM I-fills x50 vs NWRAM x25) | up to -4 % (arena I-fills 4.1 -> ~2) | more moves = more `tier_move` cost (P2.6 first); tier resets (476 KB) |
+| P3.2b | **Tier ring** (v150e, knob `TIERRESET`): when the tier is full, evict the oldest 32 KB chunk ahead (as the arena ring) instead of forgetting the whole tier. Data (a9lib v150d, TIERHITS 16 vs 64): ROMs without a reset -2.2 %, ROMs that already reset -9.0 % (median -11 %), ROMs with a new reset +4.5 %. The ring removes the reset cost, so a lower threshold can pay everywhere | est per ROM, 59/59 EXACT; DSi A/B | moved blocks evicted and moved again (churn): count `chunks=` |
 | P3.3 | **Hot/cold split in emitted blocks**: exit stubs, budget-fail paths, rare I/O paths into a cold area | I-fills follow code size | part of 8.3 est/GI | exactness unchanged (same code, other place) |
 | P3.4 | **Fewer literal loads**: arena literals = 24 % of the translated code's D-fills. `g`-relative constants (DTCM) for stub addresses and common constants; MOV/ORR for small constants | 0.86 est/GI | -1 to -1.5 % | ARMv5TE has no MOVW/MOVT |
 | P3.5 | **Inline stub fast paths** for the top stub kinds (`stub_ldf[8]`, `stub_ld[0]`, `stub_ld[3]`, `stub_ldf[3]`, `rstub_ld[0]`, `stub_st[1]`): a region-predicted inline path with a one-compare guard; the stub as the slow path | stubs = 10.4 % of est, 4.8 instructions/GI | -2 to -4 % | code size (I-fills up): measure both sides with est |
@@ -172,7 +173,7 @@ Target: dispatcher + loop + event cost per GI near 0 -> HC/I near
 | Q7 | D-cache lockdown (1 way = 1 KB) for hot data (H2)? | DEV knob, same binary | open, after P1.1 |
 | Q8 | ARM7 idle time (H6)? | P0.6 | open |
 | Q10 | What is the missing 62 % (DSi/est)? | P0.2 | open |
-| Q12 | How many interpreted GI follow a budget exit? | IPROF classes in DEV a9lib | open (gates P2.0) |
+| Q12 | How many interpreted GI follow a budget exit? | code read | **answered (F38): 0** (break -> jit_resume) |
 | Q13 | Which instructions do n0 exits refuse? | GBA_XLRUNPC + disassembly, 5 top ROMs | open (gates P2.7) |
 | Q14 | What does one tier move or one new block cost in cycles? | a9sim `-count tier_move` + profile | open (sizes P2.5, P2.6, P3.2) |
 | Q15 | Host bytes per GI by block kind? | P3.1 | open |
@@ -198,8 +199,8 @@ Answered: Q2 (F30), Q3 (DATA.md H), Q4 (F25), Q9 (F31), Q11 (DATA.md 4).
 |---|---|---|
 | 1 | P0.5 result -> KNOWLEDGE; round-robin as boot default | **done** (F36); reverse-order repeat on the DSi |
 | 2 | P0.4, P1.1 | small, certain (12.9 % of D-fills), Mac-checkable |
-| 3 | P2.6, then P3.2 | P2.6 is the cost that blocks a lower tier threshold |
-| 4 | Q12 -> P2.0 | one counter decides; small change |
+| 3 | P2.6 (v150b/c), then P3.2 (v150d) + P3.2b tier ring (v150e) | P2.6 is the cost that blocks a lower tier threshold; the tier reset is the other one |
+| 4 | ~~Q12 -> P2.0~~ **closed (F38)**: the re-entry exists (gba_sync sets brk; outer loop -> jit_resume) | code read |
 | 5 | P0.9 -> P2.3 | the chain step is 9.7 % of est; find the hot lines first |
 | 6 | P2.1 + P2.2 (design note first) | the largest exit reasons (39 % + 27 %) |
 | 7 | Q13 -> P2.7, then P2.4, P2.5 | per-reason exits |

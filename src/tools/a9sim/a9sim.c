@@ -158,7 +158,9 @@ static inline u32 page_attr(u32 a)
 #define ISETS 64
 typedef struct { u32 tag; u8 valid; u32 dirty; } dline_t;           // dirty: byte mask
 typedef struct { u32 tag; u8 valid; u8 used; u8 data[32]; } iline_t;   // used: words fetched since the fill (line use, 2026-12-13)
-static u64 il_fills[4], il_words[4];   // per region of the line (0 other, 1 arena, 2 tier, 3 itcm): evicted lines, words used
+static u32 *tw_cnt;   // A9SIM_TIERDUMP=file: tier words executed (file.bin: code, file.cnt: u32 counts)
+static u64 il_fills[4], il_words[4], fp_lines[4]; static u32 *fp_stamp, fp_frame, fp_frames;   // fp: distinct I-lines per probe (footprint)
+static u64 probes;   // per region of the line (0 other, 1 arena, 2 tier, 3 itcm): evicted lines, words used
 static dline_t dc[DSETS][4]; static u8 dc_rr[DSETS];
 static iline_t ic[ISETS][4]; static u8 ic_rr[ISETS];
 static u64 hz_count[4];
@@ -226,6 +228,12 @@ static inline void fetch_check(u32 a, int size)
     if (d && (d->dirty >> (a & 31)) & ((1u << size) - 1)) hazard(0, a);
     if (!(at & 2)) return;
     u32 tag = a >> 5, s = tag & (ISETS - 1);
+    if (probe_ret) {                            // footprint: first fetch from this line in this probe
+        if (!fp_stamp) fp_stamp = calloc(1u << 20, 4);
+        u32 fi = tag & 0xFFFFF;
+        if (fp_stamp[fi] != fp_frame) { fp_stamp[fi] = fp_frame;
+            u32 la = a & ~31u; fp_lines[(la >> 24) == 2 ? (la >= reg_heap0) : (la >> 20) == 0x037 ? (la >= tier0 ? 2 : 0) : (la >> 24) == 1 ? 3 : 0]++; }
+    }
     u8 *h = host(a & ~31u, false);
     for (int w = 0; w < 4; w++) if (ic[s][w].valid && ic[s][w].tag == tag) {
         if (memcmp(ic[s][w].data + (a & 31), h + (a & 31), size)) {
@@ -636,6 +644,7 @@ static u32 win_from, win_calls; static bool win_set;
 static void h_present(void)
 {
     if (!win_from || !probe_ret) return;
+    fp_frame++; if (probe_ret) fp_frames++;
     if (++win_calls != win_from) return;
     win_set = true; probe_i0 = C.icount;
     for (int i = 0; i < 3; i++) { pm0[i] = miss_ic[i]; pm0[3 + i] = miss_dc[i]; }
@@ -768,6 +777,7 @@ int main(int argc, char **argv)
     if (count_sym) { u32 a = sym_addr(count_sym); if (!a) { fprintf(stderr, "a9sim: no symbol %s\n", count_sym); return 1; } hle_add(a, &count_hle); }
     if (prof_on) { prof_itcm = calloc(0x4000, 4); prof_ram = calloc(0x800000, 4); prof_nw = calloc(0x80000, 4); }
     { u32 ne = sym_addr("__nwfree"); if (!ne) ne = sym_addr("__nwram_end"); if (ne) tier0 = (ne + 0xFFF) & ~0xFFFu; }   // v150g: __nwfree      // xlate.c: tier_base = __nwram_end rounded up to 4 KB
+    if (getenv("A9SIM_TIERDUMP")) tw_cnt = calloc(1u << 18, 4);
     reg_heap0 = sym_addr("__twl_end__"); if (!reg_heap0) reg_heap0 = 0x02100000;
     win_from = getenv("A9SIM_WINDOW") ? (u32)atoi(getenv("A9SIM_WINDOW")) : 0;
     cpu_set_cpsr(0xD3);                           // SVC, IRQ/FIQ off, ARM
@@ -793,7 +803,8 @@ int main(int argc, char **argv)
         if (probe_ret && pc == probe_ret) { probe_icount += C.icount - probe_i0; probe_ret = 0;
             for (int i = 0; i < 3; i++) { pmiss[i] += miss_ic[i] - pm0[i]; pmiss[3 + i] += miss_dc[i] - pm0[3 + i]; } }
         if (pslot) { *pslot += (u32)(fill_cost() - pw0); pslot = NULL; }   // -profc: the last instruction's fills
-        if (probe_ret) { cur_reg = (pc >> 24) == 2 ? (pc >= reg_heap0) : (pc >> 20) == 0x037 ? (pc >= tier0 ? 2 : 0) : (pc >> 24) == 1 ? 3 : 0; rins[cur_reg]++; }
+        if (probe_ret) { cur_reg = (pc >> 24) == 2 ? (pc >= reg_heap0) : (pc >> 20) == 0x037 ? (pc >= tier0 ? 2 : 0) : (pc >> 24) == 1 ? 3 : 0; rins[cur_reg]++;
+            if (cur_reg == 2 && tw_cnt) { u32 k = (pc - tier0) >> 2; if (k < (1u << 18)) tw_cnt[k]++; } }
         if (prof_on && probe_ret) {
             u32 *sl = (pc >> 24) == 1 ? &prof_itcm[(pc & 0x7FFF) >> 1] : (pc >> 24) == 2 ? &prof_ram[(pc & 0xFFFFFF) >> 1] :
                       (pc >> 20) == 0x037 ? &prof_nw[(pc & 0xFFFFF) >> 1] : NULL;
@@ -852,11 +863,17 @@ int main(int argc, char **argv)
     {   static const char *rn[4] = { "other", "arena", "tier", "itcm" };
         { static const char *rn[4] = { "other", "arena", "tier", "itcm" };
           for (int r = 0; r < 4; r++) if (il_fills[r]) fprintf(stderr, "A9SIM_ILINE %s evicted=%llu words=%llu per_line=%.2f\n", rn[r],
-              (unsigned long long)il_fills[r], (unsigned long long)il_words[r], (double)il_words[r] / il_fills[r]); }
+              (unsigned long long)il_fills[r], (unsigned long long)il_words[r], (double)il_words[r] / il_fills[r]);
+          for (int r = 0; r < 4; r++) fprintf(stderr, "A9SIM_IFOOT %s lines_per_probe=%.1f\n", rn[r], fp_frames ? (double)fp_lines[r] / fp_frames : 0.0); }
         fprintf(stderr, "A9SIM_RFILL tier0=%08x (fills by region of the executing code: I main, I NWRAM, D main, D NWRAM)\n", tier0);
         for (int r = 0; r < 4; r++)
             fprintf(stderr, "A9SIM_RFILL %s ins=%llu imain=%llu inw=%llu dmain=%llu dnw=%llu\n", rn[r], (unsigned long long)rins[r],
                     (unsigned long long)rfill[r][0], (unsigned long long)rfill[r][1], (unsigned long long)rfill[r][2], (unsigned long long)rfill[r][3]); }
+    if (tw_cnt) { const char *f = getenv("A9SIM_TIERDUMP"); char fn[512]; u32 n = 1u << 18;
+        snprintf(fn, sizeof fn, "%s.cnt", f); FILE *o = fopen(fn, "wb"); if (o) { fwrite(tw_cnt, 4, n, o); fclose(o); }
+        snprintf(fn, sizeof fn, "%s.bin", f); o = fopen(fn, "wb");
+        if (o) { for (u32 k = 0; k < n; k++) { u8 *h = sim_code_at(tier0 + 4 * k); u32 w = h ? (u32)h[0] | h[1] << 8 | h[2] << 16 | (u32)h[3] << 24 : 0; fwrite(&w, 4, 1, o); } fclose(o); }
+        fprintf(stderr, "A9SIM_TIERDUMP base=%08x\n", tier0); }
     if (win_from) fprintf(stderr, "A9SIM_WINDOW from=%u frames=%u set=%d\n", win_from, win_calls >= win_from ? win_calls - win_from : 0, win_set);
     fprintf(stderr, "A9SIM_PROBE runs=%llu instructions=%llu ic_main=%llu ic_nw=%llu dc_main=%llu dc_nw=%llu est=%llu\n",
             (unsigned long long)probes, (unsigned long long)probe_icount, (unsigned long long)pmiss[0], (unsigned long long)pmiss[1],
@@ -866,6 +883,7 @@ int main(int argc, char **argv)
         static const char *tabs[] = { "stub_ld", "stub_st", "rstub", "rstub_ld", "stub_ldf", "stub_stf", "stub_ldp", "stub_stp", "stub_st0" };
         u32 ib = sym_addr("itcm_base"), ie = sym_addr("itcm_stub_end");
         u32 base = ib ? mem_r32(ib) : 0, end = base && ie ? base + 4 * mem_r32(ie) : 0;
+        fprintf(stderr, "A9SIM_ITCM stubs %08x..%08x free=%u\n", base, end, end ? 0x01008000u - end : 0);
         int extra = 0; sym_t *ns = realloc(syms, sizeof(sym_t) * (size_t)(nsyms + 160));
         if (ns && base) {
             syms = ns;
@@ -916,6 +934,15 @@ int main(int argc, char **argv)
                 (unsigned long long)xl_arena, (unsigned long long)xl_tier, (unsigned long long)prof_other);
         int profn = getenv("A9SIM_PROFN") ? atoi(getenv("A9SIM_PROFN")) : 25;   // A9SIM_PROFN=n: more lines (raw weight after the name)
         for (int i = 0; i < np && i < profn; i++) fprintf(stderr, "A9SIM_PROF %6.2f%% %s %llu\n", 100.0 * ps[i].c / (tot ? tot : 1), ps[i].n, (unsigned long long)ps[i].c);
+        if (getenv("A9SIM_PROFPC")) {       // A9SIM_PROFPC=sym,sym: weight per instruction of ITCM functions
+            char buf[256]; snprintf(buf, sizeof buf, "%s", getenv("A9SIM_PROFPC"));
+            for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
+                u32 a0 = sym_addr(t) & ~1u; if ((a0 >> 24) != 1) continue;
+                u32 a1 = a0; for (int i = 0; i < nsyms; i++) if ((syms[i].addr & ~1u) == a0 && syms[i].size) a1 = a0 + syms[i].size;
+                if (a1 == a0) a1 = a0 + 0x400;
+                for (u32 a = a0; a < a1; a += 2) { u32 w = prof_itcm[(a & 0x7FFF) >> 1]; if (w) fprintf(stderr, "A9SIM_PROFPC %s %08x %u\n", t, a, w); }
+            }
+        }
     }
     fprintf(stderr, "A9SIM_END instructions=%llu vblanks=%llu stop=%s hazards fetch_dirty=%llu stale_icache=%llu dma_dirty=%llu dinval_dirty=%llu\n",
             (unsigned long long)C.icount, (unsigned long long)frames, stop_now ? (probe_seen ? "autorun_done" : "exit") : C.icount >= maxn ? "limit" : "autorun_end",

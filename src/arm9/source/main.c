@@ -725,6 +725,9 @@ static void autorun_one(const char *line)
     else if (!strcmp(line, "XLNOIRQD")) { extern u32 gba_xlnoirqd; gba_xlnoirqd = 1; }       // A/B: IE/IF/IME stores through gba_write16 (v148v)
     else if (!strcmp(line, "XLNODMALD")) { extern u32 gba_xlnodmald; gba_xlnodmald = 1; }     // A/B: DMA control loads leave native code (v148v)
     else if (!strcmp(line, "XLNODMAX")) { extern u32 gba_xlnodmax; gba_xlnodmax = 1; }       // A/B: immediate DMA starts leave native code (v146c)
+    else if (!strcmp(line, "XLEVOLD")) { extern u32 gba_xlevold; gba_xlevold = 1; }   // A/B: ring chunks without the straddling-block fix (before v151j)
+    else if (!strcmp(line, "CASCOLD")) { extern u32 gba_casc_old; gba_casc_old = 1; }   // A/B: before v151i
+    else if (!strcmp(line, "TMIEOLD")) { extern u32 gba_tmie_old; gba_tmie_old = 1; }   // A/B: timer IRQ overflows are events without IE (before v151g)
     else if (!strcmp(line, "XLNOCART")) {                // A/B: Game Pak WS1/WS2 loads leave native code (before v151b)
 #ifdef ODSI_DEV
         extern u32 gba_xlnocart;

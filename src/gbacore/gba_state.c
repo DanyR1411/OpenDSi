@@ -107,6 +107,7 @@ GBA_NWTAIL int gba_state_load_fn(gba_t *g, u32 (*rd)(void *ctx, void *dst, u32 n
     // Caches and host state: start empty (no results depend on them).
     g->stop = STOP_NONE;
     g->ev_ok = 0;
+    gba_tm_lazy(g, 0, 0);                                      // v151g
     g->brk = 1;
     g->in_dma = 0;
     g->xl_due = 0;

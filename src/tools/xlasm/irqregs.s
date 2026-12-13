@@ -22,6 +22,10 @@ irqregs:
     ldrb  r0, [r12, #PFLIVE]
     cmp   r0, #0
     bne   generic
+    add   r0, r12, #0x1600      @ v151g: a timer IRQ not in IE (irq_lazy): IF may lag: all to C
+    ldrh  r0, [r0, #0xBA]
+    cmp   r0, #0
+    bne   generic
     push  {r1-r9}
     ldr   r1, [lr]
     mov   r2, r1, lsr #24

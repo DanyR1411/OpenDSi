@@ -18,7 +18,7 @@
 #ifdef ODSI_DEV
     .section .text.m4a_core2, "ax", %progbits
 #else
-    .section .itcm.text.m4a_core2, "ax", %progbits   @ release: ITCM (as gba_m4a_fast, GBA_M4AFAST)
+    .section .nwram.text.m4a_mix, "ax", %progbits    @ release: NWRAM (as gba_m4a_fast, GBA_M4AMIX; v151g)
 #endif
     .arm
 

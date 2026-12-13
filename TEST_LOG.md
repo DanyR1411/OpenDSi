@@ -2007,3 +2007,23 @@ per-line hook, settings key, probe flags; autorun FAST ON/OFF and GOV are ignore
 a9sim: odsi_crc32 runs natively (the end-of-run state CRC was in the window, up to 8 % of est).
 Near-60 ROMs: 25-35 % of their time is idle-wait machinery (PLAN P4b); next: wake-event predictor.
 ITCM: the emitted stubs sit at the ITCM end (~0xBC B free); +0x144 B pushed them to main RAM (+7 % est).
+
+### v151g-j (2026-12-13): lazy timer IRQs, ring eviction fix
+
+| Build | Change | Mac est | DSi mean | at 60 | EXACT |
+|---|---|---|---|---|---|
+| v151e_r2 | repeat of v151e (noise) | - | 39.24 (+0.04 %) | 4 | 59/59 |
+| v151g | timer IRQ with its IE bit off: no event (IF set at the next tick; native IF access to C) | -3.7 % | 41.55 (58 ROMs) | 7 | 58 + 1 crash |
+| v151h | lazy mask at IE / timer writes and state load (not per event) | -4.1 % | - | - | sim 59/59 |
+| v151i | cascaded IRQ timer: only its own overflow is an event | -0.9 % vs h | 42.54 (+8.4 %) | 8 | 59/59 |
+| v151j | ring eviction grows to a straddling block's end | +0.27 % | running | | sim 59/59 |
+
+DSi: Iridion 56.9 -> 92.6, 3 Games 58.0 -> 96.5, CT SF 57.3 -> 84.4, Tang Tang 54.6 -> 72.9, Spiderman 3
++31 %, THPS3 +28 %, Crash Bandicoot +24 %. Sim predicts DSi fps per ROM: v151g mean error +0.2 %, none over 8 %.
+m4a mixer (gba_m4a_fast, m4a_core2) moved ITCM -> NWRAM (not run in any library ROM): 1.8 KB ITCM for stubs.
+Crash: v151g DBZ Taiketsu [E] (DSi, once): wild jump into the NWRAM load copy. Reproduced in a9sim with
+TIERHITS 8 (NFSU2): a block that runs past a ring chunk end was evicted, but links to its entry (past the
+chunk: ARM entries are at the block end) stayed; the body was overwritten later. Fix in ensure_room and
+tier_room (A/B knob XLEVOLD). a9sim tools added: fatal code dumps, branch trail with sources and lr,
+A9SIM_WATCHW (write watch), A9SIM_TRACE (call log), A9SIM_ENTERW (entries into a range), A9SIM_DUMPAT.
+fastbench.sh: stops when the last ROM's row is in (a crashed ROM has no row; it waited 90 min).

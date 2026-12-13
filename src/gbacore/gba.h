@@ -21,7 +21,10 @@
 #else
 #define GBA_HOTREL __attribute__((section(".itcm.text.gbarel"), target("arm"), noinline))
 #endif
-#define GBA_M4AFAST GBA_HOTREL      // the lean mixer path (gba_m4a_fast) and m4a_core2.s follow it
+#define GBA_M4AFAST GBA_HOTREL      // m4a_head / m4a_try (xlate.c)
+// v151g: the mixer itself (gba_m4a_fast, m4a_core2.s) in NWRAM: not run in any of the
+// 59 library ROMs (m4a_head finds no mixer loop); its 1.8 KB of ITCM went to the stubs.
+#define GBA_M4AMIX __attribute__((section(".nwram.text.m4a_mix"), target("arm"), noinline, long_call))
 // GBA_HOTD: ITCM in release (same section as GBA_HOT: identical release
 // layout), main RAM in DEV (the DEV tools fill its ITCM; the stubs need room).
 #ifdef ODSI_DEV
@@ -66,6 +69,7 @@
 #define GBA_ARMFN
 #define GBA_HOTREL
 #define GBA_M4AFAST
+#define GBA_M4AMIX
 #define GBA_HOT
 #define GBA_HOTD
 #define GBA_WARM
@@ -204,7 +208,7 @@ typedef struct gba_s {
     u32 rom_gen;           // +1 at each ROM page load (a page may be evicted)
     u8 in_loop_sync;       // 1: sync outside an instruction (DMA cycles then are not ticked)
     u8 xl_due;             // M3: native code stopped at a taken branch with the event due: the caller processes it
-    u16 fast_stall;        // unused (was fast mode, removed 2026-12-13; kept: struct layout)
+    u16 irq_lazy;          // v151g: timers whose IRQ overflow is no event (IRQ on, IE bit off): IF may lag; native IF reads leave (offset 0x16BA: irqregs.s)
     // Block translator hook (DS only; NULL = interpreter only). Runs native
     // code for pc if it ends within 'avail' cycles and 'left' instructions;
     // returns the next pc and sets *n (0 = not run) and *cyc.
@@ -304,7 +308,8 @@ void gba_timer_advance(gba_t *g, int n, u32 cyc);   // one timer only (no IRQ, n
 bool gba_m4a_at(const gba_t *g, u32 o);      // the loop's outer head is at IWRAM o
 u32 gba_m4a_run(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *x);
 u32 gba_m4a_run_at(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n, u32 *x);
-u32 gba_m4a_fast(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n, u32 *x);   // ARM9: lean path, *n = 0 when not run   // at: 1 = O, 2 = L (checked)
+__attribute__((long_call)) void gba_tm_lazy(gba_t *g, u32 off, u32 v);   // v151g: g->irq_lazy (gba_mem.c)
+GBA_M4AMIX u32 gba_m4a_fast(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n, u32 *x);   // ARM9: lean path, *n = 0 when not run   // at: 1 = O, 2 = L (checked)
 // Cartridge clock (g->rtc != NULL).
 void gba_rtc_reset(gba_t *g);                // from gba_reset
 void gba_eeprom_reset(void);                 // from gba_reset (save type EEPROM)

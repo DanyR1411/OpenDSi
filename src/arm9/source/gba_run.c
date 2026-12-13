@@ -532,10 +532,10 @@ GBA_COLD static void gba_hang_state(void)
 {
     gba_t *g = &gba_core;
     CRASHLOG("GBA_HANG", "frame=%lu pc=%08lx cpsr=%08lx sp=%08lx irqsp=%08lx halted=%d in_dma=%d cycles=%lu tick_pending=%lu next_event=%lu "
-             "line_cycle=%lu vcount=%lu fast_stall=%u ie=%04x if=%04x ime=%u dma=%04x,%04x,%04x,%04x dmacnt=%lu,%lu,%lu,%lu",
+             "line_cycle=%lu vcount=%lu irq_lazy=%u ie=%04x if=%04x ime=%u dma=%04x,%04x,%04x,%04x dmacnt=%lu,%lu,%lu,%lu",
              (unsigned long)g->frames, (unsigned long)g->r[15], (unsigned long)g->cpsr, (unsigned long)g->r[13], (unsigned long)g->bank_r13[2],
              (int)g->halted, (int)g->in_dma, (unsigned long)(u32)g->cycles, (unsigned long)g->tick_pending, (unsigned long)g->next_event,
-             (unsigned long)g->line_cycle, (unsigned long)g->vcount, (unsigned)g->fast_stall,
+             (unsigned long)g->line_cycle, (unsigned long)g->vcount, (unsigned)g->irq_lazy,
              IO16(g, 0x200), IO16(g, 0x202), (unsigned)IO16(g, 0x208),
              IO16(g, 0xBA), IO16(g, 0xC6), IO16(g, 0xD2), IO16(g, 0xDE),
              (unsigned long)g->dma_cnt[0], (unsigned long)g->dma_cnt[1], (unsigned long)g->dma_cnt[2], (unsigned long)g->dma_cnt[3]);
@@ -859,6 +859,12 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     { extern void jita_tier_log(void); if (gba_jita_on) jita_tier_log(); }   // NWRAM tier use (release too)
 #ifdef ODSI_DEV
     if (g->stop != STOP_FRAMES) { extern void jita_ring_dump(void); if (gba_jita_on) jita_ring_dump(); }
+#endif
+#ifdef ODSI_DEV
+    { extern u32 gba_irq_count;
+    TRAPLOG("GBA_IRQST", "ie=%04x if=%04x ime=%u stat=%04x tmctl=%04x,%04x,%04x,%04x dmactl=%04x,%04x,%04x,%04x irqs=%lu",
+            IO16(g, 0x200), IO16(g, 0x202), (unsigned)IO16(g, 0x208), IO16(g, 0x004), IO16(g, 0x102), IO16(g, 0x106),
+            IO16(g, 0x10A), IO16(g, 0x10E), IO16(g, 0xBA), IO16(g, 0xC6), IO16(g, 0xD2), IO16(g, 0xDE), (unsigned long)gba_irq_count); }
 #endif
     TRAPLOG("GBA_RUN_END", "stop=%s pc=%08lx opcode=%08lx thumb=%lu text=\"%s\" frames=%lu "
             "instructions=%llu spin_skipped=%llu real_ms=%lu fps_x10=%lu mips_x10=%lu page_misses=%lu "

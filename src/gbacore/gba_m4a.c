@@ -386,7 +386,7 @@ static u32 m4a_check(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_o
 #if defined(ARM9) && defined(__NDS__)
 __attribute__((optimize("Os")))     // ITCM: size first (the stubs share the tail)
 #endif
-GBA_M4AFAST u32 gba_m4a_fast(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n_out, u32 *x_out)
+GBA_M4AMIX u32 gba_m4a_fast(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n_out, u32 *x_out)
 {
     *n_out = 0;
     *x_out = 0;

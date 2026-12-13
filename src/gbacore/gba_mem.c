@@ -518,10 +518,28 @@ GBA_HOTD static inline u32 hb_dist(const gba_t *g, u16 stat)
     return CYC_LINE - g->line_cycle + CYC_LINE * (LINES - 1 - g->vcount) + CYC_HDRAW;   // line 0
 }
 
+u32 gba_casc_old;                       // A/B CASCOLD: every overflow of a timer that feeds a cascaded IRQ timer is an event (before v151i)
+u32 gba_tmie_old;                       // A/B TMIEOLD: timer IRQ overflows are events without their IE bit (before v151g)
+// v151g: timers with their IRQ on but its IE bit off (g->irq_lazy), with v as the
+// new value of register off (0: none). Set at IE and timer-control writes (C paths)
+// and at state load, not per event (3 Games: 9.5 M est per window per event).
+// Native IE stores bail to C while irq_lazy != 0; with irq_lazy == 0 a native IE
+// store that clears a timer bit leaves the mask stale at 0: those overflows stay
+// events (more events, still exact). NWRAM: ITCM is full.
+GBA_NWS(gba_tm_lazy) void gba_tm_lazy(gba_t *g, u32 off, u32 v)
+{
+    u32 ie = gba_tmie_old ? 0xFFFF : off == 0x200 ? v : IO16(g, 0x200), lazy = 0;
+    for (u32 n = 0; n < 4; n++) {
+        u32 c = off == 0x102 + 4 * n ? v : IO16(g, 0x102 + 4 * n);
+        if ((c & 0xC0) == 0xC0 && !(ie & (8u << n))) lazy |= 1u << n;
+    }
+    if (lazy != g->irq_lazy) { g->irq_lazy = (u16)lazy; g->ev_ok = 0; }
+}
 GBA_HOTREL GBA_SMALL static u32 event_dist_full(gba_t *g, u32 *other)   // ~60 calls per frame: ITCM in release
 {
     u16 stat = IO16(g, 0x004);
     *other = 0;                                         // 0: no split (the caller recomputes in full)
+    u32 lazy = g->irq_lazy;                             // v151g
     if (!(stat & 2) && g->line_cycle >= CYC_HDRAW)
         return 1;                                       // HBlank start is due
     // HBlank is an event only when it has an effect the CPU can see without
@@ -571,9 +589,14 @@ GBA_HOTREL GBA_SMALL static u32 event_dist_full(gba_t *g, u32 *other)   // ~60 c
         }
     }
     // Timer overflow is an event only with its IRQ on, or when the next
-    // timer counts its overflows (cascade).
+    // timer counts its overflows (cascade). v151g: an IRQ also needs its IE
+    // bit (else the CPU never takes it; IF is set at the next tick: irq_lazy,
+    // IF reads sync or leave native code; IE stores that change a timer bit
+    // recompute this). Iridion, Tang Tang, CT Special Forces: timer 0 with
+    // its IRQ on but not in IE: hundreds of events per frame in idle waits.
     for (int n = 0; n < 4; n++) {
         u16 ctl = IO16(g, 0x102 + 4 * n);
+        if (lazy & (1u << n)) ctl &= ~0x40;             // v151g: as a timer without IRQ (sound refills stay events)
         if (!(ctl & 0x80) || (n > 0 && (ctl & 4)))
             continue;
         if (n < 2 && snd_k[n] && !(ctl & 0x40)) {       // sound refill overflow (k-th from now)
@@ -582,14 +605,23 @@ GBA_HOTREL GBA_SMALL static u32 event_dist_full(gba_t *g, u32 *other)   // ~60 c
             if (t < d) d = (u32)t;
         }
         bool need = (ctl & 0x40) || snd_all;
+        u32 jth = 1;                                    // v151i: the event is this timer's jth overflow
         for (int m = n + 1; m < 4 && !need; m++) {
             u16 c2 = IO16(g, 0x102 + 4 * m);
             if (!((c2 & 0x80) && (c2 & 4))) break;      // chain ends
-            need = c2 & 0x40;                           // a cascaded timer IRQ
+            need = (c2 & 0x40) && !(lazy & (1u << m));  // a cascaded timer IRQ (v151g: not lazy)
+            // v151i: timer n+1 counts these overflows and has the IRQ: only its
+            // own overflow is an event (the (0x10000 - counter)-th one of timer
+            // n; timers_tick adds cascade counts over any tick, and counter reads
+            // sync). Not for a sound timer or a longer chain (as before).
+            if (need && m == n + 1 && !gba_casc_old && !(m < 2 && snd_k[m]) &&
+                !(m < 3 && (IO16(g, 0x102 + 4 * (m + 1)) & 0x84) == 0x84))
+                jth = 0x10000u - g->tm_counter[m];
             if (!need && m == n + 1) need = true;       // keep cascade counts exact
         }
         if (!need) continue;
-        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n];
+        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n]
+              + (u64)(jth - 1) * ((u64)(0x10000u - g->tm_reload[n]) << tm_shift[ctl & 3]);
         if (t < d) d = (u32)t;
     }
     d = d ? d : 1;
@@ -834,6 +866,7 @@ GBA_NWS(io_write16) GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
                     ((o == 0x10A || o == 0x10E) && !((IO16(g, o) | v) & 0x80)));
         if (!keep) g->ev_ok = 0;
     }
+    { u32 o = off & 0x3FE; if (o == 0x200 || (o >= 0x102 && o <= 0x10E && (o & 3) == 2)) gba_tm_lazy(g, o, v); }   // v151g
     off &= 0x3FE;
     if (off >= 0x400)
         return;

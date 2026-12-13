@@ -718,6 +718,7 @@ static u64 xl_timer_ctl(gba_t *g, u32 off, u16 v, const u32 *saved, const u32 *s
         }
     }
     if ((old | v) & 0x80) g->ev_ok = 0;  // as io_write16 (stays stopped: the next event cannot move)
+    gba_tm_lazy(g, off, v);              // v151g: as io_write16
     IO16(g, off) = v;
     g->epoch++;
     g->mem_writes += 2;                  // wr16 + gba_write16
@@ -890,6 +891,7 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
                 // (v149a: fast mode too; the runaway was the fast-mode stall inside the helper's sync)
                 io_ns = !gba_xlnoirqd;
             } else if (!irq_regs) return 0;   // others change with time (timers) or are rare
+            else if (g->irq_lazy && off <= 0x203 && end >= 0x202) return 0;   // v151g: IF may lag (timer IRQ not in IE)
             else io_ns = !gba_xlnoirqd;      // v148w: IE/IF/IME change at events and CPU stores only
         } else if (irq_regs) {           // no IRQ may become pending in the block
             u32 ie = IO16(g, 0x200), iff = IO16(g, 0x202), ime = IO16(g, 0x208);
@@ -900,6 +902,7 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
                 else if ((b & ~1u) == 0x208) ime = (ime & ~(0xFFu << sh)) | (v << sh);
             }
             if ((ime & 1) && (ie & iff & 0x3FFF) && !(g->cpsr & 0x80)) return 0;
+            if (g->irq_lazy) return 0;   // v151g: IF may lag / an IE store may make a lazy timer IRQ an event: the interpreter
             if (!gba_xlnoirqd && ((size == 2 && off != 0x20A) || (size == 4 && off == 0x200))) {
                 // v148v: the store as io_write16 does it, without gba_write16's sync, brk and
                 // next-event pass: no event is due in the cycles not yet ticked (xl_pending
@@ -1703,29 +1706,30 @@ static void emit_rstub(bool load, bool pf)
 // offsets there are checked below). Patched: branches to the last word (generic),
 // the literal (&xl_sink), the data costs (markers add r10, #1/2/3 << 16), bus_site.
 _Static_assert(offsetof(gba_t, io) == 0x9a4 && offsetof(gba_t, cpsr) == 0x40 && offsetof(gba_t, epoch) == 0xf4 && offsetof(gba_t, mem_writes) == 0xf8 && offsetof(gba_t, io_reads) == 0xfc && offsetof(gba_t, pf_live) == 0x87 && offsetof(gba_t, bus_site) == 0xec && offsetof(gba_t, jit_dyn_lim) == 0x104 && offsetof(gba_t, xl_used) == 0xb4 && offsetof(gba_t, tick_pending) == 0x16a4 && offsetof(gba_t, next_event) == 0x16a8 && offsetof(gba_t, ins_pending) == 0x16b0, "irqregs.s offsets");
-static const u32 irqregs_code[128] = {
-    0xE59C0104, 0xE040000A, 0xE040080A, 0xE3500000, 0xBA000079, 0xE5DC0087,
-    0xE3500000, 0x1A000076, 0xE92D03FE, 0xE59E1000, 0xE1A02C21, 0xE35200EA,
-    0x1A00006E, 0xE1A01401, 0xE08E1341, 0xE2811008, 0xE1A0280A, 0xE1A02822,
-    0xE082282A, 0xE5913000, 0xE3C300FF, 0xE22004E2, 0xE220088A, 0xE2300A0A,
-    0x020300FF, 0x00822000, 0x05B13004, 0xE3C300FF, 0xE22004E2, 0xE220088A,
-    0xE2300B2A, 0x020300FF, 0x00822000, 0xE28C1A01, 0xE59106A4, 0xE0822000,
-    0xE59106B0, 0xE0822000, 0xE59C00B4, 0xE0822000, 0xE59106A8, 0xE1520000,
-    0x2A000050, 0xE59E1004, 0xE24B0301, 0xE2406C02, 0xE28C5C0B, 0xE28550A4,
-    0xE3C12A0F, 0xE1A03621, 0xE203300F, 0xE22244E1, 0xE22448CB, 0xE23440B0,
-    0x0A000007, 0xE22244E1, 0xE22448DB, 0xE23440B0, 0x0A000029, 0xE22244E5,
-    0xE234489B, 0x0A00002E, 0xEA00003C, 0xE3530009, 0x8A00003A, 0xE356000A,
-    0x0A000038, 0xE2534001, 0x459D4028, 0x579D4104, 0xE1A04804, 0xE1A04824,
-    0xE1D570B0, 0xE1D580B2, 0xE1D590B8, 0xE3560000, 0x01A07004, 0xE3560002,
-    0x01C88004, 0xE3560008, 0x01A09004, 0xE3190001, 0x0A000005, 0xE0070008,
-    0xE3D00903, 0x0A000002, 0xE59C0040, 0xE3100080, 0x0A000022, 0xE1C570B0,
-    0xE1C580B2, 0xE1C590B8, 0xE59C00F8, 0xE2800001, 0xE58C00F8, 0xE59C00F4,
-    0xE2800001, 0xE58C00F4, 0xE28AA801, 0xE59FB064, 0xEA000011, 0xE356000A,
-    0x0A000014, 0xE19540B6, 0xE59C00FC, 0xE2800001, 0xE58C00FC, 0xE28AA802,
-    0xEA000006, 0xE3560000, 0x1A00000C, 0xE5954000, 0xE59C00FC, 0xE2800002,
-    0xE58C00FC, 0xE28AA803, 0xE58CE0EC, 0xE59FB01C, 0xE58B4000, 0xE8BD03FE,
-    0xE49D0004, 0xE128F000, 0xE49D0004, 0xE28EF004, 0xE8BD03FE, 0xEA000000,
-    0x00000000, 0xE1A00000 };
+_Static_assert(offsetof(gba_t, irq_lazy) == 0x16BA, "irqregs.s: irq_lazy at 0x16BA");
+static const u32 irqregs_code[132] = {
+    0xE59C0104, 0xE040000A, 0xE040080A, 0xE3500000, 0xBA00007D, 0xE5DC0087,
+    0xE3500000, 0x1A00007A, 0xE28C0C16, 0xE1D00BBA, 0xE3500000, 0x1A000076,
+    0xE92D03FE, 0xE59E1000, 0xE1A02C21, 0xE35200EA, 0x1A00006E, 0xE1A01401,
+    0xE08E1341, 0xE2811008, 0xE1A0280A, 0xE1A02822, 0xE082282A, 0xE5913000,
+    0xE3C300FF, 0xE22004E2, 0xE220088A, 0xE2300A0A, 0x020300FF, 0x00822000,
+    0x05B13004, 0xE3C300FF, 0xE22004E2, 0xE220088A, 0xE2300B2A, 0x020300FF,
+    0x00822000, 0xE28C1A01, 0xE59106A4, 0xE0822000, 0xE59106B0, 0xE0822000,
+    0xE59C00B4, 0xE0822000, 0xE59106A8, 0xE1520000, 0x2A000050, 0xE59E1004,
+    0xE24B0301, 0xE2406C02, 0xE28C5C0B, 0xE28550A4, 0xE3C12A0F, 0xE1A03621,
+    0xE203300F, 0xE22244E1, 0xE22448CB, 0xE23440B0, 0x0A000007, 0xE22244E1,
+    0xE22448DB, 0xE23440B0, 0x0A000029, 0xE22244E5, 0xE234489B, 0x0A00002E,
+    0xEA00003C, 0xE3530009, 0x8A00003A, 0xE356000A, 0x0A000038, 0xE2534001,
+    0x459D4028, 0x579D4104, 0xE1A04804, 0xE1A04824, 0xE1D570B0, 0xE1D580B2,
+    0xE1D590B8, 0xE3560000, 0x01A07004, 0xE3560002, 0x01C88004, 0xE3560008,
+    0x01A09004, 0xE3190001, 0x0A000005, 0xE0070008, 0xE3D00903, 0x0A000002,
+    0xE59C0040, 0xE3100080, 0x0A000022, 0xE1C570B0, 0xE1C580B2, 0xE1C590B8,
+    0xE59C00F8, 0xE2800001, 0xE58C00F8, 0xE59C00F4, 0xE2800001, 0xE58C00F4,
+    0xE28AA801, 0xE59FB064, 0xEA000011, 0xE356000A, 0x0A000014, 0xE19540B6,
+    0xE59C00FC, 0xE2800001, 0xE58C00FC, 0xE28AA802, 0xEA000006, 0xE3560000,
+    0x1A00000C, 0xE5954000, 0xE59C00FC, 0xE2800002, 0xE58C00FC, 0xE28AA803,
+    0xE58CE0EC, 0xE59FB01C, 0xE58B4000, 0xE8BD03FE, 0xE49D0004, 0xE128F000,
+    0xE49D0004, 0xE28EF004, 0xE8BD03FE, 0xEA000000, 0x00000000, 0xE1A00000 };
 static void emit_irqregs(u32 kbirq, u32 kgen)
 {
     const u32 n = sizeof irqregs_code / 4 - 1;           // the last word: generic (not copied)
@@ -4836,6 +4840,7 @@ __attribute__((long_call, noinline)) static void rd_drop(const u32 *lo, const u3
 }
 
 // Room for one more block at aused: evict the oldest chunk(s) ahead.
+u32 gba_xlevold;                        // A/B XLEVOLD: ring chunks do not grow to a straddling block's end (before v151i: stale links)
 static void ensure_room(void)
 {
     while (evict_pos - aused < BLOCK_MAX_WORDS) {
@@ -4845,12 +4850,21 @@ static void ensure_room(void)
         const u32 *clo = arena + lo, *chi = arena + hi;
         // Every block that overlaps the chunk (a block that starts before it
         // and ends inside it would run overwritten code: DSi crash, 1q).
-        for (u32 i = 0; i < (1u << A_HASH_BITS); i++) {
-            const u32 *c = (atab[i].lent && atab[i].lent < atab[i].code) ? atab[i].lent : atab[i].code;   // block start (Thumb: linked entry first; ARM: it is at the end)
-            if (atab[i].code && c < chi && c + atab[i].nwords > clo && c >= arena + ring_lo) {
-                atab[i].code = NULL; atab[i].lent = NULL; atab[i].hits = 0; jita_stats.evicted++;
+        // v151i: and the chunk grows to the end of a block that runs past it: else
+        // links to that block's entries past the chunk end (ARM: at the block end)
+        // stay, and its body inside the chunk is overwritten (a9sim NFSU2 TIERHITS 8:
+        // a stale tier link into a reused body; DSi v151g DBZ Taiketsu [E] crash).
+        for (bool grew = true; grew; ) {
+            grew = false;
+            for (u32 i = 0; i < (1u << A_HASH_BITS); i++) {
+                const u32 *c = (atab[i].lent && atab[i].lent < atab[i].code) ? atab[i].lent : atab[i].code;   // block start (Thumb: linked entry first; ARM: it is at the end)
+                if (atab[i].code && c < chi && c + atab[i].nwords > clo && c >= arena + ring_lo) {
+                    if (c + atab[i].nwords > chi && !gba_xlevold) { chi = c + atab[i].nwords; grew = true; }
+                    atab[i].code = NULL; atab[i].lent = NULL; atab[i].hits = 0; jita_stats.evicted++;
+                }
             }
         }
+        hi = (u32)(chi - arena);
         for (u32 v = 0; v < XV_N; v++)                                // saved translations in the chunk go too
             if (xvar[v].code && xvar[v].code < chi && xvar[v].code + xvar[v].nwords > clo) { xvar[v].code = NULL; xvar[v].key = 0; }
         rd_drop(clo, chi);
@@ -4936,8 +4950,12 @@ __attribute__((long_call, noinline)) static void tier_room(void)
             ablock_t *t = &atab[i];
             if (t->itcm != 1 || !t->code) continue;
             const u32 *c = (t->lent && t->lent < t->code) ? t->lent : t->code;
-            if (c < chi && c + t->nwords > clo) { t->code = NULL; t->lent = NULL; t->hits = 0; t->itcm = 0; jita_stats.evicted++; }
+            if (c < chi && c + t->nwords > clo) {
+                if (c + t->nwords > chi && !gba_xlevold) { chi = c + t->nwords; i = ~0u; }   // v151i: as ensure_room: to the block end, scan again
+                t->code = NULL; t->lent = NULL; t->hits = 0; t->itcm = 0; jita_stats.evicted++;
+            }
         }
+        hi = (u32)(chi - tier_base);
         rd_untarget(clo, chi);
         slots_evict(clo, chi);
         tier_evpos = hi;

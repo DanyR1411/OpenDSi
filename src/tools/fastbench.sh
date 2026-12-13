@@ -77,6 +77,11 @@ for i in $(seq 1 ${WAITN:-220}); do
       pull:/OpenDSi/logs/batchpcs.txt:"$OUT/$LABEL.pcs.txt" > "$OUT/$LABEL.pull.log" 2>&1 || continue
   got=$(grep -c . "$OUT/$LABEL.tsv" 2>/dev/null || echo 0)
   [ "$got" -ge "$N" ] && break
+  # A ROM that crashed has no row (the batch reboots and goes on): stop when the
+  # last ROM's row is in and the next pull brings nothing new.
+  last=$(tail -1 "$OUT/$LABEL.tsv" 2>/dev/null | cut -f1)
+  if [ "$last" = "$((N-1))" ] && [ "$got" = "${prev:-}" ]; then echo "MISSING_ROWS $((N-got))"; break; fi
+  prev=$got
 done
 # SHOTS AUTO: one screenshot per ROM after its run (gameplay proof)
 if echo "${EXTRA:-}" | grep -q "SHOTS AUTO"; then

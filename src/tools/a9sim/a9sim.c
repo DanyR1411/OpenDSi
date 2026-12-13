@@ -53,7 +53,7 @@ static char *symfmt(u32 a)
 }
 
 // ================================================================ fatal
-static u32 trail[64]; static int ntrail;       // recent branch targets
+static u32 trail[64], trail_from[64], trail_lr[64]; static int ntrail;       // recent branch targets
 static u32 last_pc;
 void sim_fatal(const char *fmt, ...)
 {
@@ -63,7 +63,27 @@ void sim_fatal(const char *fmt, ...)
     fprintf(stderr, "  pc %s  lr %s  cpsr %08x  icount %llu\n", symfmt(last_pc), symfmt(C.r[14]), cpu_cpsr(), (unsigned long long)C.icount);
     for (int i = 0; i < 16; i++) fprintf(stderr, "  r%-2d %08x%s", i, C.r[i], (i & 3) == 3 ? "\n" : "");
     fprintf(stderr, "  recent branch targets:\n");
-    for (int i = 0; i < 16 && i < ntrail; i++) fprintf(stderr, "    %s\n", symfmt(trail[(ntrail - 1 - i) & 63]));
+    for (int i = 0; i < 60 && i < ntrail; i++) { fprintf(stderr, "    %s", symfmt(trail[(ntrail - 1 - i) & 63])); fprintf(stderr, "  from %s", symfmt(trail_from[(ntrail - 1 - i) & 63])); fprintf(stderr, "  lr %08x\n", trail_lr[(ntrail - 1 - i) & 63]); }
+    {   // code around pc and from the last branch target (wild-pointer hunts)
+        extern u8 *sim_code_at(u32 a);
+        u32 starts[4] = { ntrail ? (trail_from[(ntrail - 1) & 63] & ~3u) - 48 : 0, (last_pc & ~3u) - 64, ntrail > 1 ? (trail[(ntrail - 2) & 63] & ~3u) : 0, ntrail > 2 ? (trail[(ntrail - 3) & 63] & ~3u) : 0 };
+        for (int k = 0; k < 4; k++) {
+            if (!starts[k]) continue;
+            fprintf(stderr, "  code at %08x:", starts[k]);
+            for (u32 a = starts[k]; a < starts[k] + 96; a += 4) { u8 *h = sim_code_at(a); u32 w = h ? (u32)h[0] | h[1] << 8 | h[2] << 16 | (u32)h[3] << 24 : 0xDEADDEAD; fprintf(stderr, "%s%08x", (a - starts[k]) % 32 ? " " : "\n    ", w); }
+            fprintf(stderr, "\n");
+        }
+    }
+    if (getenv("A9SIM_DUMPAT")) {     // A9SIM_DUMPAT=addr,addr: 32 words from each (hex)
+        extern u8 *sim_code_at(u32 a);
+        char buf[256]; snprintf(buf, sizeof buf, "%s", getenv("A9SIM_DUMPAT"));
+        for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
+            u32 a0 = (u32)strtoul(t, NULL, 16) & ~3u;
+            fprintf(stderr, "  dump %08x:", a0);
+            for (u32 a = a0; a < a0 + 128; a += 4) { u8 *h = sim_code_at(a); u32 w = h ? (u32)h[0] | h[1] << 8 | h[2] << 16 | (u32)h[3] << 24 : 0xDEADDEAD; fprintf(stderr, "%s%08x", (a - a0) % 32 ? " " : "\n    ", w); }
+            fprintf(stderr, "\n");
+        }
+    }
     exit(2);
 }
 
@@ -93,6 +113,7 @@ static inline u8 *host(u32 a, bool wr)
     default: return NULL;
     }
 }
+u8 *sim_code_at(u32 a) { u32 r = a >> 24; return (r <= 3 || r == 0x0C) ? host(a, false) : NULL; }
 
 // ---------------------------------------------------------------- MPU (CP15 c2/c3/c6, c1 enables)
 static u32 cp_ctrl = 0x00002078, cp_dcache, cp_icache, cp_wbuf, cp_reg[8], cp_dtcm, cp_itcm;
@@ -261,8 +282,11 @@ u32 mem_r8(u32 a)
     if (!h) { if ((a >> 24) >= 8 && (a >> 24) <= 0xA) return 0xFF; sim_fatal("read8 unmapped %08x", a); }
     return *h;
 }
+static u32 watch_w = 1;              // A9SIM_WATCHW=addr: log every 32-bit write there (pc, value, icount)
 void mem_w32(u32 a, u32 v)
 {
+    if (watch_w == 1) { const char *e = getenv("A9SIM_WATCHW"); watch_w = e ? (u32)strtoul(e, NULL, 16) : 0; }
+    if (watch_w && (a & ~3u) == watch_w) fprintf(stderr, "A9SIM_WATCHW at=%08x v=%08x pc=%s icount=%llu\n", a, v, symfmt(last_pc), (unsigned long long)C.icount);
     if ((a >> 24) == 4) { io_write(a, v, 4); return; }
     u8 *h = host(a, true);
     if (!h) { if ((a >> 24) >= 8 && (a >> 24) <= 0xA) return; sim_fatal("write32 unmapped %08x = %08x", a, v); }
@@ -643,6 +667,11 @@ static const hle_t hle_list[] = {
     { "gba_run_probe", h_probe, 1 }, { "crash_poll", h_crash_poll, 0 }, { "gbav_present", h_present, 1 },                    // main.c menu file list: empty (probe runs use autorun)                      // crt0: ARM7 handshake (no ARM7 here)
 };
 static const hle_t count_hle = { "count", h_count, 1 };
+static void h_trace(void)                         // A9SIM_TRACE=sym,sym: log each call (r0-r2, lr, icount), pass-through
+{
+    fprintf(stderr, "A9SIM_TRACE %s r0=%08x r1=%08x r2=%08x lr=%08x icount=%llu\n", sym_name(C.r[15] & ~1u, &(u32){0}), C.r[0], C.r[1], C.r[2], C.r[14], (unsigned long long)C.icount);
+}
+static const hle_t trace_hle = { "trace", h_trace, 1 };
 #define HLE_HASH 1024
 static struct { u32 addr; const hle_t *h; } hle_tab[HLE_HASH];
 static u8 hle_bits[0x80000];                      // (pc >> 1) & 0x3FFFFF
@@ -732,6 +761,10 @@ int main(int argc, char **argv)
         u32 a = sym_addr(hle_list[i].name);
         if (a) hle_add(a, &hle_list[i]); else if (verbose) fprintf(stderr, "a9sim: no symbol %s\n", hle_list[i].name);
     }
+    if (getenv("A9SIM_TRACE")) {
+        char buf[512]; snprintf(buf, sizeof buf, "%s", getenv("A9SIM_TRACE"));
+        for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) { u32 a = sym_addr(t); if (a) hle_add(a, &trace_hle); else fprintf(stderr, "a9sim: no symbol %s\n", t); }
+    }
     if (count_sym) { u32 a = sym_addr(count_sym); if (!a) { fprintf(stderr, "a9sim: no symbol %s\n", count_sym); return 1; } hle_add(a, &count_hle); }
     if (prof_on) { prof_itcm = calloc(0x4000, 4); prof_ram = calloc(0x800000, 4); prof_nw = calloc(0x80000, 4); }
     { u32 ne = sym_addr("__nwfree"); if (!ne) ne = sym_addr("__nwram_end"); if (ne) tier0 = (ne + 0xFFF) & ~0xFFFu; }   // v150g: __nwfree      // xlate.c: tier_base = __nwram_end rounded up to 4 KB
@@ -769,7 +802,11 @@ int main(int argc, char **argv)
         }
         u32 before = C.r[15];
         cpu_step();
-        if (C.r[15] != before + ((C.cpsr & 0x20) ? 2 : 4)) { trail[ntrail++ & 63] = C.r[15]; }
+        if (C.r[15] != before + ((C.cpsr & 0x20) ? 2 : 4)) { trail_from[ntrail & 63] = before; trail_lr[ntrail & 63] = C.r[14]; trail[ntrail++ & 63] = C.r[15];
+          static u32 ew_lo = 1, ew_hi; static unsigned long long ew_from;   // A9SIM_ENTERW=lo,hi,icount: branches into [lo,hi) from outside it (not ITCM)
+          if (ew_lo == 1) { const char *e = getenv("A9SIM_ENTERW"); ew_lo = 0; if (e) sscanf(e, "%x,%x,%llu", &ew_lo, &ew_hi, &ew_from); }
+          if (ew_lo && C.r[15] >= ew_lo && C.r[15] < ew_hi && (before < ew_lo || before >= ew_hi) && (before >> 24) != 1 && C.icount >= ew_from)
+              fprintf(stderr, "A9SIM_ENTERW to=%08x from=%s lr=%08x r11=%08x icount=%llu\n", C.r[15], symfmt(before), C.r[14], C.r[11], (unsigned long long)C.icount); }
         if ((C.r[15] >> 16) == 0xFFFF) sim_fatal("exception vector %08x reached", C.r[15]);
         if (C.icount >= next_report) {
             fprintf(stderr, "a9sim: %llu M instructions, pc %s, vblanks %llu\n", (unsigned long long)(C.icount / 1000000), symfmt(C.r[15]), (unsigned long long)frames);

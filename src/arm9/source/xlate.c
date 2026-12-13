@@ -263,7 +263,7 @@ static bool xl_careful;                 // xtranslate: emit a check point at eve
 // Written-page generations (gba.h gba_rdirty): a RAM block keeps the
 // generation of each of its pages (up to 3, words after its source copy); it
 // is unchanged while no page was written since (no source compare needed).
-static u32 rpgen[GBA_RPAGES];
+static u32 rpgen[GBA_RPAGES] GBA_NWB;   // v150g: NWRAM
 // Their out-of-line copies (get_block's page checks) were hot in main RAM
 // (DSi release pc samples, 1.6 %): ITCM in release (the DEV ITCM is full).
 #ifdef ODSI_DEV
@@ -381,7 +381,7 @@ u32 jita_tier_lo, jita_tier_hi;         // PC sampler (gba_video.c)
 #define SAMP_W 16
 #endif
 volatile u32 jita_samp[8] GBA_DTCMB, jita_samp_w GBA_DTCMB;
-static u32 jita_samp_r;
+static u32 jita_samp_r GBA_DTCMB;       // v150g: DTCM
 static u16 amap[A_ARENA_WORDS / 64];
 #ifdef ODSI_RNOSTRPC
 #define XL_NOSTRPC 1
@@ -498,7 +498,7 @@ static bool tier_init(void)
     // of the NWRAM C code to 0x03780000 (448 KB with 34 KB of code; was
     // WRAM-B alone at 0x03100000, 256 KB: ~7 resets per Lazarus bench).
     extern bool nwcode_ok;
-    extern char __nwram_end[];
+    extern char __nwfree[];             // v150g: after the NWRAM code and its hot tables (.nwbss)
     if (!nwcode_ok) { TRAPLOG("GBA_TIER", "off=no_nwcode"); return false; }
     nwramSetBlockMapping(NWRAM_BLOCK_B, TIER_END - 0x40000, 0x40000, NWRAM_BLOCK_IMAGE_SIZE_256K);
     vu32 *nw = (vu32 *)(TIER_END - 0x40000);
@@ -506,7 +506,7 @@ static bool tier_init(void)
     if (nw[0] != 0x12345678 || nw[0xFFFF] != 0x9ABCDEF0) { TRAPLOG("GBA_TIER", "off=rw"); return false; }
     tier_mpu();
     tier_end = gba_xltiernoa ? TIER_END : tier_map_a();
-    u32 base = ((u32)(uintptr_t)__nwram_end + 0xFFF) & ~0xFFFu;
+    u32 base = ((u32)(uintptr_t)__nwfree + 0xFFF) & ~0xFFFu;
     tier_base = (u32 *)(uintptr_t)base; tier_words = (tier_end - base) / 4; tier_used = TIER_FIRST; tier_evpos = tier_words; tier_nven = 0;
     if (!gba_xlnotkn) {
         u32 *w = tier_base + 2 * TIER_VEN;
@@ -598,7 +598,7 @@ static u32 bl_abs(const u32 *to) { to = reach(to); return 0xEB000000 | (((s32)(t
 // ldr/str follows it (an unmapped store loads lr from g->r[] first).
 // Returns the host address that ldr/str then uses (0: leave the block) in the
 // low half, the data cost in the high half.
-static u32 xl_sink;                      // loads read it, stores write it away
+static u32 xl_sink GBA_DTCMB;                      // loads read it, stores write it away
 #define XL_IO_MARGIN 200                 // cycles: over a segment's worst case (XL_SEG) plus SRAM extras
 
 // Cycles not yet ticked before the current instruction: the interpreter's
@@ -1830,7 +1830,7 @@ static inline bool is_ldr_pc(const rec_t *r)
     return r->kind == K_LDST && ((r->op >> 12) & 15) == 15 && (r->op & (1 << 20));
 }
 
-static rec_t rec[AMAX];
+static rec_t rec[AMAX] GBA_NWB;          // v150g: NWRAM
 static u8 hmap[16];                     // GBA reg -> host reg or NOMAP
 
 static bool mapped(u32 r) { return r != 15 && hmap[r] != NOMAP; }
@@ -2360,7 +2360,7 @@ u32 gba_xlnoslotc;                      // A/B XLNOSLOTC: read every slot (befor
 #else
 #define gba_xlnoslotc 0
 #endif
-static u32 nslots;
+static u32 nslots GBA_DTCMB;            // v150g: DTCM
 static u32 rd_n, rd_made;               // v150c: tier-move redirects (see rd_make)
 
 
@@ -2562,7 +2562,7 @@ static void exit_link(u32 t)
 // sites miss the one-entry inline cache: Lazarus 906,302 re-links per bench).
 // Entry: Thumb target pc, its linked entry. xlate_enter fills it; every
 // eviction (slots_evict) and arena_reset clears what it removes.
-static u32 dtab[2 * 256] __attribute__((aligned(32)));
+static u32 dtab[2 * 256] GBA_NWB __attribute__((aligned(32)));     // v150g: NWRAM
 // v123: empty entries hold pc 1 (never a Thumb r11: bit 0 clear); 0 is a real target (bx to 0).
 static void dtab_clear(void) { for (u32 i = 0; i < 256; i++) { dtab[2 * i] = 1; dtab[2 * i + 1] = 0; } }
 // v148u: own table for the ARM->Thumb cross-state link (filled after its misses, read only by it).
@@ -2577,7 +2577,7 @@ static inline void dtab_put(u32 pc, const u32 *lent) { u32 *e = &dtab[(pc >> 1) 
 // opcode) went through xlate_enter on every opcode: dispatcher 51 % of DSi
 // time. Empty entry: pc 1 (never an ARM target). xlate_enter fills it after
 // an ARM dynamic exit (xl_slot = 2); evictions and arena_reset clear it.
-static u32 dtab_a[2 * 256] __attribute__((aligned(32)));
+static u32 dtab_a[2 * 256] GBA_NWB __attribute__((aligned(32)));   // v150g: NWRAM
 static inline void dtab_a_put(u32 pc, const u32 *lent) { u32 *e = &dtab_a[2 * ((pc >> 2) & 255)]; e[0] = pc; e[1] = (u32)(uintptr_t)lent; }
 static void dtab_a_clear(void) { for (u32 i = 0; i < 256; i++) { dtab_a[2 * i] = 1; dtab_a[2 * i + 1] = 0; } }
 static void exit_dyn(void)
@@ -3088,7 +3088,7 @@ static int rom_arm(const gba_t *g, u32 pc, u32 *out, int max)
 // The loop found last (outer head) and the generations of its two IWRAM
 // pages then: no page written since = the same code, no 108-byte compare
 // (v6 DSi samples: gba_m4a_at 1.1 %). jita_init forgets it.
-static u32 m4a_o, m4a_gen0, m4a_gen1;
+static u32 m4a_o GBA_DTCMB, m4a_gen0 GBA_DTCMB, m4a_gen1 GBA_DTCMB;   // v150g: DTCM
 #ifdef ODSI_DEV
 u32 gba_xlnom4n;                                 // A/B XLNOM4N: no inline first-word filter (before v149h)
 #else

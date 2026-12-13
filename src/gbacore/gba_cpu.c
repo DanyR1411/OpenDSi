@@ -5,7 +5,7 @@
 #include "gba.h"
 #include "gba_timing.h"
 
-static u16 cond_lut[16];
+static u16 cond_lut[16] GBA_DTCMB;        // v150g: DTCM
 
 // 16-bit population count in registers (libgcc __popcountsi2 is a slow
 // call into main RAM on the DS).
@@ -1223,7 +1223,7 @@ GBA_HOT static void run_thumb(gba_t *g, rstate_t *st)
             u32 next = pc + 2;
             g->r[15] = pc + 4;
             u32 *r = g->r;
-            static const void *const thumb_tab[256] = {
+            static const void *const thumb_tab[256] GBA_NWR = {   // v150g: NWRAM (3 % of main-RAM D-fills)
                     &&T_00, &&T_00, &&T_00, &&T_00, &&T_00, &&T_00, &&T_00, &&T_00,
                     &&T_00, &&T_00, &&T_00, &&T_00, &&T_00, &&T_00, &&T_00, &&T_00,
                     &&T_00, &&T_00, &&T_00, &&T_00, &&T_00, &&T_00, &&T_00, &&T_00,
@@ -1613,9 +1613,9 @@ u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc)
 }
 #endif
 
-u32 gba_jit_noresume;                   // A/B: 1 = native code only after a taken branch (old)
+u32 gba_jit_noresume GBA_DTCMB;                   // A/B: 1 = native code only after a taken branch (old)
 u32 gba_dbg_breaks GBA_DTCMB;           // outer-loop passes (breaks): GBA_BREAKS, batch column
-u32 gba_irq_count;                      // v132: IRQs taken (batch column)
+u32 gba_irq_count GBA_DTCMB;                      // v132: IRQs taken (batch column)
 #ifdef ODSI_DEV
 u32 gba_hle_ticks, gba_hle_calls, gba_hle_steps;   // DEV: bios_irq_hle time (prof_ticks units), calls, steps
 u32 gba_hle_sync, gba_hle_zero, gba_pass_cat[8], gba_interp_bios;   // DEV: IRQ path breakdown
@@ -1653,7 +1653,7 @@ GBA_HOTREL static u32 jit_resume(gba_t *g, u32 *pc, bool thumb, u32 left)
 // as exec_arm + the ARM loop tail (r15, ins_pending, fetch / refill costs, the event check
 // after a taken branch, stop at brk or the instruction limit). Scenes with an IRQ per
 // scanline spent most interpreter time here (FE8: 424 k of 553 k interpreted instructions).
-u32 gba_noirqhle;                        // A/B: the interpreter runs the stub (before v93)
+u32 gba_noirqhle GBA_DTCMB;                        // A/B: the interpreter runs the stub (before v93)
 // v133: in ITCM (release), ARM, -Os: the IRQ path ran it cold from NWRAM (I-cache
 // misses after the game's native code: DSi DEV Jimmy Neutron ~450 cycles per BIOS step).
 // v149k: the step-by-step stub is the rare path now (bios_irq_fast takes ~all IRQs): NWRAM;

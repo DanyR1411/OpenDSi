@@ -1948,3 +1948,18 @@ est -2.23 % mean, median -1.54 %, 43 better / 10 worse (max +4.9 % Driver 2, Fro
 ROMs that reset before: -7.1 % (Spiderman 3 -14.8, Monster House -12.4, Crash Fusion -12.4).
 640 KB experiment (a9sim build) vs 448 KB ring: TIERHITS 64 -0.90 % (0 worse), 32 -2.07 % (49 / 7), 16 +0.17 %.
 DSi: v150f and v150f TIERNOA 1 running.
+
+### P0.9 per-line profiles; v150g (hot data placement)
+
+P0.9 (a9sim -profsym, v150f, 59 ROMs, -g build with the same instruction sequences): get_block runs ~72
+instructions per call on the found-block path; 10 lines = 87 % (sampler check at entry 13.9 %, set hash
+12.5 %, entry/exit 15 %, RAM-block written-page check ~39 %). xlate_enter: no line above 6.5 %; the C chain
+step is spread (region check, m4a check, get_block, budget math, link). Line trimming: < 0.5 % est. The
+lever is fewer C round trips (P2.1, P2.2, P2.4, P2.5).
+D-fill ranking (a9sim A9SIM_PAGES, v150a): named static symbols = 30.2 % of main-RAM D-fills; dtab_a 3.1,
+dtab 3.1, thumb_tab 3.0, slot_list 2.2, slot_tgt 1.9, rpgen 1.9, then ~25 small flags/scalars 0.1-0.8 each.
+v150g: 25 hot zero-init scalars -> DTCM .sbss.gbahot (+116 B); dtab_a, dtab, rpgen, rec -> NWRAM .nwbss
+(new NOLOAD section after the NWRAM code, zeroed in nwcode_init; 9,984 B); thumb_tab, tm_shift,
+dma_count_mask -> .nwram.rodata. Tier starts at __nwfree (628 KB). a9games EXACT; melonDS FireRed 300 +
+Lazarus 600 EXACT (GBA_NWCODE data=9984, wram_a=on). a9lib vs v150f: est -1.95 % mean, median -1.86 %,
+54 better / 2 worse (DBZ Taiketsu +1.0 / +0.5), 59/59 EXACT; D-fill main -2.61 % of est, NWRAM +0.43 %.

@@ -25,7 +25,7 @@ u32 gbaa_volume_pct = 100;
 #define RING 8192                       // samples per channel (power of 2)
 #define LAT 1800                        // write lead (about 135 ms at 13379 Hz): absorbs SD page loads
 
-static s8 *ring;                        // [2][RING]
+static s8 *ring GBA_DTCMB;               // v150g: DTCM                        // [2][RING]
 void *gbaa_bufs(int i);                 // v148q: ring / psg_buf address (GBA_HEAP log)
 static gba_t *ag;
 static bool started GBA_DTCMB;

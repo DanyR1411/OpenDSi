@@ -50,8 +50,15 @@
 // (2026-12-12): these 11 symbols took 11.7 % of all main-RAM D-fills (92 cycles each).
 // Budget: the DTCM stack room of batch runs is ~3.8 KB and must stay > DTCM_MIN_ROOM 3 KB.
 #define GBA_DTCMB __attribute__((section(".sbss.gbahot")))
+// v150g: hot tables in NWRAM (cached, D-fill ~25 cycles vs ~80 main RAM; a9sim D-fill ranking):
+// GBA_NWB zero-init (.nwbss, zeroed by nwcode_init), GBA_NWR read-only data (copied with the NWRAM code).
+// Use only for data first touched after nwcode_init (boot, main.c).
+#define GBA_NWB __attribute__((section(".nwbss")))
+#define GBA_NWR __attribute__((section(".nwram.rodata")))
 #else
 #define GBA_DTCMB
+#define GBA_NWB
+#define GBA_NWR
 #define GBA_NW
 #define GBA_NWS(f)
 #define GBA_NWTAIL

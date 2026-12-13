@@ -15,7 +15,7 @@ static void lnlog_hbpal(gba_t *g, bool pre);
 #define GBA_SMALL
 #endif
 
-u32 gba_evcache_wide;                   // A/B: every I/O write clears the next-event cache (old)
+u32 gba_evcache_wide GBA_DTCMB;                   // A/B: every I/O write clears the next-event cache (old)
 
 // The large memories are allocated once and reused for every run: repeated
 // large malloc/free fragmented the DSi heap (measured: out_of_memory on the
@@ -83,10 +83,10 @@ GBA_NWS(io_notify) GBA_ARMFN __attribute__((noinline)) static void io_notify(gba
 }
 
 // ------------------------------------------------------------------ DMA --
-static u32 dma_hb_held, dma_active;      // v149b: held HBlank DMA starts; running channels (see dma_trigger)
+static u32 dma_hb_held GBA_DTCMB, dma_active GBA_DTCMB;      // v149b: held HBlank DMA starts; running channels (see dma_trigger)
 static void dma_trigger(gba_t *g, int timing);
 static void dma_held_run(gba_t *g);
-static const u32 dma_count_mask[4] = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
+static const u32 dma_count_mask[4] GBA_NWR = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
 // Last value each channel moved: what it reads where there is no memory.
 // Outside gba_t (DTCM is full; one GBA at a time). Cleared by gba_reset.
 static u32 dma_latch[4];
@@ -96,7 +96,7 @@ GBA_NWTAIL void *gba_dma_state(u32 *n) { *n = sizeof(dma_latch); return dma_latc
 
 static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl);
 static bool dma_disp(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl);
-u32 gba_dmadisp_off;                    // A/B (autorun V144OFF): DMA into display registers unit by unit (before v144)
+u32 gba_dmadisp_off GBA_DTCMB;                    // A/B (autorun V144OFF): DMA into display registers unit by unit (before v144)
 u32 gba_dma_slow;                       // A/B: 1 = no contiguous DMA path (per-halfword loop)
 // DMA duration (GBATEK DMA Transfers): 2N + 2(n-1)S + xI with each side's
 // wait states, xI = 2 (4 if both are Game Pak); a Game Pak read that crosses
@@ -120,7 +120,7 @@ GBA_HOTREL static void dma_time(gba_t *g, u32 s, u32 d, u32 count, bool word, in
     g->tick_pending += c;
 }
 
-u32 gba_ev_nosplit;                     // A/B: next-event cache without the HBlank split (old)
+u32 gba_ev_nosplit GBA_DTCMB;                     // A/B: next-event cache without the HBlank split (old)
 #ifdef GBA_PROBE
 u32 gba_probe_dma_depth, gba_probe_dma_depth_frame;   // Mac probe only: deepest DMA nesting and its frame
 #endif
@@ -285,7 +285,7 @@ static void snd_timer(gba_t *g, int t, u32 ovf)
 }
 
 // --------------------------------------------------------------- timers --
-static const int tm_shift[4] = { 0, 6, 8, 10 };
+static const int tm_shift[4] GBA_NWR = { 0, 6, 8, 10 };   // v150g: NWRAM
 
 // tm_counter = 16-bit counter value; tm_last = prescaler remainder (cycles).
 static void timers_tick(gba_t *g, u32 cyc)
@@ -413,7 +413,7 @@ GBA_COLD static void fast_line(gba_t *g)
     gba_fast_stalled += st;
 }
 
-u32 gba_hb_visonly;                      // A/B (probe env HBVISONLY): HBlank DMA in lines 0-159 only (before v149b)
+u32 gba_hb_visonly GBA_DTCMB;                      // A/B (probe env HBVISONLY): HBlank DMA in lines 0-159 only (before v149b)
 GBA_HOT void gba_tick(gba_t *g, u32 cyc)
 {
     timers_tick(g, cyc);
@@ -561,7 +561,7 @@ u32 gba_hb_allines;                     // A/B: 1 = HBlank DMA only scenes stop 
 // (line ends, sound, timers) does not move when an HBlank event passes, so
 // gba_event_dist recomputes only this part after one (ev_split).
 static u64 ev_oabs;                     // absolute time of the next event other than HBlank
-static u8 ev_split, ev_hb;              // ev_oabs valid (with ev_ok); HBlank part active
+static u8 ev_split GBA_DTCMB, ev_hb GBA_DTCMB;   // v150g: DTCM;              // ev_oabs valid (with ev_ok); HBlank part active
 GBA_HOTD static inline u32 hb_dist(const gba_t *g, u16 stat)
 {
     if ((stat & 2) && (gba_hb_lineend || gba_sync_all)) return CYC_LINE - g->line_cycle;
@@ -655,7 +655,7 @@ GBA_HOTREL GBA_SMALL static u32 event_dist_full(gba_t *g, u32 *other)   // ~60 c
 // inputs are I/O configuration (DISPSTAT, DMA, timers, sound; changed only by
 // I/O writes and DMA ends, which clear ev_ok) and counters that advance with
 // time. Recomputed when invalid or when the event has come.
-u32 gba_evcache_off, gba_evcache_check, gba_evcache_bad, gba_evcache_early;     // A/B; test: compare with the full computation
+u32 gba_evcache_off GBA_DTCMB, gba_evcache_check GBA_DTCMB, gba_evcache_bad, gba_evcache_early;   // v150g: hot flags in DTCM     // A/B; test: compare with the full computation
 GBA_HOT u32 gba_event_dist(gba_t *g)
 {
     u64 t = g->cycles - g->tick_pending;
@@ -850,7 +850,7 @@ u32 *gba_lnlog, gba_lnlog_n, gba_lnlog_max;   // per-line display effects (gba.h
 // Backdrop color (palette entry 0) changed by an HBlank DMA: logged as
 // offset 0x58 (after the display registers) when it differs after the
 // line's DMAs. pre: remember the value; post: log a change.
-u32 gba_hbpal;
+u32 gba_hbpal GBA_DTCMB;
 GBA_NWS(lnlog_hbpal) __attribute__((noinline)) static void lnlog_hbpal(gba_t *g, bool pre)
 {
     static u16 before;

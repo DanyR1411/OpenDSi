@@ -365,6 +365,17 @@ SECTIONS
         . = ALIGN(4);
         __nwram_end = ABSOLUTE(.);
     } >nwram AT>ewram :nwram = 0xff
+    /* v150g: hot zero-init GBA/translator tables in NWRAM (cached; D-fill ~25 cycles vs ~80 in main RAM).
+       Zeroed by nwcode_init after the NWRAM mapping. The translation tier starts after it (__nwfree). */
+    .nwbss (NOLOAD) :
+    {
+        . = ALIGN(32);
+        __nwbss_start = ABSOLUTE(.);
+        *(.nwbss .nwbss.*)
+        . = ALIGN(32);
+        __nwbss_end = ABSOLUTE(.);
+        __nwfree = ABSOLUTE(.);
+    } >nwram :NONE
     __nwram_lma = LOADADDR(.nwram);
     ASSERT(LOADADDR(.nwtail) - LOADADDR(.nwram) == ADDR(.nwtail) - ADDR(.nwram), "OpenDSi: .nwtail load copy not contiguous with .nwram")
 

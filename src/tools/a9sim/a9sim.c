@@ -719,7 +719,7 @@ int main(int argc, char **argv)
     }
     if (count_sym) { u32 a = sym_addr(count_sym); if (!a) { fprintf(stderr, "a9sim: no symbol %s\n", count_sym); return 1; } hle_add(a, &count_hle); }
     if (prof_on) { prof_itcm = calloc(0x4000, 4); prof_ram = calloc(0x800000, 4); prof_nw = calloc(0x80000, 4); }
-    { u32 ne = sym_addr("__nwram_end"); if (ne) tier0 = (ne + 0xFFF) & ~0xFFFu; }      // xlate.c: tier_base = __nwram_end rounded up to 4 KB
+    { u32 ne = sym_addr("__nwfree"); if (!ne) ne = sym_addr("__nwram_end"); if (ne) tier0 = (ne + 0xFFF) & ~0xFFFu; }   // v150g: __nwfree      // xlate.c: tier_base = __nwram_end rounded up to 4 KB
     reg_heap0 = sym_addr("__twl_end__"); if (!reg_heap0) reg_heap0 = 0x02100000;
     win_from = getenv("A9SIM_WINDOW") ? (u32)atoi(getenv("A9SIM_WINDOW")) : 0;
     cpu_set_cpsr(0xD3);                           // SVC, IRQ/FIQ off, ARM

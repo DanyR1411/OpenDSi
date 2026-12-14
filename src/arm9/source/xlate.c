@@ -2548,10 +2548,28 @@ static void add_tex(u32 pc)             // M3: the next word: branch to a taken-
     tex[ntex].at = cn; tex[ntex].pc = pc; ntex++;
     E(0);
 }
+// BL supplies the address of the due branch. A nonnegative difference
+// skips that word. Borrow r11 only, preserving all guest registers and NZCV.
+static u32 due_stub[5] GBA_NWB __attribute__((aligned(32)));
+static const u32 due_code[5] = {
+    0xE59CB000 | OFF_DL,   // ldr r11, [r12, #jit_dyn_lim]
+    0xE04BB00A,            // sub r11, r11, r10
+    0xE04BB80A,            // sub r11, r11, r10, lsl #16
+    0xE1E0BFCB,            // mvn r11, r11, asr #31
+    0xE04EF10B             // sub pc, lr, r11, lsl #2
+};
+static bool short_due(void) { return tier_base && !gba_xloldchk && !(gba_astra3_off & 4); }
+static u32 thumb_seq(void) { return short_due() ? 2 : 6; }
+
 // M3: the event is due after this taken branch (used > lim): leave to target.
 // r10 must hold all counts (flush() first). Flags kept.
 static void due_check(u32 target)
 {
+    if (short_due()) {
+        E(bl_abs(due_stub));
+        add_tex(target);
+        return;
+    }
     ldr_g(SB, OFF_DL);                  // ldr lr, [r12, #jit_dyn_lim]   (lim << 16)
     E(0xE08AB80A);                      // add r11, r10, r10, lsl #16    (n + x in the top half)
     E(0xE04EB00B);                      // sub r11, lr, r11
@@ -3941,19 +3959,22 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         if ((rom || tram) && xl_link_on) {
             // Linked entry: budget for the first segment, else leave before the block.
             b->lent = cb + cn;
-            ldr_g(SB, OFF_DL);                               // ldr lr, [r12, #jit_dyn_lim]  (first: no load interlock)
-            E(0xE08AB80A);                                   // add r11, r10, r10, lsl #16
-            (void)seg_b0;                                    // M3: due check only (no segment bound)
-            E(0xE04EB00B);                                   // sub r11, lr, r11
-            if (gba_xloldchk) {                              // DEV A/B: the two-branch form
-                E(0xE1A0BFAB); E(0xE08FF10B); E(0xE1A00000);
-                u32 bfit = cn; E(0);
-                exit_to(0xE, start);
-                cb[bfit] = b_word(0xE, bfit, cn);
-            } else {
-                E(0xE1A0BFCB);                               // mov r11, r11, asr #31   (0: fits, -1: not)
-                E(0xE08FF10B);                               // add pc, pc, r11, lsl #2 (0: on, -1: next word)
-                add_tex(start);                              // M3: b <leave: taken-branch exit to the block> (out of line)
+            if (short_due()) due_check(start);
+            else {
+                ldr_g(SB, OFF_DL);                               // ldr lr, [r12, #jit_dyn_lim]  (first: no load interlock)
+                E(0xE08AB80A);                                   // add r11, r10, r10, lsl #16
+                (void)seg_b0;                                    // M3: due check only (no segment bound)
+                E(0xE04EB00B);                                   // sub r11, lr, r11
+                if (gba_xloldchk) {                              // DEV A/B: the two-branch form
+                    E(0xE1A0BFAB); E(0xE08FF10B); E(0xE1A00000);
+                    u32 bfit = cn; E(0);
+                    exit_to(0xE, start);
+                    cb[bfit] = b_word(0xE, bfit, cn);
+                } else {
+                    E(0xE1A0BFCB);                               // mov r11, r11, asr #31   (0: fits, -1: not)
+                    E(0xE08FF10B);                               // add pc, pc, r11, lsl #2 (0: on, -1: next word)
+                    add_tex(start);                              // M3: b <leave: taken-branch exit to the block> (out of line)
+                }
             }
             if (!rom) {                                      // v124: source pages unchanged (as the ARM linked entry)
                 for (u32 k = 0; k < anp; k++) {
@@ -5068,6 +5089,11 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
         }
     }
     build_return_stub();
+    if (short_due()) {
+        memcpy(due_stub, due_code, sizeof due_code);
+        DC_FlushRange(due_stub, sizeof due_code);
+        IC_InvalidateRange(due_stub, sizeof due_code);
+    }
     tx_miss = cb + cn;
     E(0xE59EB000);                                           // ldr r11, [lr] (the guest PC)
     E(0xE3A0E002);
@@ -5109,7 +5135,7 @@ GBA_NWTAIL __attribute__((noinline)) static void tier_edge(u32 *slot, const u32 
 #define LENT_SEQ 6                      // v124: words of the due check at the start of every linked entry
 GBA_NWS(xl_link) __attribute__((noinline)) static void xl_link(ablock_t *b, u32 pc, u32 t, u32 *link_slot, u32 *link_pcw, bool link_arm, bool seq)
 {
-    const u32 *lent = b->lent + (seq ? LENT_SEQ : 0);  // v124: a sequential exit skips the due check
+    const u32 *lent = b->lent + (seq ? (b->fixed ? thumb_seq() : LENT_SEQ) : 0);  // v124: a sequential exit skips the due check
     if (link_arm) {                                         // v61: ARM slot -> ARM block (not the MP2K mixer head)
         if (!t && !b->fixed && pc != m4a_o && pc != m4a_o + 8) {
             bool fresh = *link_slot == (u32)(uintptr_t)atx_exit;
@@ -5341,10 +5367,19 @@ _Static_assert(LENT_SEQ == 6, "redirect: ldr pc, [pc, #-24] reads lent[2] from l
 static bool rd_make(u32 *o, const u32 *n)
 {
     if (rd_n >= RD_N) return false;
+    uintptr_t d = (uintptr_t)n - (uintptr_t)(o + 2);
+    if (short_due() && d + 0x02000000u >= 0x04000000u) return false;
     rd_list[rd_n].at = o;
     rd_list[rd_n].w[0] = o[0]; rd_list[rd_n].w[1] = o[1]; rd_list[rd_n].w[2] = o[2]; rd_list[rd_n].w[3] = o[LENT_SEQ];
     rd_n++; rd_made++;
-    o[0] = 0xE51FF004; o[1] = (u32)(uintptr_t)n; o[2] = (u32)(uintptr_t)(n + LENT_SEQ); o[LENT_SEQ] = 0xE51FF018;
+    if (short_due()) {
+        // Both entries have the same relative displacement. Keep the
+        // destination in word 1 for rd_untarget, never touch a body word.
+        o[0] = o[2] = 0xEA000000 | ((d >> 2) & 0xFFFFFF);
+        o[1] = (u32)(uintptr_t)n;
+    } else {
+        o[0] = 0xE51FF004; o[1] = (u32)(uintptr_t)n; o[2] = (u32)(uintptr_t)(n + LENT_SEQ); o[LENT_SEQ] = 0xE51FF018;
+    }
     DC_FlushRange(o, (LENT_SEQ + 1) * 4);
     IC_InvalidateRange(o, (LENT_SEQ + 1) * 4);
     return true;
@@ -5353,7 +5388,7 @@ static void rd_restore_all(void)
 {
     for (u32 i = 0; i < rd_n; i++) {
         u32 *o = rd_list[i].at;
-        o[0] = rd_list[i].w[0]; o[1] = rd_list[i].w[1]; o[2] = rd_list[i].w[2]; o[LENT_SEQ] = rd_list[i].w[3];
+        o[0] = rd_list[i].w[0]; o[1] = rd_list[i].w[1]; o[2] = rd_list[i].w[2]; if (!short_due()) o[LENT_SEQ] = rd_list[i].w[3];
         DC_FlushRange(o, (LENT_SEQ + 1) * 4);
         IC_InvalidateRange(o, (LENT_SEQ + 1) * 4);
     }
@@ -5366,7 +5401,7 @@ static void rd_untarget(const u32 *lo, const u32 *hi)
         u32 *o = rd_list[i].at;
         const u32 *t = (const u32 *)(uintptr_t)o[1];             // its tier target (lent[1])
         if (t >= lo && t < hi) {
-            o[0] = rd_list[i].w[0]; o[1] = rd_list[i].w[1]; o[2] = rd_list[i].w[2]; o[LENT_SEQ] = rd_list[i].w[3];
+            o[0] = rd_list[i].w[0]; o[1] = rd_list[i].w[1]; o[2] = rd_list[i].w[2]; if (!short_due()) o[LENT_SEQ] = rd_list[i].w[3];
             DC_FlushRange(o, (LENT_SEQ + 1) * 4);
             IC_InvalidateRange(o, (LENT_SEQ + 1) * 4);
             rd_list[i] = rd_list[--rd_n];

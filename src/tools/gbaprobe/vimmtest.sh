@@ -16,7 +16,13 @@ cat <<'C'
 typedef uint32_t u32;
 C
 grep -E '^static inline __attribute__\(\(always_inline\)\) bool vbit\(' "$x"
-grep -E '^static inline bool vimm_ok\(' "$x"
+if grep -q '^u32 gba_vimm1' "$x"; then          # T8a: arithmetic S = 1 forms, A/B flag
+    echo 'static u32 gba_vimm1;'
+    sed -n '/^static inline bool vimm_ok(u32 w)$/,/^}/p' "$x"
+else
+    echo 'static u32 gba_vimm1 = 1;'
+    grep -E '^static inline bool vimm_ok\(' "$x"
+fi
 sed -n '/^static void vimm_valid(/,/^}/p' "$x"
 cat <<'C'
 static int bad;
@@ -34,15 +40,26 @@ int main(void)
     s[7] = 0x12011C3F;                                            // andne r1, r1, #0x3F00  keep
     s[33] = 0xE3A02005;                                           // mov r2, #5          keep
     s[40] = 0xE3A03007;                                           // mov r3, #7          keep (n = 64)
+    u32 x0 = gba_vimm1 ? 0x82 : 0xAA;                             // T8a: words 3 (adds) and 5 (cmp) stay
     m[0] = 0xFE; m[1] = 0x2 | 0x100;                              // words 1-7, 33, 40
     vimm_valid(m, s, 64);
-    check("n=64 m[0]", m[0], 0x82); check("n=64 m[1]", m[1], 0x102);
+    check("n=64 m[0]", m[0], x0); check("n=64 m[1]", m[1], 0x102);
     m[0] = 0xFE; m[1] = 0x2 | 0x100;
     vimm_valid(m, s, 34);                                         // words past the source end
-    check("n=34 m[0]", m[0], 0x82); check("n=34 m[1]", m[1], 0x2);
+    check("n=34 m[0]", m[0], x0); check("n=34 m[1]", m[1], 0x2);
     m[0] = m[1] = 0;
     vimm_valid(m, s, 64);
     check("empty", m[0] | m[1], 0);
+    if (!gba_vimm1) {                                             // T8a: adds and cmp stay (arithmetic S = 1)
+        s[8] = 0xE2110001;                                        // ands r0, r1, #1     (logical S = 1) clear
+        s[9] = 0xE3370001;                                        // teq r7, #1          clear
+        m[0] = 0x3FE; m[1] = 0;
+        vimm_valid(m, s, 64);
+        check("T8a m[0]", m[0], 0xAA);
+        gba_vimm1 = 1;                                            // the A/B flag: as before
+        m[0] = 0x3FE; vimm_valid(m, s, 64);
+        check("T8a off m[0]", m[0], 0x82);
+    }
     puts(bad ? "VIMMTEST FAIL" : "VIMMTEST OK");
     return bad;
 }

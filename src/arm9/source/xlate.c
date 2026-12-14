@@ -444,7 +444,17 @@ static void ximm_put(u32 key, const u32 *m)
 }
 static inline __attribute__((always_inline)) bool vbit(const u32 *m, u32 i) { return i < 64 && ((m[i >> 5] >> (i & 31)) & 1); }
 // An ARM data-processing immediate that may change only in bits 0-11.
-static inline bool vimm_ok(u32 w) { u32 opc = (w >> 21) & 15; return (w & 0x0E100000) == 0x02000000 && (w >> 28) != 0xF && !(opc >= 8 && opc <= 11) && ((w >> 12) & 15) != 15 && ((w >> 16) & 15) != 15; }
+// T8a: also arithmetic S = 1 forms (SUB RSB ADD ADC SBC RSC CMP CMN): their NZCV come from the ALU,
+// so the register form with the same value sets the same flags. Logical S = 1 forms and TST/TEQ
+// take C from the rotated immediate: excluded.
+u32 gba_vimm1 GBA_DTCMB;                // A/B: patched immediates as before T8a (S = 0 only, no mask with other changes)
+static inline bool vimm_ok(u32 w)
+{
+    u32 opc = (w >> 21) & 15;
+    if ((w & 0x0E000000) != 0x02000000 || (w >> 28) == 0xF || ((w >> 12) & 15) == 15 || ((w >> 16) & 15) == 15) return false;
+    if (!(w & (1u << 20))) return !(opc >= 8 && opc <= 11);
+    return !gba_vimm1 && ((opc >= 2 && opc <= 7) || opc == 10 || opc == 11);
+}
 // v153e: keep only the mask bits that are still patched immediates in the current source (n words).
 // A masked word that changed into another form (register operand, S = 1, not DP) is translated and
 // compared whole: else emit_dp_vimm decodes it as an immediate and its copy ignores bits 0-11.
@@ -3012,7 +3022,7 @@ static void emit_dp(const rec_t *rc)
 
 // v142: a patched data-processing immediate: the instruction word is read
 // from GBA memory (host copy) at run time, imm = imm8 ror (2 * rot), then the
-// register form. S = 0 (no flags); rn mapped or none (MOV/MVN).
+// register form. S = 0, or (T8a) an arithmetic S = 1 form (same NZCV); rn mapped or none (MOV/MVN).
 static void emit_dp_vimm(const rec_t *rc)
 {
     u32 op = rc->op, cond = op >> 28, opc = (op >> 21) & 15;
@@ -3028,10 +3038,11 @@ static void emit_dp_vimm(const rec_t *rc)
     E(0xE1A0E3AE);                                  // mov lr, lr, lsr #7      (2 * rot)
     E(0xE20BB0FF);                                  // and r11, r11, #0xFF
     E(0xE1A0BE7B);                                  // mov r11, r11, ror lr    (the immediate)
+    bool test = opc >= 8 && opc <= 11;                  // T8a: CMP/CMN (flags only)
     u32 hn = nrn ? 0 : mapped(rn) ? hmap[rn] : (ldr_g(SB, rn * 4), SB);
-    u32 hd = mapped(rd) ? hmap[rd] : SB;
+    u32 hd = test ? 0 : mapped(rd) ? hmap[rd] : SB;
     E(0xE0000000 | (0xEu << 28) | (op & 0x01F00000) | (hn << 16) | (hd << 12) | SA);
-    if (!mapped(rd)) str_g(0xE, SB, rd * 4);
+    if (!test && !mapped(rd)) str_g(0xE, SB, rd * 4);
     if (cond != 0xE) cb[skip] = b_word(inv(cond), skip, cn);
 }
 
@@ -5672,7 +5683,8 @@ GBA_NWS(xv_find) __attribute__((noinline)) static bool xv_find(ablock_t *b, cons
         ablock_t *x = &xvar[v];
         if (x->key != key || !x->code) continue;
         u32 nw = (x->nsrc + ((key & 2) ? 2 : 0) + 3) / 4, d = 0;
-        for (u32 i = 0; i < nw; i++) d |= src[i] ^ x->src[i];
+        if (!(key & 1) && !gba_vimm1 && (x->src[nw + 3] | x->src[nw + 4])) d = vimm_cmp(src, x->src, nw);   // T8a: this copy's masked immediates
+        else for (u32 i = 0; i < nw; i++) d |= src[i] ^ x->src[i];
         if (d) continue;
         ablock_t tmp = *b;
         xv_take(b, x);
@@ -5719,6 +5731,20 @@ GBA_NWS(xv_miss) __attribute__((noinline)) static int xv_miss(ablock_t *b, const
             TRAPLOG("XL_VIMM", "key=%08lx m=%08lx%08lx nw=%lu smc=%u", (unsigned long)key, (unsigned long)m[1], (unsigned long)m[0], (unsigned long)nw, b->smc);
 #endif
             ximm_put(key & ~XL_CAREFUL, m); jita_stats.retrans++; return 0;
+        }
+        // T8a: immediates and other words changed (Doom 2: CMP limits and B <-> NOP switches): the
+        // mask grows, the old translation is a saved variant, the count goes back to half. Each
+        // growth adds a bit (64 at most); the other states come back as variants (xv_find).
+        u32 m0[2];
+        ximm_get(key & ~XL_CAREFUL, m0); m0[0] |= bm[0]; m0[1] |= bm[1];
+        if (add && !gba_vimm1 && ((m[0] & ~m0[0]) | (m[1] & ~m0[1]))) {
+#ifdef ODSI_DEV
+            TRAPLOG("XL_VIMM2", "key=%08lx m=%08lx%08lx nw=%lu add=%lu other=%lu", (unsigned long)key, (unsigned long)m[1], (unsigned long)m[0], (unsigned long)nw, (unsigned long)add, (unsigned long)other);
+#endif
+            ximm_put(key & ~XL_CAREFUL, m); jita_stats.retrans++;
+            xv_save(b);
+            b->smc = XL_SMC_MAX / 2;
+            return 0;
         }
     }
     jita_stats.retrans++;                                        // code changed: translate again

@@ -2144,3 +2144,9 @@ GNU Make 3.81: 1-second mtimes; delete the ELF before relinking in loops (ld scr
   forced off), E5 instructions, and the NWRAM veneer order (set by ld; changes between builds).
 - Checks: a9lib 59/59 EXACT, edges.sh 5/5, check.sh OK, hwtests 8/8, xlasm 132 words, DEV EDGE
   equal (jit 0/1), IPROF link, release rebuild byte-identical.
+DSi v152e (d962d70): quick 14/14 EXACT 60.72 (v151v 60.81, -0.15 %); full 59/59 EXACT 44.81 fps
+(v151v 44.85, -0.09 %: noise), median 38.6 -> 38.8, 11 at 60. E3 cost as predicted: MMZ4 -2.6, MMBN2 -2.4,
+DKC2 -2.0, MMZ3 -1.9, Shrek 2 -1.8 %; DBZ Taiketsu +1.2 / +2.1, Digimon BS2 +1.3. main = v152e.
+3-run review (v151v -> v152e, 45 ROMs < 57 fps): sim predicts -0.43 %, DSi -0.25 %; error mean +0.18 %,
+SD 1.06 % (last review 0.73 %). Outliers > 2 %: ISS -3.5 (sim +1.3, DSi -2.2: A/B repeat open), Prehistorik
++2.6, Froggers +2.4, 1942 +2.3, DBZ [E] +2.1. resdb: runs v152e_q, v152e_full; findings added.

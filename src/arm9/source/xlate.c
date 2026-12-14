@@ -4377,10 +4377,22 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         u32 nleave = 0, leave_b[8];
         ldr_g(SB, OFF_DL);                               // ldr lr, [r12, #jit_dyn_lim]
         E(0xE08AB80A);                                   // add r11, r10, r10, lsl #16
-        E(0xE04EB00B);                                   // sub r11, lr, r11  (M3: due check only)
-        E(0xE1A0BFCB);                                   // mov r11, r11, asr #31   (0: not due, -1: due)
-        E(0xE08FF10B);                                   // add pc, pc, r11, lsl #2
-        leave_b[nleave++] = cn; E(0);                    // b leave
+        bool lean = !(gba_astra2_off & 256);
+        u32 leave = 0;
+        if (lean) {
+            // Guest flags are in g. Test N, exactly the sign bit of the
+            // original subtraction, and preserve the +6 sequential entry.
+            E(0xE05EB00B);                               // subs r11, lr, r11
+            E(0x5A000001);                               // bpl lent+6
+            leave = cn;
+            ldr_const(0xE, SA, start);
+            E(0xEA000000 | (((s32)(reach(atx_exit) - (cb + cn + 2))) & 0x00FFFFFF));
+        } else {
+            E(0xE04EB00B);                                   // sub r11, lr, r11  (M3: due check only)
+            E(0xE1A0BFCB);                                   // mov r11, r11, asr #31   (0: not due, -1: due)
+            E(0xE08FF10B);                                   // add pc, pc, r11, lsl #2
+            leave_b[nleave++] = cn; E(0);                    // b leave
+        }
         if (direct_gen) {
             // ARM links have spilled all guest registers and flags.
             // Source spans never cross from EWRAM to IWRAM.
@@ -4408,12 +4420,15 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
             E(0xE15E000B);                               // cmp lr, r11
             leave_b[nleave++] = cn | 0x80000000u; E(0);  // bne leave
         }
-        ldr_const(0xE, SA, start & ~3u);                // v123: word-aligned (a word store at start - 2 overlaps)
-        str_g(0xE, SA, OFF_XLLO);
-        ldr_const(0xE, SA, end);
-        str_g(0xE, SA, OFF_XLHI);
+        // Only store helpers (including DMA starts) consume these bounds.
+        if (!lean || has_store) {
+            ldr_const(0xE, SA, start & ~3u);                // v123: word-aligned (a word store at start - 2 overlaps)
+            str_g(0xE, SA, OFF_XLLO);
+            ldr_const(0xE, SA, end);
+            str_g(0xE, SA, OFF_XLHI);
+        }
         E(0xE3A0B000);                                   // mov r11, #0
-        E(0xE5CCB000 | OFF_PFLIVE);                      // strb r11, [r12, #pf_live]
+        if (!lean) E(0xE5CCB000 | OFF_PFLIVE);           // T_PF is always false throughout a chain
         str_g(0xE, SA, OFF_XLSLOT);                      // xl_slot = 0
         E(0xE5CCB000 | OFF_XLSEQ);                       // strb r11, [r12, #xl_seq]   (v124: a sequential link set it)
         if (has_store) {                                 // spin-skip guard (as the Thumb linked entry)
@@ -4425,12 +4440,14 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         E(0xE128F00E);                                   // msr cpsr_f, lr
         emit_state_regs(true, false);
         E(b_word(0xE, cn, abody));                       // b body
-        u32 leave = cn;
-        ldr_const(0xE, SA, start);
-        E(0xEA000000 | (((s32)(reach(atx_exit) - (cb + cn + 2))) & 0x00FFFFFF));   // b atx_exit
+        if (!lean) {
+            leave = cn;
+            ldr_const(0xE, SA, start);
+            E(0xEA000000 | (((s32)(reach(atx_exit) - (cb + cn + 2))) & 0x00FFFFFF));
+        }
         for (u32 i = 0; i < nleave; i++) {
             u32 at = leave_b[i] & 0x7FFFFFFF;
-            cb[at] = b_word(i == 0 ? 0xE : (leave_b[i] >> 31) ? 0x1 : 0x0, at, leave);   // b / bne / beq
+            cb[at] = b_word(!lean && i == 0 ? 0xE : (leave_b[i] >> 31) ? 0x1 : 0x0, at, leave);   // b / bne / beq
         }
     }
     if ((A_LINK || (T_LINK && !rom)) && !ovf) {          // &gw[k]: after the pool and the source copy

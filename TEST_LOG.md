@@ -2150,3 +2150,22 @@ DKC2 -2.0, MMZ3 -1.9, Shrek 2 -1.8 %; DBZ Taiketsu +1.2 / +2.1, Digimon BS2 +1.3
 3-run review (v151v -> v152e, 45 ROMs < 57 fps): sim predicts -0.43 %, DSi -0.25 %; error mean +0.18 %,
 SD 1.06 % (last review 0.73 %). Outliers > 2 %: ISS -3.5 (sim +1.3, DSi -2.2: A/B repeat open), Prehistorik
 +2.6, Froggers +2.4, 1942 +2.3, DBZ [E] +2.1. resdb: runs v152e_q, v152e_full; findings added.
+
+## v153a-d: dispatcher diet (2026-12-14)
+
+Search for a large exact gain. The study: gap-weighted ARM9 shares (v153a3 sim): translated 38.2, dispatch 11.1,
+stubs 10.0, interp 5.0, events 3.7, video 3.4, translate 2.2, idle 1.6 %. IRQ-heavy games: dispatch 16-23 %.
+Model of a lean round trip: -7 to -8 %. Measured steps:
+
+| Step | Change | a9lib | est, gap-weighted | Status |
+|---|---|---|---|---|
+| v153a | Thumb IntrWait / VBlankIntrWait (swi 4/5) at the pc of the last IRQ return: `gba_xl_swiwait` (NWTAIL) in the chain, no interpreter trip | 59/59 | -0.127 % (same-binary A/B; Contra -2.2, JP3 -1.7, SoM -1.4, Jimmy -1.3) | kept |
+| v153b | Lean release copy of `xlate_enter` (link state in a struct) | 5/5 | 0 % (GCC scalarizes it the same way) | reverted |
+| v153c | `get_block`: sample test first, tier fields first, one-page write check without a loop | 59/59 | get_block -10..-15 % instructions (JL 162k -> 137k / frame); small overall | kept |
+| v153d | Idle lane: a straight Thumb polling loop on RAM skips scanline events that leave no IRQ, write or frame change | 59/59 | +0.026 % (same-binary A/B; Prehistorik +3.2, Froggers +3.1, SMA2 +2.3; MMZ3/4 -2.6, DKC2 -2.8) | reverted |
+
+Conclusion: polish of the C dispatcher does not give a large gain. Next: structural changes (handoff to an
+external agent on branch `astra`, breakthrough = -3 % gap-weighted, same-binary A/B, 59/59 exact).
+Tools: a9sim `A9SIM_POKE=sym=v` (release globals: same-binary A/B, no layout noise); `src/tools/a9ab.sh`
+(gate + A/B), `src/tools/a9gap.py` (per-game and gap-weighted compare); a9lib.sh default 1/5 of the cores
+at nice 10 (about 50 % of the Mac CPU stays free; one 59-game run about 10 min).

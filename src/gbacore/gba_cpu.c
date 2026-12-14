@@ -438,6 +438,20 @@ static u32 do_swi(gba_t *g, u32 num, u32 pc, u32 next, u32 op)
     return g->r[15];
 }
 
+// v153a: a Thumb IntrWait / VBlankIntrWait (swi 4 / 5) from the translator's chain
+// (xlate_enter: no block starts at a SWI, each IRQ wake went back to the interpreter
+// for this one instruction). The interpreter's T_df + thumb_done: do_swi, then the
+// branch refill. The caller counts 1 instruction and *x cycles, and stops (brk).
+// Returns the next pc.
+GBA_NWTAIL __attribute__((noinline)) u32 gba_xl_swiwait(gba_t *g, u32 pc, u32 op, u32 *x)   // cold: NWRAM tail (no shift of hot code)
+{
+    g->r[15] = pc + 4;
+    u32 npc = do_swi(g, op & 0xFF, pc, pc + 2, op);
+    u32 fc = t_fetch(g, pc + 4, false) + t_branch(g, npc, g->cpsr & F_T);
+    *x = fc > 1 ? fc - 1 : 0;
+    return npc;
+}
+
 // ------------------------------------------------------------------ ARM ---
 // ARM7 pipeline: when an instruction executes, the next two opcodes are
 // already fetched. A store into them changes memory but not what runs

@@ -624,7 +624,21 @@ static u64 probe_i0, probe_icount;
 static bool prof_cost; static u32 *pslot; static u64 pw0;
 static inline u64 fill_cost(void) { return 50 * miss_ic[0] + 25 * (miss_ic[1] + miss_dc[1]) + 80 * miss_dc[0]; }
 static u64 pm0[6], pmiss[6];                       // fills at the probe start; fills in probe runs
-static void h_probe(void) { probe_seen = true; probes++; probe_ret = C.r[14] & ~1u; probe_i0 = C.icount;
+// A9SIM_POKE=sym=v[,sym=v]: 32-bit words written at each probe start (release A/B knobs: same binary, one variable)
+static void poke_apply(void)
+{
+    const char *e = getenv("A9SIM_POKE");
+    if (!e) return;
+    char buf[512]; snprintf(buf, sizeof buf, "%s", e);
+    for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
+        char *q = strchr(t, '='); if (!q) continue; *q = 0;
+        u32 a = sym_addr(t);
+        if (!a) { fprintf(stderr, "a9sim: A9SIM_POKE no symbol %s\n", t); exit(2); }
+        mem_w32(a, (u32)strtoul(q + 1, NULL, 0));
+        if (probes == 1) fprintf(stderr, "A9SIM_POKE %s=%08x at %08x\n", t, (u32)strtoul(q + 1, NULL, 0), a);
+    }
+}
+static void h_probe(void) { probe_seen = true; probes++; probe_ret = C.r[14] & ~1u; probe_i0 = C.icount; poke_apply();
     if (!pg_d && getenv("A9SIM_PAGES")) { pg_d = calloc(4096, 4); pg_i = calloc(4096, 4); pg_dt = calloc(4096, 4); pg_dsym = calloc((size_t)nsyms + 1, 8); pg_unn = calloc(0x40000, 4);
         pg_heap0 = sym_addr("__twl_end__"); if (!pg_heap0) pg_heap0 = 0x02100000; }
     for (int i = 0; i < 3; i++) { pm0[i] = miss_ic[i]; pm0[3 + i] = miss_dc[i]; }
@@ -900,6 +914,7 @@ int main(int argc, char **argv)
                     if (v < base || v >= end) continue;
                     char nm[48]; snprintf(nm, sizeof(nm), "stub:%s[%d]", tabs[t], w);
                     syms[nsyms + extra].addr = v; syms[nsyms + extra].size = 0; syms[nsyms + extra].name = strdup(nm); extra++;
+                    if (getenv("A9SIM_CODEDUMP")) fprintf(stderr, "A9SIM_STUBSYM %08x %s\n", v, nm);
                 }
             }
             syms[nsyms + extra].addr = base; syms[nsyms + extra].size = 0; syms[nsyms + extra].name = strdup("stub:(other)"); extra++;
@@ -953,6 +968,24 @@ int main(int argc, char **argv)
                 (unsigned long long)xl_arena, (unsigned long long)xl_tier, (unsigned long long)prof_other);
         int profn = getenv("A9SIM_PROFN") ? atoi(getenv("A9SIM_PROFN")) : 25;   // A9SIM_PROFN=n: more lines (raw weight after the name)
         for (int i = 0; i < np && i < profn; i++) fprintf(stderr, "A9SIM_PROF %6.2f%% %s %llu\n", 100.0 * ps[i].c / (tot ? tot : 1), ps[i].n, (unsigned long long)ps[i].c);
+        if (getenv("A9SIM_CODEDUMP")) {     // A9SIM_CODEDUMP=file: every executed halfword: address, weight, code word (end of run)
+            char cdf[600]; const char *cd = getenv("A9SIM_CODEDUMP");   // "@": <sd root>/codedump.txt (one file per a9lib job)
+            if (!strcmp(cd, "@")) { snprintf(cdf, sizeof cdf, "%s/codedump.txt", sdroot); cd = cdf; }
+            FILE *o = fopen(cd, "w");
+            for (int reg = 0; o && reg < 3; reg++) {
+                u32 *a = reg == 0 ? prof_itcm : reg == 1 ? prof_ram : prof_nw, n = reg == 0 ? 0x4000 : reg == 1 ? 0x800000 : 0x80000;
+                u32 base = reg == 0 ? 0x01000000u : reg == 1 ? 0x02000000u : 0x03700000u;
+                for (u32 i = 0; i < n; i++) if (a[i]) { u32 ad = base + 2 * i; u8 *h = sim_code_at(ad);
+                    fprintf(o, "%08x %u %08x\n", ad, a[i], h ? (u32)h[0] | h[1] << 8 | h[2] << 16 | (u32)h[3] << 24 : 0); }
+            }
+            if (o) fclose(o);
+            fprintf(stderr, "A9SIM_CODEDUMP heap0=%08x tier0=%08x\n", heap0, tier0);
+            for (u32 k = 0; tier0 && k < 1024; k++) {   // the tier's veneer pool (ldr pc, [pc, #-4]; .word target)
+                u8 *h = sim_code_at(tier0 + 8 * k), *t = sim_code_at(tier0 + 8 * k + 4);
+                if (!h || !t || ((u32)h[0] | h[1] << 8 | h[2] << 16 | (u32)h[3] << 24) != 0xE51FF004u) break;
+                fprintf(stderr, "A9SIM_VENEER %08x %08x\n", tier0 + 8 * k, (u32)t[0] | t[1] << 8 | t[2] << 16 | (u32)t[3] << 24);
+            }
+        }
         if (getenv("A9SIM_PROFPC")) {       // A9SIM_PROFPC=sym,sym: weight per instruction of ITCM functions
             char buf[256]; snprintf(buf, sizeof buf, "%s", getenv("A9SIM_PROFPC"));
             for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {

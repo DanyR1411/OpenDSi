@@ -4796,6 +4796,20 @@ GBA_HOTREL static u32 xl_msr_go(gba_t *g, u32 v, u32 op)
 // the stack is in IWRAM without wrap and it branches; else 0 (as before: gba_run).
 // Returns c (0: not done); *npc: where it goes on.
 u32 gba_xlirqret_old;                   // A/B XLIRQRETOLD: the IRQ return in gba_run (before v151u)
+u32 gba_xlswiold GBA_DTCMB;             // A/B XLSWIOLD: a waiting SWI in the chain goes to the interpreter (before v153a)
+u32 gba_xl_swiwait(gba_t *g, u32 pc, u32 op, u32 *x);   // gba_cpu.c
+// The Thumb opcode at pc (RAM without mirror bits, or ROM, as src_ptr / rom_thumb); 0: not readable here.
+static inline __attribute__((always_inline)) u32 xl_op16(const gba_t *g, u32 pc)
+{
+    u32 r = pc >> 24;
+    const u8 *p = NULL;
+    if (r >= 8) {
+        u32 o = pc & 0x01FFFFFE;
+        if (o + 2 <= g->rom_size) p = g->rom ? g->rom + o : (g->rom_pages[o >> 16] ? g->rom_pages[o >> 16] + (o & 0xFFFF) : NULL);
+    } else if (r == 3) { if (!(pc & 0x00FF8000)) p = g->iwram + (pc & 0x7FFE); }
+    else if (!(pc & 0x00FC0000)) p = g->ewram + (pc & 0x3FFFE);
+    return p ? *(const u16 *)p : 0;
+}
 GBA_HOTREL static u32 xl_irq_ret(gba_t *g, s32 rem, u32 *npc)
 {
     u32 start = g->r[13];
@@ -5328,7 +5342,7 @@ GBA_NWS(samp_promote) __attribute__((noinline)) static void samp_promote(gba_t *
 __attribute__((section(".itcm.text.jita"), target("arm"), noinline))
 static ablock_t *get_block(gba_t *g, u32 key, bool hot)
 {
-    if (SAMP_ON && gba_xltier && tier_base && jita_samp_w != jita_samp_r) samp_promote(g);
+    if (SAMP_ON && jita_samp_w != jita_samp_r && gba_xltier && tier_base) samp_promote(g);   // v153c: the sample test first
     ablock_t *set = aset(key), *b;
     // 2-way set; set[0].mru = way used last (no entry copies: the table is
     // far larger than the D-cache, a swap cost two 44-byte moves).
@@ -5370,7 +5384,7 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
         }
         if (b->bad || (!hot && ++b->hits < XL_HOT)) return NULL;
     } else {
-        if (gba_xltier && tier_base && !b->itcm && !b->smc && ++b->hits >= tier_hits) tier_move(g, key, b);
+        if (!b->itcm && !b->smc && gba_xltier && tier_base && ++b->hits >= tier_hits) tier_move(g, key, b);   // v153c: block fields first
         if (!b->nsrc) return b;                                  // ROM: never changes
 #ifdef ODSI_DEV
         jita_stats.checks++;
@@ -5386,6 +5400,10 @@ static ablock_t *get_block(gba_t *g, u32 key, bool hot)
         if (wg) {
             u8 *mk = (ew ? gba_rdirty : gba_rdirty_iw) + (o0 >> 8);
             u32 *gn = rpgen + p0;
+            if (np == 1) {                                       // v153c: one page (most blocks): no loop
+                if (!*mk) { *mk = 1; (*gn)++; }
+                same = *gn == *gw;
+            } else
             for (u32 k = 0; k < np; k++) {
                 if (!mk[k]) { mk[k] = 1; gn[k]++; }
                 if (gn[k] != gw[k]) same = false;
@@ -5549,12 +5567,14 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #define N0(k) ((void)0)
 #endif
     int chain;
+    u32 iret = 1;                                                 // v153a: pc after the last IRQ return here (1: none)
     for (chain = 0; chain < 64; chain++) {
         if (__builtin_expect(pc == 0x138, 0) && !t && !gba_xlirqret_old && !g->on_trace && left > tn + 0x10000) {
             u32 np, c = xl_irq_ret(g, (s32)avail - (s32)(tn + tx), &np);   // v151u: BIOS IRQ return here
             if (c) {
                 tn += 2; tx += c;
                 pc = np; t = (g->cpsr >> 5) & 1;
+                iret = pc;                                        // v153a: a waiting SWI may follow
                 dyn = 0; link_slot = NULL; link_pcw = NULL; link_arm = false; link_seq = false;
                 if (!(g->cpsr & 0x80) && (IO16(g, 0x208) & 1) && (IO16(g, 0x200) & IO16(g, 0x202) & 0x3FFF)) { chain++; break; }
                 continue;
@@ -5585,6 +5605,21 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #ifdef ODSI_DEV
             { ablock_t *s = aset(pc | t), *e = afind(pc | t); nb_note(pc | t, e ? e->bad : (s[0].code && s[1].code ? 100 : 0)); }
 #endif
+            // v153a: a Thumb IntrWait / VBlankIntrWait after an IRQ return (the handler's return to
+            // the waiting SWI, ~250 per frame in SoM, JL, VH, Contra, JP3): run it now, as the
+            // interpreter would run it next. No event point comes before it (a taken arrival
+            // with the event due stopped above; the caller's due check follows it, xl_seq 0).
+            if (pc == iret && t && !gba_xlswiold && !g->on_trace && !g->pipe_n && left > tn + 0x10000) {
+                u32 op = xl_op16(g, pc);
+                if (op == 0xDF04 || op == 0xDF05) {
+                    u32 x;
+                    pc = gba_xl_swiwait(g, pc, op, &x);              // sets brk: the chain stops
+                    tn += 1; tx += x;
+                    g->xl_seq = 0;
+                    chain++;
+                    break;
+                }
+            }
             XE(2); break;
         }
         u32 used = tn + tx;

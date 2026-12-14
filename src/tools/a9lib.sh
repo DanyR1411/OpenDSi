@@ -6,7 +6,7 @@
 # mode), no crash, no cache hazard. Speed numbers here mean nothing (no
 # timing model): speed comes from the DSi (fastbench.sh).
 # Usage: src/tools/a9lib.sh arm9.elf [list] (default device_logs/library/prof_list.txt)
-#   EXTRA="LINE;LINE": more autorun lines (e.g. DEV knobs). JOBS: parallel runs.
+#   EXTRA="LINE;LINE": more autorun lines (e.g. DEV knobs). JOBS: parallel runs (default: a fifth of the cores, nice 10: the Mac stays usable).
 #   Exit status: 0 only if every job has one row, stop=frame_limit, CRC = reference, no fatal/hazard
 #   (and, for the default list, all 59 rows: review T1).
 #   SIMARGS: a9sim options (-prof). Output logs/work.tsv: ROM, ARM9 instructions in the probe run, est (instructions + cache fill cycles).
@@ -48,7 +48,7 @@ if not roms or miss:
     sys.exit('A9LIB FAIL: empty list or missing states')
 P
 t0=$(date +%s)
-xargs -P ${JOBS:-$(sysctl -n hw.ncpu)} -S 4096 -I{} sh -c "$SIM $ELF {} ${SIMARGS:-} > {}/sim.txt 2>&1" < "$W/jobs.txt" ||
+xargs -P ${JOBS:-$(( $(sysctl -n hw.ncpu) / 5 ))} -S 4096 -I{} nice -n 10 sh -c "$SIM $ELF {} ${SIMARGS:-} > {}/sim.txt 2>&1" < "$W/jobs.txt" ||
     echo "a9lib: some a9sim jobs returned nonzero (the summary decides)" >&2
 python3 - "$W" <<'P' || st=1
 import sys, os, glob, re

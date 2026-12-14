@@ -1817,7 +1817,12 @@ static u32 bios_irq_fast(gba_t *g, u32 *ppc, u32 left)
     return 0;
 }
 
-GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
+#ifdef ODSI_IPROF
+GBA_WARM            // v152c (review D1): the profiler build needs the ITCM room
+#else
+GBA_HOT
+#endif
+void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
 {
     u32 pc = g->r[15];
     g->nzcv = g->cpsr;                  // flags live in nzcv during the run

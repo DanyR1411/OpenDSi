@@ -38,7 +38,7 @@ main = [(a, n, s) for a, n, s in syms if s in hot and (a >> 24) == 0x02]
 nw = [(a, n, s.split('.')[0]) for a, n, s in syms if s.split('.')[0] in nwnames and (a >> 20) == 0x037]   # io_read_cpu.constprop.0: section of io_read_cpu
 missing = sorted(nwnames - {s for _, _, s in nw})
 L = ['        /* HOT_MAIN_BEGIN (src/tools/hotlayout.py: do not edit by hand) */', '        __hot_main_start = .;']
-L += [slot(f'__hm_{i}', LIB.get(s, f'*(.text.{s})'), n) for i, (a, n, s) in enumerate(sorted(main))]
+L += [slot(f'__hm_{i}', LIB.get(s, f'*(.text.{s} .text.unlikely.{s})'), n) for i, (a, n, s) in enumerate(sorted(main))]   # v152b: cold-attribute functions
 L += ['        . = ALIGN(32);', '        __hot_main_end = .;', '        /* HOT_MAIN_END */']
 N = ['        /* NW_BEGIN (src/tools/hotlayout.py: do not edit by hand) */']
 N += [slot(f'__nw_{i}', f'*(.nwram.text.{s})', n) for i, (a, n, s) in enumerate(sorted(nw))]

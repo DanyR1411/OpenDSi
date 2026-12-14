@@ -131,6 +131,13 @@ SECTIONS
         . = ALIGN(32); __hm_28 = .; *(.text.cpuGetTiming) . = MAX(., __hm_28 + 0x80);
         . = ALIGN(32); __hm_29 = .; *(.text.irqSet) . = MAX(., __hm_29 + 0xe0);
         . = ALIGN(32); __hm_30 = .; *(.text.strtoul) . = MAX(., __hm_30 + 0x180);
+        /* v152b: warm main-RAM functions at their v152a cache sets (address mod 2 KB): main-RAM code
+           changes before them (translator emitters, E5) moved them and changed I-cache conflicts (est +1 %). */
+        __hp_31 = (0x534 - ABSOLUTE(.)) & 0x7FF; . = . + __hp_31; __hm_31 = .; *(.text.slot_note .text.unlikely.slot_note)
+        __hp_32 = (0x60c - ABSOLUTE(.)) & 0x7FF; . = . + __hp_32; __hm_32 = .; *(.text.xl_dyn_fill .text.unlikely.xl_dyn_fill)
+        __hp_33 = (0x69c - ABSOLUTE(.)) & 0x7FF; . = . + __hp_33; __hm_33 = .; *(.text.xl_dma_ok .text.unlikely.xl_dma_ok)
+        __hp_34 = (0x098 - ABSOLUTE(.)) & 0x7FF; . = . + __hp_34; __hm_34 = .; *(.text.tier_room .text.unlikely.tier_room)
+        __hp_35 = (0x6d0 - ABSOLUTE(.)) & 0x7FF; . = . + __hp_35; __hm_35 = .; *(.text.gba_ev_probe_dmac .text.unlikely.gba_ev_probe_dmac)
         . = ALIGN(32);
         __hot_main_end = .;
         /* HOT_MAIN_END */

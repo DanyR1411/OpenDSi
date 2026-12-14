@@ -518,13 +518,14 @@ u32 gba_hb_allines;                     // A/B: 1 = HBlank DMA only scenes stop 
 // gba_event_dist recomputes only this part after one (ev_split).
 static u64 ev_oabs GBA_DTCMB;           // v150h: DTCM                     // absolute time of the next event other than HBlank
 static u8 ev_split GBA_DTCMB, ev_hb GBA_DTCMB;   // v150g: DTCM;              // ev_oabs valid (with ev_ok); HBlank part active
-GBA_HOTD static inline u32 hb_dist(const gba_t *g, u16 stat)
+GBA_HOTD static inline u32 hb_dist(gba_t *g, u16 stat)
 {
     if ((stat & 2) && (gba_hb_lineend || gba_sync_all)) return CYC_LINE - g->line_cycle;
     if ((stat & 0x10) || gba_hb_lineend || gba_sync_all || gba_hb_allines)    // HBlank IRQ (or A/B): every line
         return (stat & 2) ? CYC_LINE - g->line_cycle + CYC_HDRAW : CYC_HDRAW - g->line_cycle;
     u32 next = (stat & 2) ? g->vcount + 1 : g->vcount;     // HBlank DMA only: it runs on lines 0..159
     if (next < 160) return (stat & 2) ? CYC_LINE - g->line_cycle + CYC_HDRAW : CYC_HDRAW - g->line_cycle;
+    g->hbl_lazy = 1;            // v152d (review E3): the HBlank starts before line 0 run the DMA at the next sync
     return CYC_LINE - g->line_cycle + CYC_LINE * (LINES - 1 - g->vcount) + CYC_HDRAW;   // line 0
 }
 
@@ -543,7 +544,7 @@ GBA_NWS(gba_tm_lazy) void gba_tm_lazy(gba_t *g, u32 off, u32 v)
         u32 c = off == 0x102 + 4 * n ? v : IO16(g, 0x102 + 4 * n);
         if ((c & 0xC0) == 0xC0 && !(ie & (8u << n))) lazy |= 1u << n;
     }
-    if (lazy != g->irq_lazy) { g->irq_lazy = (u16)lazy; g->ev_ok = 0; }
+    if (lazy != g->irq_lazy) { g->irq_lazy = (u8)lazy; g->ev_ok = 0; }
 }
 GBA_HOTREL GBA_SMALL static u32 event_dist_full(gba_t *g, u32 *other)   // ~60 calls per frame: ITCM in release
 {
@@ -696,7 +697,7 @@ __attribute__((noinline, cold)) u32 gba_ev_probe_dmac(gba_t *g, int n, u16 v)
 {
     u16 *c = &IO16(g, 0xBA + 12 * n), c0 = *c;
     u32 d0 = g->dma_dst[n], o;
-    u8 hb0 = ev_hb;
+    u8 hb0 = ev_hb, hl0 = g->hbl_lazy;
     u32 al0 = gba_hb_allines;
     // HBlank DMA runs in VBlank lines too (gba_tick, v149b), where hb_dist does not make
     // its HBlank an event: the ticks native code has not done yet could run it there.
@@ -704,7 +705,7 @@ __attribute__((noinline, cold)) u32 gba_ev_probe_dmac(gba_t *g, int n, u16 v)
     *c = v;
     g->dma_dst[n] = *(const u32a *)&g->io[0xB4 + 12 * n] & (n == 3 ? 0x0FFFFFFF : 0x07FFFFFF);
     u32 d = event_dist_full(g, &o);
-    *c = c0; g->dma_dst[n] = d0; ev_hb = hb0; gba_hb_allines = al0;
+    *c = c0; g->dma_dst[n] = d0; ev_hb = hb0; gba_hb_allines = al0; g->hbl_lazy = hl0;
     return d;
 }
 

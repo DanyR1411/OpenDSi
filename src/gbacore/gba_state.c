@@ -108,6 +108,7 @@ GBA_NWTAIL int gba_state_load_fn(gba_t *g, u32 (*rd)(void *ctx, void *dst, u32 n
     g->stop = STOP_NONE;
     g->ev_ok = 0;
     gba_tm_lazy(g, 0, 0);                                      // v151g
+    g->hbl_lazy = 1;                                           // v152d: native no-sync I/O to C until xl_hbl_due clears it
     g->brk = 1;
     g->in_dma = 0;
     g->xl_due = 0;

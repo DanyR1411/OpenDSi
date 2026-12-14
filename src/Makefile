@@ -66,6 +66,13 @@ clean:
 	$(V)$(MAKE) -f Makefile.arm7 clean --no-print-directory
 	$(V)$(RM) $(ROM) build $(SDIMAGE) compile_commands.json
 
+# v152c (review D1): the instruction profiler is a DEV diagnostic (DEV counters and
+# autorun commands); its ITCM counters move gba_run to main RAM. Not for speed evidence.
+ifeq ($(IPROF),1)
+override DEV := 1
+export DEV
+endif
+
 # Release defaults: the lean mixer path in ITCM and the NWRAM hot-code tier
 # (DSi Lazarus bench 2026-11-29: 56.9 fps with both, 52.0 without; TEST_LOG
 # "DSi results 2026-11-29"). M4AFAST=0 TIER=0: the plain release build.

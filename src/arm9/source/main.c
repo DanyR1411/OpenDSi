@@ -66,9 +66,13 @@ static int entry_cmp(const void *a, const void *b)
     return strcasecmp(x + 1, y + 1);
 }
 
-static void join(char *out, size_t n, const char *dir, const char *name)
+// v152c (review M1): false when dir is empty or the path does not fit.
+static bool join(char *out, size_t n, const char *dir, const char *name)
 {
-    snprintf(out, n, "%s%s%s", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", name);
+    size_t len = strlen(dir);
+    if (!len) return false;
+    int k = snprintf(out, n, "%s%s%s", dir, dir[len - 1] == '/' ? "" : "/", name);
+    return k >= 0 && (size_t)k < n;
 }
 
 static void set_msg(const char *s)
@@ -1264,18 +1268,25 @@ static void autorun(void)
     autorun_lines = lines; autorun_n = n;
     for (int i = 0; i < n; i++) {
         crash_main_beat++;
-        // RUN and CRASH do not return. Keep the rest for the next boot.
+        // RUN and CRASH normally do not return: keep the rest for the next boot.
+        // v152c (review R2): when the command returns (start failed), the rest
+        // runs now, so the kept copy goes (else it runs again at the next boot).
+        bool kept = false;
         if (!strncmp(lines[i], "RUN ", 4) || !strncmp(lines[i], "CRASH ", 6)) {
             if (i + 1 < n) {
                 FILE *q = fopen(p, "w");
                 if (q) {
                     for (int k = i + 1; k < n; k++)
                         fprintf(q, "%s\n", lines[k]);
-                    fclose(q);
+                    kept = fclose(q) == 0;
                 }
             }
         }
         autorun_one(lines[i]);
+        if (kept && remove(p) != 0) {
+            BOOTLOG("AUTORUN", "continuation not removed: rest at next boot");
+            break;
+        }
     }
     free(lines);
 }
@@ -1449,8 +1460,10 @@ int main(int argc, char **argv)
         }
         if ((k & (KEY_A | KEY_X)) && n_entries) {
             char path[256];
-            join(path, sizeof(path), cwd, ent_name(cursor));
-            if (ent_dir(cursor)) {
+            if (!join(path, sizeof(path), cwd, ent_name(cursor))) {
+                set_msg("Path too long.");
+                dirty = true;
+            } else if (ent_dir(cursor)) {
                 if (k & KEY_A) {
                     snprintf(cwd, sizeof(cwd), "%s", path);
                     read_dir();

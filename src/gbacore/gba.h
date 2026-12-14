@@ -208,7 +208,10 @@ typedef struct gba_s {
     u32 rom_gen;           // +1 at each ROM page load (a page may be evicted)
     u8 in_loop_sync;       // 1: sync outside an instruction (DMA cycles then are not ticked)
     u8 xl_due;             // M3: native code stopped at a taken branch with the event due: the caller processes it
-    u16 irq_lazy;          // v151g: timers whose IRQ overflow is no event (IRQ on, IE bit off): IF may lag; native IF reads leave (offset 0x16BA: irqregs.s)
+    u8 irq_lazy;           // v151g: timers whose IRQ overflow is no event (IRQ on, IE bit off): IF may lag; native IF reads leave (offset 0x16BA: irqregs.s)
+    u8 hbl_lazy;           // v152d (review E3): set by hb_dist when HBlank starts in VBlank lines run HBlank DMA but are no events
+                           // (the DMA runs at the next sync); native no-sync I/O paths go to C (xl_hbl_due: exact check, clears it).
+                           // irqregs.s reads 0x16BA as a halfword: either byte sends it to C
     // Block translator hook (DS only; NULL = interpreter only). Runs native
     // code for pc if it ends within 'avail' cycles and 'left' instructions;
     // returns the next pc and sets *n (0 = not run) and *cyc.

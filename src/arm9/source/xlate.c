@@ -205,6 +205,7 @@ _Static_assert(GBA_SAVE_FLASH128 == 0 && GBA_SAVE_FLASH64 == 1 && GBA_SAVE_SRAM 
 #define OFF_INSP ((u32)offsetof(gba_t, ins_pending))
 #define OFF_XLUSED ((u32)offsetof(gba_t, xl_used))
 #define OFF_NEXTEV ((u32)offsetof(gba_t, next_event))
+#define OFF_HBLL ((u32)offsetof(gba_t, hbl_lazy))           // v152d
 #define OFF_LINECYC ((u32)offsetof(gba_t, line_cycle))
 #define OFF_VCOUNT ((u32)offsetof(gba_t, vcount))
 #define OFF_PFC ((u32)offsetof(gba_t, pf_c))
@@ -831,6 +832,30 @@ __attribute__((noinline, cold)) static u32 xl_dma_store(gba_t *g, u32 a, u32 siz
     g->tick_pending -= c;
     return c;
 }
+// v152d (review E3): HBlank DMA runs in VBlank lines too (v149b), but with HBlank DMA
+// only those HBlank starts are no events (hb_dist): gba_tick runs the DMA at the next
+// sync, and every interpreter I/O access syncs. Native code that accesses I/O without
+// a sync (VCOUNT, KEYINPUT, DISPCNT, IE/IF/IME, DMA count/control, timer control) must
+// not pass such an HBlank start in the p cycles not yet ticked: then the interpreter
+// (it syncs, the DMA runs there). g->hbl_lazy (set by hb_dist) gates this check; it is
+// cleared here when no such HBlank start can come before the next event. Returns the
+// limit for the pending cycles: lim, or the distance to that HBlank start if earlier.
+extern u32 gba_hb_visonly, gba_hb_lineend, gba_sync_all, gba_hb_allines;
+GBA_WARM static u32 xl_hbl_lim(gba_t *g, u32 lim)
+{
+    u16 stat = IO16(g, 0x004);
+    u32 v = g->vcount, lc = g->line_cycle, d;
+    bool dma = false;
+    for (int n = 0; n < 4; n++) dma |= (IO16(g, 0xBA + 12 * n) & 0xB000) == 0xA000;     // enabled, HBlank start
+    if (stat & 2) { d = XL_CYC_LINE - lc + 960; v = v + 1 == 228 ? 0 : v + 1; }    // the next line's HBlank start
+    else d = lc < 960 ? 960 - lc : 0;
+    if (!dma || v < 160 || (stat & 0x10) || gba_hb_visonly || gba_hb_lineend || gba_sync_all || gba_hb_allines) {
+        g->hbl_lazy = 0;                // an event (hb_dist) or no DMA there: the budget ends before it
+        return lim;
+    }
+    return d < lim ? d : lim;
+}
+
 static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const u32 *saved, const u32 *site)
 {
     if (gba_xlnoio) return 0;
@@ -839,8 +864,9 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
 #endif
     {   // M3: an event can be due inside a block now; the interpreter's I/O
         // access syncs (processes it) there. Due at this access: miss.
-        u32 p = xl_pending(g, saved, site);
-        if (p == ~0u || p >= g->next_event) return 0;
+        u32 p = xl_pending(g, saved, site), lim = g->next_event;
+        if (__builtin_expect(g->hbl_lazy, 0)) lim = xl_hbl_lim(g, lim);    // v152d (review E3)
+        if (p >= lim) return 0;           // (p == ~0u: >= any limit)
     }
     u32 insn = site[1], val = 0;
     s32 vc_val = -1;                     // VCOUNT load answered here
@@ -1216,6 +1242,19 @@ static void emit_save_access(bool load, u32 jr_at, u32 ret_at)
     E(0xE59CF000 | OFF_XLIO);           // ldr pc, [r12, #xl_io]
 }
 
+// v152b (review E5): r11 (canonical RAM address) in [xl_lo, xl_hi): a store into the
+// running block's own code: miss (exit before it). r0 free. 6 words.
+static void emit_smc_chk(u32 *fx, int *nf)
+{
+    E(0xE59C0000 | OFF_XLLO);           // ldr r0, [r12, #xl_lo]
+    E(0xE15B0000);                      // cmp r11, r0
+    u32 bok = cn; E(0);                 // bcc ok
+    E(0xE59C0000 | OFF_XLHI);           // ldr r0, [r12, #xl_hi]
+    E(0xE15B0000);                      // cmp r11, r0
+    fx[(*nf)++] = 0x30000000 | cn; E(0);                 // bcc miss
+    cb[bok] = b_word(0x3, bok, cn);
+}
+
 static void emit_stub(bool load, u32 amask, bool pf)
 {
     u32 fx[8]; int nf = 0;              // miss branches (cond in top bits)
@@ -1227,15 +1266,6 @@ static void emit_stub(bool load, u32 amask, bool pf)
     // (ARMv5, legacy mode) rotates an unaligned LDR like the GBA's ARM7TDMI;
     // the I/O helper serves only SRAM ones (the byte repeated: rotation-free).
     if (amask && !(load && amask == 3 && !gba_xlnoopen)) { E(0xE31B0000 | amask); fx[nf++] = 0x10000000 | cn; E(0); }   // tst r11, #m ; bne miss
-    if (!load) {                        // store into the running block's own code: leave before it
-        E(0xE59C0000 | OFF_XLLO);       // ldr r0, [r12, #xl_lo]
-        E(0xE15B0000);                  // cmp r11, r0
-        u32 bok = cn; E(0);             // bcc ok
-        E(0xE59C0000 | OFF_XLHI);       // ldr r0, [r12, #xl_hi]
-        E(0xE15B0000);                  // cmp r11, r0
-        fx[nf++] = 0x30000000 | cn; E(0);                // bcc miss
-        cb[bok] = b_word(0x3, bok, cn);
-    }
     E(0xE1A00C2B);                      // mov r0, r11, lsr #24
     E(0xE3500003);                      // cmp r0, #3
     u32 biw = cn; E(0);                 // beq iw
@@ -1278,12 +1308,21 @@ static void emit_stub(bool load, u32 amask, bool pf)
         E(0xE59CF000 | OFF_XLIO);       // ldr pc, [r12, #xl_io]
     }
     u32 iw = cn;
+    if (!load) {                        // v152b (review E5): a store into the running block's own code leaves before
+        E(0xE3CBB8FF);                  // bic r11, r11, #0xFF0000   it, also through a RAM mirror: the check on the
+        E(0xE3CBBC80);                  // bic r11, r11, #0x8000     canonical address (here, not before the region
+        emit_smc_chk(fx, &nf);          // dispatch: video / I/O / save stores skip it)
+    }
     ldr_g(0, OFF_IWRAM);
     E(0xE1A0B88B);                      // mov r11, r11, lsl #17
     E(0xE080B8AB);                      // add r11, r0, r11, lsr #17
     stub_time(1 + I, pf, false);
     u32 biwhit = cn; E(0);              // b hit
     u32 ew = cn;
+    if (!load) {
+        E(0xE3CBB8FC);                  // bic r11, r11, #0xFC0000
+        emit_smc_chk(fx, &nf);
+    }
     ldr_g(0, OFF_EWRAM);
     E(0xE1A0B70B);                      // mov r11, r11, lsl #14
     E(0xE080B72B);                      // add r11, r0, r11, lsr #14
@@ -1522,6 +1561,22 @@ static void emit_fe(u32 reg, u32 amask, bool load, bool pf, const u32 *full)
 // the word at [lr] = byte count. Hit (whole range in IWRAM or EWRAM, no
 // mirror wrap): r11 = host address, return to lr + 8. Miss: return to
 // lr + 4. Flags kept. Loads and stores use the same regions.
+// v152b (review E5): a range store [r11, r11 + bytes) overlapping the running block's
+// code [xl_lo, xl_hi) (r11 canonical): miss1. r0, r1 free. Returns the bhi word to patch.
+static u32 emit_rsmc_chk(void)
+{
+    E(0xE59C0000 | OFF_XLHI);           // ldr r0, [r12, #xl_hi]
+    E(0xE15B0000);                      // cmp r11, r0
+    u32 bok = cn; E(0);                 // bcs ok   (starts at/after the code end)
+    E(0xE59E1000);                      // ldr r1, [lr]  (bytes)
+    E(0xE08B1001);                      // add r1, r11, r1
+    E(0xE59C0000 | OFF_XLLO);           // ldr r0, [r12, #xl_lo]
+    E(0xE1510000);                      // cmp r1, r0
+    u32 b = cn; E(0);                   // bhi miss1 (ends after the code start)
+    cb[bok] = b_word(0x2, bok, cn);
+    return b;
+}
+
 static void emit_rstub(bool load, bool pf)
 {
     E(0xE52D0004);                      // str r0, [sp, #-4]!
@@ -1530,18 +1585,7 @@ static void emit_rstub(bool load, bool pf)
     E(0xE31B0003);                      // tst r11, #3
     u32 bal = cn; E(0);                 // bne miss
     E(0xE52D1004);                      // str r1, [sp, #-4]!
-    u32 bsmc = 0;
-    if (!load) {                        // stores overlapping the running block's code: leave before them
-        E(0xE59C0000 | OFF_XLHI);       // ldr r0, [r12, #xl_hi]
-        E(0xE15B0000);                  // cmp r11, r0
-        u32 bok = cn; E(0);             // bcs ok   (starts at/after the code end)
-        E(0xE59E1000);                  // ldr r1, [lr]  (bytes)
-        E(0xE08B1001);                  // add r1, r11, r1
-        E(0xE59C0000 | OFF_XLLO);       // ldr r0, [r12, #xl_lo]
-        E(0xE1510000);                  // cmp r1, r0
-        bsmc = cn; E(0);                // bhi miss1 (ends after the code start)
-        cb[bok] = b_word(0x2, bok, cn);
-    }
+    u32 bsmc[2] = { 0, 0 };
     E(0xE1A00C2B);                      // mov r0, r11, lsr #24
     E(0xE3500003);                      // cmp r0, #3
     u32 biw = cn; E(0);                 // beq iw
@@ -1602,6 +1646,11 @@ static void emit_rstub(bool load, bool pf)
         brh = cn; E(0);                 // b hit
     }
     u32 iw = cn;
+    if (!load) {                        // v152b (review E5): the running block's code, also through a RAM mirror
+        E(0xE3CBB8FF);                  // bic r11, r11, #0xFF0000
+        E(0xE3CBBC80);                  // bic r11, r11, #0x8000
+        bsmc[0] = emit_rsmc_chk();
+    }
     E(0xE1A0088B);                      // mov r0, r11, lsl #17
     E(0xE1A008A0);                      // mov r0, r0, lsr #17
     E(0xE59E1000);                      // ldr r1, [lr]
@@ -1632,6 +1681,10 @@ static void emit_rstub(bool load, bool pf)
     E(0xE080B8AB);                      // add r11, r0, r11, lsr #17
     u32 bh = cn; E(0);                  // b hit
     u32 ew = cn;
+    if (!load) {
+        E(0xE3CBB8FC);                  // bic r11, r11, #0xFC0000
+        bsmc[1] = emit_rsmc_chk();
+    }
     E(0xE1A0070B);                      // mov r0, r11, lsl #14
     E(0xE1A00720);                      // mov r0, r0, lsr #14
     E(0xE59E1000);                      // ldr r1, [lr]
@@ -1697,7 +1750,7 @@ static void emit_rstub(bool load, bool pf)
     cb[biw] = b_word(0x0, biw, iw);
     cb[bew] = b_word(0x0, bew, ew);
     cb[bm1] = b_word(0xE, bm1, miss1);
-    if (bsmc) cb[bsmc] = b_word(0x8, bsmc, miss1);
+    for (int k = 0; k < 2; k++) if (bsmc[k]) cb[bsmc[k]] = b_word(0x8, bsmc[k], miss1);
     cb[bm2] = b_word(0x8, bm2, miss1);
     if (romld) { cb[bm4] = b_word(0x8, bm4, miss1); cb[bm5] = b_word(0x0, bm5, miss1); if (bm6) cb[bm6] = b_word(0x8, bm6, miss1); cb[brh] = b_word(0xE, brh, hit); }
     cb[bm3] = b_word(0x8, bm3, miss1);
@@ -1721,7 +1774,7 @@ static void emit_rstub(bool load, bool pf)
 // offsets there are checked below). Patched: branches to the last word (generic),
 // the literal (&xl_sink), the data costs (markers add r10, #1/2/3 << 16), bus_site.
 _Static_assert(offsetof(gba_t, io) == 0x9a4 && offsetof(gba_t, cpsr) == 0x40 && offsetof(gba_t, epoch) == 0xf4 && offsetof(gba_t, mem_writes) == 0xf8 && offsetof(gba_t, io_reads) == 0xfc && offsetof(gba_t, pf_live) == 0x87 && offsetof(gba_t, bus_site) == 0xec && offsetof(gba_t, jit_dyn_lim) == 0x104 && offsetof(gba_t, xl_used) == 0xb4 && offsetof(gba_t, tick_pending) == 0x16a4 && offsetof(gba_t, next_event) == 0x16a8 && offsetof(gba_t, ins_pending) == 0x16b0, "irqregs.s offsets");
-_Static_assert(offsetof(gba_t, irq_lazy) == 0x16BA, "irqregs.s: irq_lazy at 0x16BA");
+_Static_assert(offsetof(gba_t, irq_lazy) == 0x16BA && offsetof(gba_t, hbl_lazy) == 0x16BB, "irqregs.s: irq_lazy, hbl_lazy at 0x16BA (halfword)");
 static const u32 irqregs_code[132] = {
     0xE59C0104, 0xE040000A, 0xE040080A, 0xE3500000, 0xBA00007D, 0xE5DC0087,
     0xE3500000, 0x1A00007A, 0xE28C0C16, 0xE1D00BBA, 0xE3500000, 0x1A000076,
@@ -4416,6 +4469,10 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
         E(0xE040080A);                                       // sub r0, r0, r10, lsl #16    (lim - used in the top half)
         E(0xE3500000);                                       // cmp r0, #0   (exact counts: emit_mem flushes before the call)
         u32 bg0 = cn; E(0);                                  // blt generic
+        E(0xE28C0C00 | (OFF_HBLL >> 8));                     // add r0, r12, #(hbl_lazy & 0xFF00)   (v152d: review E3)
+        E(0xE5D00000 | (OFF_HBLL & 0xFF));                   // ldrb r0, [r0, #(hbl_lazy & 0xFF)]
+        E(0xE3500000);                                       // cmp r0, #0
+        u32 bg3 = cn; E(0);                                  // bne generic   (a lazy HBlank DMA may be due: xl_hbl_due)
         E(0xE59E0004);                                       // ldr r0, [lr, #4]       (the access)
         E(0xE3C00A0F);                                       // bic r0, r0, #0xF000   (any rd)
         E(0xE22004E1);                                       // eor r0, r0, #0xE1000000
@@ -4440,6 +4497,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
         cb[bg0] = b_word(0xB, bg0, cn);
         cb[bg1] = b_word(0x1, bg1, cn);
         cb[bg2] = b_word(0x1, bg2, cn);
+        cb[bg3] = b_word(0x1, bg3, cn);
         kgen = cn;
         E(0xE51FF004);                                       // ldr pc, [pc, #-4]     (generic)
         E((u32)(uintptr_t)odsi_xl_io);
@@ -4590,6 +4648,8 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
             ldr_g(0, OFF_XLUSED); E(0xE0822000);             // + xl_used
             E(0xE5910000 | (OFF_NEXTEV - 4096)); E(0xE1520000);  // ldr r0, [r1, #next_event - 4096] ; cmp r2, r0
             vout[nvo++] = 0x20000000 | cn; E(0);             // bhs out   (event due: the helper misses too)
+            E(0xE5D10000 | (OFF_HBLL - 4096)); E(0xE3500000); // ldrb r0, [r1, #hbl_lazy - 4096] ; cmp r0, #0   (v152d: review E3)
+            vout[nvo++] = cn; E(0);                          // bne out   (a lazy HBlank DMA may be due: the helper checks)
             E(0xE5910000 | (OFF_LINECYC - 4096)); E(0xE0822000); // lc = line_cycle + p
             E(0xE5913000 | (OFF_VCOUNT - 4096));             // ldr r3, [r1, #vcount - 4096]
             u32 wrap = cn;

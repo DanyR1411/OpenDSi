@@ -2098,3 +2098,23 @@ DMA3 by STM to I/O (SMC -> interpreter). Doom 2: IWRAM ARM keys bad=9 (SMC limit
 I-fill from NWRAM = 16 % of est (mean); Jimmy Neutron tier lines 86.7 % used (exec-weighted): packing
 cold exits gains <= ~2 %. Hot emitted code is tight; MUL timing costs 5 host instructions per MUL.
 
+
+### v152a-d (2026-12-14): review fixes (REVIEW_FINDINGS, Astra)
+v152a (740e7af): E1, E2, E4, E6, E7 (a9lib 59/59 EXACT, est mean -0.01 %).
+v152b: E5 (store into the running block through a RAM mirror): mirror fold + self-store check in the
+IWRAM / EWRAM stub paths only (Astra's always-on fold: est +1.50 %, instructions +0.54 %; this form:
+instructions -0.06 %). Warm main-RAM functions (xl_dma_ok, tier_room, slot_note, xl_dyn_fill,
+gba_ev_probe_dmac) pinned at their v152a cache sets (ld script). a9sim: A9SIM_FILLFN=n (I-fills per function).
+v152c: R1 (.sav via .sav.new / .sav.old, recovery at load, odd sizes still load; failed write: retry
+after 600 quiet frames, reason save_write_failed), R2 (autorun continuation removed when RUN returns),
+M1 (join contract), D1 (IPROF = DEV, gba_run in main RAM), L1 + S1 (ARCHITECTURE: trust model of the link).
+v152d: E3. Option (a) (VBlank-line HBlanks as events while HBlank DMA is on = HBALL) changes 6 refs and
+costs +1.61 % est (MMZ2/3 +11.7 %, 1942 +9.3 %): rejected. Option (b): g->hbl_lazy (set by hb_dist in its
+lazy branch); native no-sync I/O (xl_io_do gate, KEYINPUT / VCOUNT asm flag test, irqregs via the
+irq_lazy halfword) leaves when the next VBlank-line HBlank start lies in the pending cycles (xl_hbl_lim).
+Reference model unchanged: a9lib 59/59 EXACT with the old refs; edges.sh 5/5, check.sh, hwtests 8/8,
+xlasm 132 words, DEV EDGE equal. est vs v152a +1.48 % (instructions +0.02 %): layout only (gba_xl_io
++0x88 moves NWRAM code +0x80; main-RAM shifts). Pad sweep after the hot area (0x100-0x700): all worse
+than pad 0. NEXT: layout pass (gate inside xl_pending tail: device_logs/wip/v152e_gate_in_xl_pending_full.diff,
+keeps gba_xl_io 0xb2c but __itcm_end 0x01006fa8 crosses the stub base), then DSi quick/full runs.
+GNU Make 3.81: 1-second mtimes; delete the ELF before relinking in loops (ld script edits).

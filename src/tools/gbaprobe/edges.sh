@@ -18,10 +18,11 @@ void gba_dbg_slow(u32 a,u32 b,u32 c,bool d,int e,int f) {}
 #define TMR_MISS(k) return 0
 static u32 xl_sink;
 EOF
-if grep -q '^GBA_WARM static bool xl_lazy_hblank' "$x"; then
-    sed -n '/^GBA_WARM static bool xl_lazy_hblank/,/^}/p' "$x"
+echo '#define XL_CYC_LINE 1232u'
+if grep -q '^GBA_WARM static u32 xl_hbl_lim' "$x"; then          # v152d: the native I/O gate's lazy-HBlank limit
+    sed -n '/^extern u32 gba_hb_visonly/,/^}/p' "$x"
 else
-    echo '#define xl_lazy_hblank(g) false'
+    echo 'static u32 xl_hbl_lim(gba_t *g, u32 lim) { (void)g; return lim; }'
 fi
 sed -n '/^GBA_HOTREL .*u32 xl_pending(/,/^}/p; /^static const u8 xl_tsh/,/^}/p' "$x"
 cat <<'EOF'
@@ -38,8 +39,9 @@ static void check(const char *id,u32 a,u32 b) {
 }
 static void wait_cyc(u32 n) { g.cycles+=n; g.tick_pending+=n; }
 static void compare_load(const char *id,u32 a,u32 n) {
-    u32 d=g.next_event;
-    bool direct=n<d && !(g.vcount>=160 && xl_lazy_hblank(&g));
+    u32 d=g.next_event, lim=d;
+    if (g.hbl_lazy) lim=xl_hbl_lim(&g,lim);         // as xl_io_do (v152d)
+    bool direct=n<lim;
     u32 v=direct ? gba_io_read_ns(&g,a,2) : 0;
     wait_cyc(n);
     u32 want=gba_read16(&g,a);

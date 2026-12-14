@@ -159,6 +159,7 @@ static inline u32 page_attr(u32 a)
 typedef struct { u32 tag; u8 valid; u32 dirty; } dline_t;           // dirty: byte mask
 typedef struct { u32 tag; u8 valid; u8 used; u8 data[32]; } iline_t;   // used: words fetched since the fill (line use, 2026-12-13)
 static u32 *tw_cnt;   // A9SIM_TIERDUMP=file: tier words executed (file.bin: code, file.cnt: u32 counts)
+static u32 *fill_ram, *fill_nw;   // A9SIM_FILLFN=n: I-fills per main-RAM / NWRAM line (probe windows), top n functions
 static u64 il_fills[4], il_words[4], fp_lines[4]; static u32 *fp_stamp, fp_frame, fp_frames;   // fp: distinct I-lines per probe (footprint)
 static u64 probes;   // per region of the line (0 other, 1 arena, 2 tier, 3 itcm): evicted lines, words used
 static dline_t dc[DSETS][4]; static u8 dc_rr[DSETS];
@@ -244,6 +245,7 @@ static inline void fetch_check(u32 a, int size)
         return;
     }
     { int ms = miss_src(a); miss_ic[ms]++; if (ms < 2 && probe_ret) rfill[cur_reg][ms]++; } pg_count(a, true);
+    if (probe_ret && fill_ram) { if ((a >> 24) == 2) fill_ram[(a & 0xFFFFFF) >> 5]++; else if ((a >> 20) == 0x037) fill_nw[(a & 0xFFFFF) >> 5]++; }
     u32 w = ic_rr[s]++ & 3;
     if (ic[s][w].valid && probe_ret) {          // line use of the evicted line, by its region
         u32 la = ic[s][w].tag << 5;
@@ -626,7 +628,7 @@ static void h_probe(void) { probe_seen = true; probes++; probe_ret = C.r[14] & ~
     if (!pg_d && getenv("A9SIM_PAGES")) { pg_d = calloc(4096, 4); pg_i = calloc(4096, 4); pg_dt = calloc(4096, 4); pg_dsym = calloc((size_t)nsyms + 1, 8); pg_unn = calloc(0x40000, 4);
         pg_heap0 = sym_addr("__twl_end__"); if (!pg_heap0) pg_heap0 = 0x02100000; }
     for (int i = 0; i < 3; i++) { pm0[i] = miss_ic[i]; pm0[3 + i] = miss_dc[i]; }
-    if (probes == 1) { memset(rfill, 0, sizeof(rfill)); memset(rins, 0, sizeof(rins)); memset(il_fills, 0, sizeof(il_fills)); memset(il_words, 0, sizeof(il_words)); } }    // pass-through
+    if (probes == 1) { memset(rfill, 0, sizeof(rfill)); memset(rins, 0, sizeof(rins)); memset(il_fills, 0, sizeof(il_fills)); memset(il_words, 0, sizeof(il_words)); if (fill_ram) { memset(fill_ram, 0, 0x80000 * 4); memset(fill_nw, 0, 0x8000 * 4); } } }    // pass-through
 // -prof: instructions per 4-byte code address while a probe runs (ITCM, main RAM 4 MB, NWRAM 1 MB)
 static u32 *prof_itcm, *prof_ram, *prof_nw; static bool prof_on;
 static u64 prof_other;
@@ -652,7 +654,7 @@ static void h_present(void)
     for (int i = 0; i < 3; i++) { pm0[i] = miss_ic[i]; pm0[3 + i] = miss_dc[i]; }
     if (prof_itcm) { memset(prof_itcm, 0, 0x4000 * 4); memset(prof_ram, 0, 0x800000 * 4); memset(prof_nw, 0, 0x80000 * 4); prof_other = 0; }
     if (pg_d) { memset(pg_d, 0, 4096 * 4); memset(pg_i, 0, 4096 * 4); memset(pg_dt, 0, 4096 * 4); memset(pg_dsym, 0, ((size_t)nsyms + 1) * 8); memset(pg_unn, 0, 0x40000 * 4); }
-    memset(rfill, 0, sizeof(rfill)); memset(rins, 0, sizeof(rins)); memset(il_fills, 0, sizeof(il_fills)); memset(il_words, 0, sizeof(il_words));
+    memset(rfill, 0, sizeof(rfill)); memset(rins, 0, sizeof(rins)); memset(il_fills, 0, sizeof(il_fills)); memset(il_words, 0, sizeof(il_words)); if (fill_ram) { memset(fill_ram, 0, 0x80000 * 4); memset(fill_nw, 0, 0x8000 * 4); }
 }   // main loop after the autorun's probe runs
 
 typedef struct { const char *name; hle_fn fn; bool pass; } hle_t;
@@ -741,6 +743,7 @@ static void load_elf(const char *path)
 // ================================================================ main
 int main(int argc, char **argv)
 {
+    if (getenv("A9SIM_FILLFN")) { fill_ram = calloc(0x80000, 4); fill_nw = calloc(0x8000, 4); }
     if (argc < 3) {
         fprintf(stderr, "usage: a9sim arm9.elf sdroot [-n max_instructions] [-v] [-nocache]\n"
                         "  sdroot: a folder used as the SD card (OpenDSi/autorun.txt, roms/...)\n");
@@ -922,6 +925,20 @@ int main(int argc, char **argv)
                 if (k == np && np < 8192) { ps[np].n = nm; ps[np].c = 0; np++; }
                 if (k < np) ps[k].c += a[i];
             }
+        }
+        if (fill_ram) {                           // I-fills per function (main RAM below the heap, NWRAM below the tier)
+            typedef struct { const char *n; u64 c; } pf_t; static pf_t pf[4096]; int nf = 0;
+            for (int reg = 0; reg < 2; reg++) for (u32 i = 0; i < (reg ? 0x8000u : 0x80000u); i++) {
+                u32 c = reg ? fill_nw[i] : fill_ram[i]; if (!c) continue;
+                u32 ad = (reg ? 0x03700000u : 0x02000000u) + i * 32, off;
+                const char *nm = (!reg && ad >= heap0) ? "[arena]" : (reg && ad >= tier0) ? "[tier]" : sym_name(ad, &off);
+                int k = 0; while (k < nf && pf[k].n != nm) k++;
+                if (k == nf && nf < 4096) { pf[nf].n = nm; pf[nf].c = 0; nf++; }
+                if (k < nf) pf[k].c += c;
+            }
+            for (int i = 0; i < nf; i++) for (int j = i + 1; j < nf; j++) if (pf[j].c > pf[i].c) { pf_t t = pf[i]; pf[i] = pf[j]; pf[j] = t; }
+            int n = atoi(getenv("A9SIM_FILLFN"));
+            for (int i = 0; i < nf && i < n; i++) fprintf(stderr, "A9SIM_FILLFN %s %llu\n", pf[i].n, (unsigned long long)pf[i].c);
         }
         if (profsym) {                            // per-address counts inside one function (for addr2line)
             u32 a0 = sym_addr(profsym), sz = 0;

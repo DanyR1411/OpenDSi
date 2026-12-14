@@ -43,7 +43,7 @@ typedef struct {
     bool user_stop;
     bool play;                  // interactive (gba_play)
     char save_path[260];
-    u32 save_bytes, save_crc, save_quiet;
+    u32 save_bytes, save_crc, save_quiet, save_wait; // save_wait: quiet frames before a write (60; 600 after a failed write)
     u32 play_t0;                // real ms at frame 0
     u32 last_vbl, waits, late, refill;  // frame lock: DS VBlank of the last frame, frames that waited / were late
 } run_t;
@@ -199,22 +199,79 @@ static u32 save_size(int type)
     }
 }
 
+// v152c (review R1): the .sav is replaced, never truncated in place. The new
+// image goes to <save>.new (complete and closed), the old .sav becomes
+// <save>.old, the .new becomes the .sav, then the .old goes. A stop at any step
+// leaves one complete image: save_load takes the .sav, else the .new (only
+// complete ones have the full size), else the .old.
+static void save_side(char *out, size_t n, const char *save_path, const char *ext)
+{
+    snprintf(out, n, "%s%s", save_path, ext);
+}
+
+static bool save_replace(run_t *r)
+{
+    char nw[sizeof(r->save_path) + 4], old[sizeof(r->save_path) + 4];
+    save_side(nw, sizeof(nw), r->save_path, ".new");
+    save_side(old, sizeof(old), r->save_path, ".old");
+    FILE *f = fopen(nw, "wb");
+    if (!f) return false;
+    size_t n = fwrite(r->g->sram, 1, r->save_bytes, f);
+    if ((fclose(f) != 0) | (n != r->save_bytes)) { remove(nw); return false; }
+    remove(old);                                        // left by an earlier stop (rename does not replace)
+    bool had = rename(r->save_path, old) == 0;          // no .sav yet: first save
+    if (rename(nw, r->save_path) != 0) {
+        if (had) rename(old, r->save_path);
+        return false;
+    }
+    if (had) remove(old);
+    return true;
+}
+
+// Read the save into SRAM (the caller filled it with 0xFF). A shorter file
+// (512-byte EEPROM, other tools) fills the start; a longer one gives its start.
+// Returns the bytes read.
+static size_t save_load(run_t *r)
+{
+    FILE *f = fopen(r->save_path, "rb");
+    if (!f) {                                           // stopped inside save_replace: recover
+        char side[sizeof(r->save_path) + 4];
+        static const char *const ext[2] = { ".new", ".old" };
+        for (int k = 0; k < 2 && !f; k++) {
+            save_side(side, sizeof(side), r->save_path, ext[k]);
+            FILE *s = fopen(side, "rb");
+            if (!s) continue;
+            bool whole = fseek(s, 0, SEEK_END) == 0 && ftell(s) == (long)r->save_bytes;
+            fclose(s);
+            if ((whole || k) && rename(side, r->save_path) == 0) {
+                TRAPLOG("GBA_SAVE_RECOVER", "from=%s", side);
+                f = fopen(r->save_path, "rb");
+            }
+        }
+        if (!f) return 0;
+    }
+    size_t got = fread(r->g->sram, 1, r->save_bytes, f);
+    fclose(f);
+    return got;
+}
+
 // Write the .sav if its content changed since the last load/write.
-static void save_flush(run_t *r)
+static bool save_flush(run_t *r)
 {
     gba_t *g = r->g;
     g->save_dirty = 0;
     r->save_quiet = 0;
-    if (!r->save_bytes) return;
+    if (!r->save_bytes) return true;
     u32 crc = odsi_crc32(0, g->sram, r->save_bytes);
-    if (crc == r->save_crc) return;
+    if (crc == r->save_crc) return true;
     u32 t = tm_ms();
-    FILE *f = fopen(r->save_path, "wb");
-    size_t n = f ? fwrite(g->sram, 1, r->save_bytes, f) : 0;
-    if (f) fclose(f);
-    if (n == r->save_bytes) r->save_crc = crc;
+    bool ok = save_replace(r);
+    if (ok) r->save_crc = crc;
+    else r->save_quiet = 1;                             // retry after 600 quiet frames (a full or locked card: no stall each second)
+    r->save_wait = ok ? 60 : 600;
     TRAPLOG("GBA_SAVE_WRITE", "path=%s bytes=%lu ok=%d crc=%08lx ms=%lu", r->save_path,
-            (unsigned long)r->save_bytes, n == r->save_bytes, (unsigned long)crc, (unsigned long)(tm_ms() - t));
+            (unsigned long)r->save_bytes, ok, (unsigned long)crc, (unsigned long)(tm_ms() - t));
+    return ok;
 }
 
 char gba_state_file[128];       // savestate to load before the run ("": none; main.c batch)
@@ -275,7 +332,7 @@ static void play_frame(run_t *r, u32 frame)
     }
     // Save: write when the game has not touched the chip for 60 frames.
     if (g->save_dirty) { g->save_dirty = 0; r->save_quiet = 1; }
-    else if (r->save_quiet && ++r->save_quiet > 60) save_flush(r);
+    else if (r->save_quiet && ++r->save_quiet > r->save_wait) save_flush(r);
     // Frame lock to the DS screen (59.83 Hz, GBA 59.73 Hz: audio rate control
     // absorbs the 0.17 %). Early: sleep until the next VBlank (CPU halted,
     // other threads run). Late (a VBlank already passed): no wait, and no
@@ -644,9 +701,8 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
         const char *dot = strrchr(path, '.');
         int stem = dot ? (int)(dot - path) : (int)strlen(path);
         snprintf(r.save_path, sizeof(r.save_path), "%.*s.sav", stem, path);
-        FILE *sf = r.save_bytes ? fopen(r.save_path, "rb") : NULL;
-        size_t got = sf ? fread(g->sram, 1, r.save_bytes, sf) : 0;
-        if (sf) fclose(sf);
+        r.save_wait = 60;
+        size_t got = r.save_bytes ? save_load(&r) : 0;
         r.save_crc = odsi_crc32(0, g->sram, r.save_bytes);
         TRAPLOG("GBA_SAVE_LOAD", "path=%s bytes=%lu loaded=%lu", r.save_path,
                 (unsigned long)r.save_bytes, (unsigned long)got);
@@ -737,8 +793,9 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
 #endif
     gbav_stop();
     gbaa_end();
+    bool saved = true;
     if (play) {
-        save_flush(&r);
+        saved = save_flush(&r);
         TRAPLOG("GBA_PACING", "frames_waited=%lu frames_late=%lu frames_refill=%lu",
                 (unsigned long)r.waits, (unsigned long)r.late, (unsigned long)r.refill);
     }
@@ -854,6 +911,7 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     out->cpu_x10 = 1000;
     out->want_x10 = 1000;
     snprintf(out->reason, sizeof(out->reason), "%s", crash_stack_bad ? "stack_overflow" : r.user_stop ? "user_stop" : stop_name(g->stop));
+    if (!saved) snprintf(out->reason, sizeof(out->reason), "save_write_failed");   // v152c (review R1)
     out->stack_used = stack_used;
     extern u32 jita_stub_hi;
     { extern void jita_tier_log(void); if (gba_jita_on) jita_tier_log(); }   // NWRAM tier use (release too)
@@ -998,5 +1056,5 @@ bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_resu
 bool gba_play(const char *path, int save_type, u32 max_frames, gba_run_result_t *out)
 {
     run_common(path, max_frames, save_type, true, out);
-    return out->stop == STOP_FRAMES;                    // exit by the player, no fault
+    return out->stop == STOP_FRAMES && strcmp(out->reason, "save_write_failed");   // exit by the player, no fault, save written
 }

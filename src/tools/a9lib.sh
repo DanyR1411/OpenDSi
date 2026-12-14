@@ -14,7 +14,7 @@
 set -u
 cd "$(dirname "$0")/../.."
 ELF=$1; LIST=${2:-device_logs/library/prof_list.txt}
-ST=device_logs/states/play
+ST=${A9ST:-device_logs/states/play}   # A9ST: another states folder (new refs after a model change)
 SIM=src/tools/a9sim/a9sim
 [ -x $SIM ] && [ $SIM -nt src/tools/a9sim/a9sim.c ] && [ $SIM -nt src/tools/a9sim/cpu.c ] || src/tools/a9sim/build.sh || exit 1
 W=$(mktemp -d "${TMPDIR:-/tmp}/a9lib.XXXXXX") || exit 1

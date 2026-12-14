@@ -950,6 +950,29 @@ static u32 cal_loop(u32 n)
 
 void gba_core_bench(void)
 {
+#ifdef ODSI_EDGE_TESTS
+    // Synthetic GBA code. Compare the hot loop with and without translation.
+    static const u32 mirror[] = {
+        0xe5810000, 0xe1a00000, 0xe1a00000, 0xe1a00000, // str r0,[r1], 3 nops
+        0xe3a02001, 0xe0844002, 0xe5813000, 0xeafffff7  // mov, add, restore, b
+    };
+    static const u32 limit[] = {0xe2844001,0xe2844001,0xe2844001,0xeafffffb};
+    for (int test=0; test<2; test++) for (int jit=0; jit<2; jit++) {
+        gba_t *g=&gba_core;
+        memset(g,0,sizeof(*g));
+        if (!gba_mem_alloc(g)) return;
+        gba_reset(g);
+        if (jit && !jita_init(g)) return;
+        memcpy(g->iwram,test ? limit : mirror,test ? sizeof(limit) : sizeof(mirror));
+        g->r[15]=0x03000000;
+        g->r[0]=0xe3a02002; g->r[1]=0x03008010; g->r[3]=0xe3a02001;
+        gba_run(g,10,test ? 159999 : 160000);
+        TRAPLOG("EDGE", "test=%d jit=%d n=%llu r4=%lu pc=%08lx",test,jit,
+                (unsigned long long)g->instructions,(unsigned long)g->r[4],(unsigned long)g->r[15]);
+        gba_mem_free(g);
+    }
+    return;
+#endif
     core_bench_one("arm_mixer", 1000000, false, false, true);
     core_bench_one("thumb_irq_on", 1000000, false, false, false);
     for (int off = 0; off < 2; off++) {

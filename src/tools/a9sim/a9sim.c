@@ -612,6 +612,8 @@ static void h_crc32(void)
     ret_val(~crc);
 }
 static void h_stop(void) { stop_now = true; exit_code = (int)arg(0); }
+// afterrun_restart takes a success boolean, unlike exit(status) (review T1).
+static void h_afterrun(void) { stop_now = true; exit_code = arg(0) ? 0 : 1; }
 static void h_autorun(void) { ret_trap = C.r[14] & ~1u; }       // runs on (pass-through); stop at its return
 static bool probe_seen;
 static u64 probes;
@@ -668,7 +670,7 @@ static const hle_t hle_list[] = {
     { "fifoGetValue32", h_ret0, 0 }, { "fifoMutexAcquire", h_ret0, 0 }, { "fifoMutexRelease", h_ret0, 0 },
     { "swiWaitForVBlank", h_vblank, 0 }, { "swiIntrWait", h_vblank, 0 },
     { "cpuGetTiming", h_timing, 0 }, { "tm_ms", h_tm_ms, 0 },
-    { "afterrun_restart", h_stop, 0 }, { "_exit", h_stop, 0 }, { "exit", h_stop, 0 },
+    { "afterrun_restart", h_afterrun, 0 }, { "_exit", h_stop, 0 }, { "exit", h_stop, 0 },
     { "autorun", h_autorun, 1 },
     { "IPCSync", h_nop, 0 },
     { "read_dir", h_ret0, 0 },

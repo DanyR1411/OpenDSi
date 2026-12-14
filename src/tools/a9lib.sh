@@ -6,7 +6,9 @@
 # mode), no crash, no cache hazard. Speed numbers here mean nothing (no
 # timing model): speed comes from the DSi (fastbench.sh).
 # Usage: src/tools/a9lib.sh arm9.elf [list] (default device_logs/library/prof_list.txt)
-#   EXTRA="LINE;LINE": more autorun lines (e.g. FAST ON; DEV knobs). JOBS: parallel runs.
+#   EXTRA="LINE;LINE": more autorun lines (e.g. DEV knobs). JOBS: parallel runs.
+#   Exit status: 0 only if every job has one row, stop=frame_limit, CRC = reference, no fatal/hazard
+#   (and, for the default list, all 59 rows: review T1).
 #   SIMARGS: a9sim options (-prof). Output logs/work.tsv: ROM, ARM9 instructions in the probe run, est (instructions + cache fill cycles).
 # Needs the states of fastbench.sh's step 1 (run it once per list: it builds them on the Mac).
 set -u
@@ -15,7 +17,7 @@ ELF=$1; LIST=${2:-device_logs/library/prof_list.txt}
 ST=device_logs/states/play
 SIM=src/tools/a9sim/a9sim
 [ -x $SIM ] && [ $SIM -nt src/tools/a9sim/a9sim.c ] && [ $SIM -nt src/tools/a9sim/cpu.c ] || src/tools/a9sim/build.sh || exit 1
-W=${TMPDIR:-/tmp}/a9lib.$$; mkdir -p $W
+W=$(mktemp -d "${TMPDIR:-/tmp}/a9lib.XXXXXX") || exit 1
 python3 - "$LIST" "$ST" "$W" <<'P' || exit 1
 import sys, os, hashlib
 sys.path.insert(0, 'src/tools'); import playkeys
@@ -40,13 +42,17 @@ with open(f'{w}/jobs.txt', 'w') as jobs:
         open(f'{d}/ref.txt', 'w').write(open(f'{st}/{h}.ref').read().strip() + '\t' + n + '\n')
         jobs.write(d + '\n')
 print(f'jobs: {len(roms) - miss} of {len(roms)} (missing states: {miss}; run fastbench.sh once for them)', file=sys.stderr)
+if lst == 'device_logs/library/prof_list.txt' and len(roms) != 59:
+    sys.exit(f'A9LIB FAIL: the default list has {len(roms)} rows, not 59')
+if not roms or miss:
+    sys.exit('A9LIB FAIL: empty list or missing states')
 P
 t0=$(date +%s)
-xargs -P ${JOBS:-$(sysctl -n hw.ncpu)} -S 4096 -I{} sh -c "$SIM $ELF {} ${SIMARGS:-} > {}/sim.txt 2>&1" < $W/jobs.txt
-python3 - "$W" "${EXTRA:-}" <<'P'
+xargs -P ${JOBS:-$(sysctl -n hw.ncpu)} -S 4096 -I{} sh -c "$SIM $ELF {} ${SIMARGS:-} > {}/sim.txt 2>&1" < "$W/jobs.txt" ||
+    echo "a9lib: some a9sim jobs returned nonzero (the summary decides)" >&2
+python3 - "$W" <<'P' || st=1
 import sys, os, glob, re
-w, extra = sys.argv[1], sys.argv[2]
-fast = 'FAST ON' in extra
+w = sys.argv[1]
 ok = bad = 0
 for d in sorted(glob.glob(f'{w}/r[0-9]*')):
     ref, name = open(f'{d}/ref.txt').read().rstrip('\n').split('\t')
@@ -56,7 +62,8 @@ for d in sorted(glob.glob(f'{w}/r[0-9]*')):
     row = [r for r in row if r[:1] and r[0][:1].isdigit()]
     crc = row[0][1] if row else 'none'; stop = row[0][5] if row else 'no_row'
     fat = re.findall(r'^A9SIM_FATAL.*$', sim, re.M); hz = re.findall(r'^A9SIM_HAZARD.*$', sim, re.M)
-    good = (fast or crc == ref) and not fat and not hz and row and not stop.startswith('crash') and stop != 'stack_overflow'
+    good = (len(row) == 1 and re.fullmatch('[0-9a-f]{8}', crc) is not None and crc == ref
+            and stop == 'frame_limit' and not fat and not hz)
     ok += bool(good); bad += not good
     if not good:
         print(f'{name[:44]:44} crc={crc} ref={ref} stop={stop} {fat[0][:120] if fat else ""}')
@@ -68,6 +75,9 @@ for d in sorted(glob.glob(f'{w}/r[0-9]*')):
     m = re.search(r'A9SIM_PROBE runs=\d+ instructions=(\d+)(?:.*? est=(\d+))?', open(f'{d}/sim.txt', errors='replace').read())
     if m: work.append(f'{name}\t{m.group(1)}' + (f'\t{m.group(2)}' if m.group(2) else ''))
 open(f'{w}/work.tsv', 'w').write('\n'.join(work) + '\n')
-print(f'A9LIB rows={n} ok={ok} bad={bad} mode={"fast (crash/hazard check only)" if fast else "exact"} logs={w}')
+print(f'A9LIB rows={n} ok={ok} bad={bad} mode=exact logs={w}')
+if bad or not n or n != len(open(f'{w}/jobs.txt').readlines()):
+    sys.exit(1)
 P
 echo "time $(( $(date +%s) - t0 )) s"
+exit ${st:-0}

@@ -632,17 +632,26 @@ static u32 bl_abs(const u32 *to) { to = reach(to); return 0xEB000000 | (((s32)(t
 static u32 xl_sink GBA_DTCMB;                      // loads read it, stores write it away
 #define XL_IO_MARGIN 200                 // cycles: over a segment's worst case (XL_SEG) plus SRAM extras
 
+u32 gba_astra2_off GBA_DTCMB;
+
 // Cycles not yet ticked before the current instruction: the interpreter's
 // pending ones, the blocks already run (g->xl_used), the running block's
-// counts (r10) and the counts its miss exit would add (not yet flushed).
-GBA_HOTREL __attribute__((optimize("O2"))) static u32 xl_pending(   /* v151n: release ITCM (was NWRAM) */const gba_t *g, const u32 *saved, const u32 *site)
+// counts (r10). Only emit_mem calls scalar I/O stubs. It flushes before
+// the call, so the miss exit adds nothing. Range stubs never use this path.
+GBA_HOTREL __attribute__((optimize("Os"))) static u32 xl_pending(   /* v151n: release ITCM (was NWRAM) */const gba_t *g, const u32 *saved, const u32 *site)
 {
-    u32 r10 = saved[9], p = (r10 & 0xFFFF) + (r10 >> 16), b = site[0];
-    if ((b & 0xFF000000u) != 0xEA000000u) return ~0u;
+    u32 r10 = saved[9], p = (r10 & 0xFFFF) + (r10 >> 16);
+    p += g->tick_pending + g->ins_pending + g->xl_used;
+#ifdef __arm__
+    if (!(gba_astra2_off & 1)) return p;
+#endif
+    u32 b = site[0];
+    if ((b >> 24) != 0xEA) return ~0u;
     const u32 *t = site + 2 + ((s32)(b << 8) >> 8);
-    if ((t[0] & 0xFFFFFF00u) == 0xE28AA000u) { p += t[0] & 0xFF; t++; }
-    if ((t[0] & 0xFFFFFF00u) == 0xE28AA800u) p += t[0] & 0xFF;
-    return p + g->tick_pending + g->ins_pending + g->xl_used;
+    u32 n = *t ^ 0xE28AA000u;
+    if (n <= 255) { p += n; t++; }
+    u32 x = *t ^ 0xE28AA800u;
+    return x <= 255 ? p + x : p;
 }
 
 // v103: the GBA pc of the access from its miss exit ([add r10 n] [add r10 x]
@@ -1854,6 +1863,13 @@ static void emit_irqregs(u32 kbirq, u32 kgen)
     u32 at = cn;
     for (u32 k = 0; k < n; k++) {
         u32 w = irqregs_code[k];
+        // irqregs.s words 13..36 decode the miss. Keep just words 20..22
+        // (sum the two halves of r10) and jump to the pending-cycle loads.
+        // Leave the rest in place so every PC-relative offset stays valid.
+        if (!(gba_astra2_off & 1)) {
+            if (k >= 13 && k <= 15) w = irqregs_code[k + 7];
+            if (k == 16) w = b_word(0xE, at + k, at + 37);
+        }
         if ((w & 0x0F000000u) == 0x0A000000u && ((k + 2 + (u32)((s32)(w << 8) >> 8)) == n))
             w = b_word(w >> 28, at + k, kgen);          // b<cond> generic
         else if (k == n - 1) w = (u32)(uintptr_t)&xl_sink;   // sinkp
@@ -3045,6 +3061,8 @@ static void emit_mem(const rec_t *rc, bool half)
         else if (store && !XV_JR && !T_PF && reg == 0) f = stub_st0[am];
         if (f) stub = f;
     }
+    // The I/O paths use r10 directly. No unflushed counts at this site.
+    if (pn || px) { ovf = true; return; }
     E(bl_abs(stub));
     add_miss(pc);
     if (!store) {
@@ -4718,30 +4736,34 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
             E(0xE3510000);                                   // cmp r1, #0
             vout[nvo++] = cn; E(0);                          // bne out
             cb[bfok] = b_word(0x0, bfok, cn);
-            E(0xE59E1000);                                   // ldr r1, [lr]          (the miss word: b exit)
-            E(0xE1A02C21);                                   // mov r2, r1, lsr #24
-            E(0xE35200EA);                                   // cmp r2, #0xEA
-            vout[nvo++] = cn; E(0);                          // bne out
-            E(0xE1A01401);                                   // mov r1, r1, lsl #8
-            E(0xE08E1341);                                   // add r1, lr, r1, asr #6
-            E(0xE2811008);                                   // add r1, r1, #8        (t: the exit code)
+            if (gba_astra2_off & 1) {
+                E(0xE59E1000);                                   // ldr r1, [lr]          (the miss word: b exit)
+                E(0xE1A02C21);                                   // mov r2, r1, lsr #24
+                E(0xE35200EA);                                   // cmp r2, #0xEA
+                vout[nvo++] = cn; E(0);                          // bne out
+                E(0xE1A01401);                                   // mov r1, r1, lsl #8
+                E(0xE08E1341);                                   // add r1, lr, r1, asr #6
+                E(0xE2811008);                                   // add r1, r1, #8        (t: the exit code)
+            }
             E(0xE1A0280A);                                   // mov r2, r10, lsl #16
             E(0xE1A02822);                                   // mov r2, r2, lsr #16
             E(0xE082282A);                                   // add r2, r2, r10, lsr #16   (p = the block's counts)
-            E(0xE5913000);                                   // ldr r3, [r1]
-            E(0xE3C300FF);                                   // bic r0, r3, #0xFF
-            E(0xE22004E2);                                   // eor r0, r0, #0xE2000000
-            E(0xE220088A);                                   // eor r0, r0, #0x008A0000
-            E(0xE2300A0A);                                   // eors r0, r0, #0xA000   (add r10, r10, #n)
-            E(0x020300FF);                                   // andeq r0, r3, #0xFF
-            E(0x00822000);                                   // addeq r2, r2, r0
-            E(0x05B13004);                                   // ldreq r3, [r1, #4]!
-            E(0xE3C300FF);                                   // bic r0, r3, #0xFF
-            E(0xE22004E2);                                   // eor r0, r0, #0xE2000000
-            E(0xE220088A);                                   // eor r0, r0, #0x008A0000
-            E(0xE2300B2A);                                   // eors r0, r0, #0xA800   (add r10, r10, #x << 16)
-            E(0x020300FF);                                   // andeq r0, r3, #0xFF
-            E(0x00822000);                                   // addeq r2, r2, r0
+            if (gba_astra2_off & 1) {
+                E(0xE5913000);                                   // ldr r3, [r1]
+                E(0xE3C300FF);                                   // bic r0, r3, #0xFF
+                E(0xE22004E2);                                   // eor r0, r0, #0xE2000000
+                E(0xE220088A);                                   // eor r0, r0, #0x008A0000
+                E(0xE2300A0A);                                   // eors r0, r0, #0xA000   (add r10, r10, #n)
+                E(0x020300FF);                                   // andeq r0, r3, #0xFF
+                E(0x00822000);                                   // addeq r2, r2, r0
+                E(0x05B13004);                                   // ldreq r3, [r1, #4]!
+                E(0xE3C300FF);                                   // bic r0, r3, #0xFF
+                E(0xE22004E2);                                   // eor r0, r0, #0xE2000000
+                E(0xE220088A);                                   // eor r0, r0, #0x008A0000
+                E(0xE2300B2A);                                   // eors r0, r0, #0xA800   (add r10, r10, #x << 16)
+                E(0x020300FF);                                   // andeq r0, r3, #0xFF
+                E(0x00822000);                                   // addeq r2, r2, r0
+            }
             E(0xE28C1A01);                                   // add r1, r12, #4096    (the timing fields)
             E(0xE5910000 | (OFF_TICKP - 4096)); E(0xE0822000);   // ldr r0, [r1, #tick_pending - 4096] ; add r2, r2, r0
             E(0xE5910000 | (OFF_INSP - 4096));  E(0xE0822000);   // + ins_pending

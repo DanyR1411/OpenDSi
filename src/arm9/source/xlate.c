@@ -1283,6 +1283,7 @@ static void emit_smc_chk(u32 *fx, int *nf)
     cb[bok] = b_word(0x3, bok, cn);
 }
 
+u32 gba_astra_dispatch_off GBA_DTCMB;
 static void emit_stub(bool load, u32 amask, bool pf)
 {
     u32 fx[8]; int nf = 0;              // miss branches (cond in top bits)
@@ -1295,27 +1296,45 @@ static void emit_stub(bool load, u32 amask, bool pf)
     // the I/O helper serves only SRAM ones (the byte repeated: rotation-free).
     if (amask && !(load && amask == 3 && !gba_xlnoopen)) { E(0xE31B0000 | amask); fx[nf++] = 0x10000000 | cn; E(0); }   // tst r11, #m ; bne miss
     E(0xE1A00C2B);                      // mov r0, r11, lsr #24
-    E(0xE3500003);                      // cmp r0, #3
-    u32 biw = cn; E(0);                 // beq iw
-    E(0xE3500002);                      // cmp r0, #2
-    u32 bew = cn; E(0);                 // beq ew
-    // v106: palette, VRAM, OAM in the stub (were: the C I/O helper per access).
-    // All loads; 16/32-bit stores (8-bit stores: duplicated or ignored by the
-    // hardware: the helper). VRAM stores set the core's 1 KB dirty bit.
     bool vid = !gba_xlnovid && (load || amask);
-    u32 bvid[3] = { 0, 0, 0 };
-    if (vid) {
-        for (int k = 0; k < 3; k++) { E(0xE3500005 + (u32)k); bvid[k] = cn; E(0); }   // cmp r0, #5/6/7 ; beq pal/vram/oam
-    }
-    u32 bhit = 0;
     bool sav = !amask && !gba_xlnosavest && !gba_xlnoio;
-    u32 bsav = 0;
-    if (load) {                         // Game Pak WS0 (0x08/0x09) only: other wait states: interpreter
-        if (sav) { E(0xE350000E); bsav = cn; E(0); }   // cmp r0, #0x0E ; beq save (v108)
-        E(0xE2400008);                  // sub r0, r0, #8
-        E(0xE3500001);                  // cmp r0, #1
-        if (gba_xlnoio) { fx[nf++] = 0x80000000 | cn; E(0); }    // bhi miss
-        else E(0x859CF000 | OFF_XLIO);  // ldrhi pc, [r12, #xl_io]  (I/O, VRAM, save: odsi_xl_io)
+    bool indexed = !gba_astra_off && !gba_astra_dispatch_off && !gba_xlnoio;
+    u32 biw = 0, bew = 0, bvid[3] = {0}, bhit = 0, bsav = 0;
+    u32 table = 0, io = 0, last = load ? 9 : vid ? 7 : 3;
+    if (indexed) {
+        // Keep the entire high byte. Addresses above the table still
+        // take the save check (byte only) and the existing I/O path.
+        E(0xE3500000 | last);           // cmp r0, #last
+        E(0x979FF100);                  // ldrls pc, [pc, r0, lsl #2]
+        io = cn;
+        E(0xE59CF000 | OFF_XLIO);
+        table = cn;
+        for (u32 k = 0; k <= last; k++) E(0);
+        if (sav) {
+            cb[io] = b_word(0xE, io, cn);
+            E(0xE350000E);
+            bsav = cn; E(0);
+            io = cn;
+            E(0xE59CF000 | OFF_XLIO);
+        }
+    } else {
+        E(0xE3500003); biw = cn; E(0);
+        E(0xE3500002); bew = cn; E(0);
+        if (vid) for (int k = 0; k < 3; k++) {
+            E(0xE3500005 + (u32)k); bvid[k] = cn; E(0);
+        }
+        if (sav) { E(0xE350000E); bsav = cn; E(0); }
+        if (load) {
+            E(0xE2400008);
+            E(0xE3500001);
+            if (gba_xlnoio) { fx[nf++] = 0x80000000 | cn; E(0); }
+            else E(0x859CF000 | OFF_XLIO);
+        } else if (gba_xlnoio) {
+            fx[nf++] = 0xE0000000 | cn; E(0);
+        } else E(0xE59CF000 | OFF_XLIO);
+    }
+    u32 rom = cn;
+    if (load) {                         // Game Pak WS0 (0x08/0x09)
         E(0xE3CBB4FE);                  // bic r11, r11, #0xFE000000
         ldr_g(0, OFF_ROMSIZE);          // ldr r0, [r12, #rom_size]
         E(0xE15B0000);                  // cmp r11, r0
@@ -1329,11 +1348,6 @@ static void emit_stub(bool load, u32 amask, bool pf)
         E(0xE080B82B);                  // add r11, r0, r11, lsr #16
         stub_time((amask == 3 ? tg->tn32[8] : tg->tn16[8]) + I, pf, true);
         bhit = cn; E(0);                // b hit
-    } else if (gba_xlnoio) {
-        fx[nf++] = 0xE0000000 | cn; E(0);                // b miss
-    } else {
-        if (sav) { E(0xE350000E); bsav = cn; E(0); }   // cmp r0, #0x0E ; beq save (v108)
-        E(0xE59CF000 | OFF_XLIO);       // ldr pc, [r12, #xl_io]
     }
     u32 iw = cn;
     if (!load) {                        // v152b (review E5): a store into the running block's own code leaves before
@@ -1428,9 +1442,18 @@ static void emit_stub(bool load, u32 amask, bool pf)
     E(0xE128F000);
     E(0xE49D0004);
     E(0xE1A0F00E);                      // mov pc, lr
-    cb[biw] = b_word(0x0, biw, iw);
-    cb[bew] = b_word(0x0, bew, ew);
-    if (vid) for (int k = 0; k < 3; k++) cb[bvid[k]] = b_word(0x0, bvid[k], vat[k]);
+    if (indexed) {
+        if (ovf) return;
+        for (u32 k = 0; k <= last; k++) {
+            u32 dst = k == 2 ? ew : k == 3 ? iw : k >= 8 ? rom :
+                      vid && k >= 5 ? vat[k - 5] : io;
+            cb[table + k] = (u32)(uintptr_t)(cb + dst);
+        }
+    } else {
+        cb[biw] = b_word(0x0, biw, iw);
+        cb[bew] = b_word(0x0, bew, ew);
+        if (vid) for (int k = 0; k < 3; k++) cb[bvid[k]] = b_word(0x0, bvid[k], vat[k]);
+    }
     if (load) cb[bhit] = b_word(0xE, bhit, hit);
     cb[biwhit] = b_word(0xE, biwhit, hit);
     for (int i = 0; i < nf; i++) {

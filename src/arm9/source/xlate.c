@@ -1462,6 +1462,33 @@ static void emit_stub(bool load, u32 amask, bool pf)
     }
 }
 
+u32 gba_astra_bias_off GBA_DTCMB;
+static bool fast_bias(void) { return !gba_astra_off && !gba_astra_bias_off; }
+
+// Both outcomes of the computed branch skip the word before the fallback.
+// For a canonical RAM hit, (host base - guest base) + address is exact.
+// The buffers stay fixed from gba_mem_alloc through the run.
+static u32 fast_literal(u32 reg)
+{
+    if (!fast_bias() || reg > 1) return 0xE1A00000;
+    return reg ? (u32)(uintptr_t)tg->ewram - 0x02000000u
+               : (u32)(uintptr_t)tg->iwram - 0x03000000u;
+}
+
+static void fast_ram_hit(u32 reg, u32 cost)
+{
+    if (fast_bias()) {
+        E(0xE51F0010);                  // ldr r0, [pc, #-16] (fast_literal)
+        E(0xE28AA800 | cost);           // independent of the load
+        E(0xE080B00B);                  // add r11, r0, r11
+    } else {
+        ldr_g(0, reg ? OFF_EWRAM : OFF_IWRAM);
+        E(reg ? 0xE1A0B70B : 0xE1A0B88B);
+        E(reg ? 0xE080B72B : 0xE080B8AB);
+        E(0xE28AA800 | cost);
+    }
+}
+
 // Fast load front-end (code without prefetch): flag-free check of one guessed
 // region (exact range, no mirrors) and the alignment; the hit costs what the
 // full stub charges there. Any other address: the full stub (after its push).
@@ -1481,24 +1508,18 @@ static void emit_fast_prefix(u32 reg, u32 amask, const u32 *full)
     E(0xE16F0F10);                      // clz r0, r0
     E(0xE1A002A0);                      // mov r0, r0, lsr #5   (1: hit)
     E(0xE08FF100);                      // add pc, pc, r0, lsl #2
-    E(0xE1A00000);                      // nop
+    E(fast_literal(reg));
     E(0xEA000000 | (((s32)((full + 1) - (cb + cn + 2))) & 0x00FFFFFF));   // b full stub (r0 pushed)
 }
 
 static void emit_ldf(u32 reg, u32 amask, const u32 *full)
 {
-    emit_fast_prefix(reg, amask, full);
-    u32 D, jat = 0;
-    if (reg == 0) {
-        ldr_g(0, OFF_IWRAM);
-        E(0xE1A0B88B);                  // mov r11, r11, lsl #17
-        E(0xE080B8AB);                  // add r11, r0, r11, lsr #17
-        D = 2;
-    } else if (reg == 1) {
-        ldr_g(0, OFF_EWRAM);
-        E(0xE1A0B70B);                  // mov r11, r11, lsl #14
-        E(0xE080B72B);                  // add r11, r0, r11, lsr #14
-        D = (amask == 3 ? 6 : 3) + 1;
+    // As in emit_stub, legacy ARM LDR rotates an unaligned word in place.
+    bool rotate = fast_bias() && amask == 3 && !gba_xlnoopen;
+    emit_fast_prefix(reg, rotate ? 0 : amask, full);
+    u32 jat = 0;
+    if (reg < 2) {
+        fast_ram_hit(reg, reg ? (amask == 3 ? 7 : 4) : 2);
     } else {
         E(0xE1A0038B);                  // mov r0, r11, lsl #7
         E(0xE1A00BA0);                  // mov r0, r0, lsr #23   (page)
@@ -1511,9 +1532,9 @@ static void emit_ldf(u32 reg, u32 amask, const u32 *full)
         jat = cn;
         E(0xE08FF200);                  // add pc, pc, r0, lsl #4
         E(0xE1A00000);                  // nop
-        D = (amask == 3 ? tg->tn32[8] : tg->tn16[8]) + 1;
+        u32 D = (amask == 3 ? tg->tn32[8] : tg->tn16[8]) + 1;
+        E(0xE28AA800 | D);
     }
-    E(0xE28AA800 | D);                  // add r10, r10, #D << 16
     E(0xE49D0004);                      // ldr r0, [sp], #4
     E(0xE28EF004);                      // add pc, lr, #4
     if (reg == 2) {
@@ -1531,19 +1552,7 @@ static void emit_ldf(u32 reg, u32 amask, const u32 *full)
 static void emit_stf(u32 reg, u32 amask, const u32 *full)
 {
     emit_fast_prefix(reg, amask, full);
-    u32 D;
-    if (reg == 0) {
-        ldr_g(0, OFF_IWRAM);
-        E(0xE1A0B88B);                  // mov r11, r11, lsl #17
-        E(0xE080B8AB);                  // add r11, r0, r11, lsr #17
-        D = 1;
-    } else {
-        ldr_g(0, OFF_EWRAM);
-        E(0xE1A0B70B);                  // mov r11, r11, lsl #14
-        E(0xE080B72B);                  // add r11, r0, r11, lsr #14
-        D = amask == 3 ? 6 : 3;
-    }
-    E(0xE28AA800 | D);                  // add r10, r10, #D << 16
+    fast_ram_hit(reg, reg ? (amask == 3 ? 6 : 3) : 1);
     emit_mark(0, 11);                   // written-page mark (r0 free, flags untouched)
     E(0xE49D0004);                      // ldr r0, [sp], #4
     E(0xE28EF004);                      // add pc, lr, #4
@@ -1577,21 +1586,10 @@ static void emit_fe(u32 reg, u32 amask, bool load, bool pf, const u32 *full)
     E(0xE16F0F10);                      // clz r0, r0
     E(0xE1A002A0);                      // mov r0, r0, lsr #5   (1: hit)
     E(0xE08FF100);                      // add pc, pc, r0, lsl #2
-    E(0xE1A00000);                      // nop
+    E(fast_literal(reg));
     u32 bfb = cn; E(0);                 // b fallback
-    u32 I = load ? 1 : 0, D;
-    if (reg == 0) {
-        ldr_g(0, OFF_IWRAM);
-        E(0xE1A0B88B);                  // mov r11, r11, lsl #17
-        E(0xE080B8AB);                  // add r11, r0, r11, lsr #17
-        D = 1 + I;
-    } else {
-        ldr_g(0, OFF_EWRAM);
-        E(0xE1A0B70B);                  // mov r11, r11, lsl #14
-        E(0xE080B72B);                  // add r11, r0, r11, lsr #14
-        D = (amask == 3 ? 6 : 3) + I;
-    }
-    E(0xE28AA800 | D);                  // add r10, r10, #D << 16
+    u32 D = (reg ? (amask == 3 ? 6 : 3) : 1) + (u32)load;
+    fast_ram_hit(reg, D);
     if (pf) {
         E(0xE5DC0000 | OFF_PFC);        // ldrb r0, [r12, #pf_c]
         E(0xE2800000 | D);              // add r0, r0, #D

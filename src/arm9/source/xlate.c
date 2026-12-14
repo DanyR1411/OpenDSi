@@ -668,6 +668,7 @@ GBA_NWS(xl_site_pc) __attribute__((target("arm"), optimize("O2"))) static u32 xl
     const u32 *t = site + 2 + ((s32)(b << 8) >> 8);
     if ((t[0] & 0xFFFFFF00u) == 0xE28AA000u) t++;
     if ((t[0] & 0xFFFFFF00u) == 0xE28AA800u) t++;
+    if ((t[0] >> 24) == 0xEB) return t[1];  // shared miss tail, BL followed by the guest PC
     if (t[0] != 0xE3A0E002u) return 0;
     t += 2;
     u32 w = t[0];
@@ -2486,7 +2487,7 @@ static u32 *epi_abs;                    // shared exit (fixed-mapping Thumb bloc
 // Thumb blocks use a fixed mapping: GBA r0-r7 -> host r0-r7, SP -> r8,
 // LR -> r9. One shared entry/exit loads/stores them, so a block holds only
 // its body (TEST_LOG 1n: per-block prologue/epilogue made blocks ~170 words).
-static u32 *tx_entry GBA_DTCMB, *tx_exit GBA_DTCMB, *tx_plain;
+static u32 *tx_entry GBA_DTCMB, *tx_exit GBA_DTCMB, *tx_plain, *tx_miss;
 u32 *jita_arena_lo, *jita_arena_hi;      // for the DEV pc sampler
 u32 jita_stub_lo, jita_stub_hi;
 // Link slots in use (to unlink on eviction).
@@ -4279,10 +4280,28 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         E(0);                                                    // miss: the miss exit (patched below)
         E(b_word(0xE, cn, pool[i].cont));                        // hit: back to the register transfers
     }
+    // A Thumb miss can use the fixed mapping. ARM needs this block's
+    // register stores, so share a local tail only for multiple sites.
+    u32 *miss_tail = NULL;
+    if (!(gba_astra2_off & 4) && !ovf) {
+        if (thumb) miss_tail = tx_miss;
+        else if (nmiss >= 2) {
+            miss_tail = cb + cn;
+            E(0xE59EB000);                  // ldr r11, [lr]
+            E(0xE3A0E002);
+            E(0xE5CCE000 | OFF_XLSEQ);
+            E(epi_branch(0xE));
+        }
+    }
     for (int i = 0; i < nmiss && !ovf; i++) {                    // miss exits (M3: sequential)
         cb[miss[i].at] = b_word(0xE, miss[i].at, cn);
         if (miss[i].n) E(0xE28AA000 | miss[i].n);
         if (miss[i].x) E(0xE28AA800 | miss[i].x);
+        if (miss_tail) {
+            E(bl_abs(miss_tail));
+            E(miss[i].pc);
+            continue;
+        }
         E(0xE3A0E002);                      // mov lr, #2   (v90: sequential + "missed": the dispatcher
         E(0xE5CCE000 | OFF_XLSEQ);          // strb lr, [r12, #xl_seq]   goes to the interpreter at once)
         exit_to(0xE, miss[i].pc);
@@ -4883,6 +4902,11 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
             IC_InvalidateRange(vr_lit[l], 4);
         }
     }
+    tx_miss = cb + cn;
+    E(0xE59EB000);                                           // ldr r11, [lr] (the guest PC)
+    E(0xE3A0E002);
+    E(0xE5CCE000 | OFF_XLSEQ);
+    E(0xEA000000 | (((s32)(reach(tx_plain) - (cb + cn + 2))) & 0x00FFFFFF));
     e_cap = cap;                                             // v121: after all fixed code (v120-v121 put the VCOUNT
                                                              // block and the video helpers past the per-block cap)
     aused = cn;

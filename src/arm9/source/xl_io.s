@@ -21,10 +21,15 @@ odsi_xl_io:
     bhs     2f
 3:  push    {r1-r12, lr}        @ 13 words: sp 8-byte aligned here
     mov     r0, r12             @ g
+    add     r1, r12, #0x1600    @ v152e (review E3): g->hbl_lazy (0x16BB) set: gba_xl_io_hbl
+    ldrb    r1, [r1, #0xBB]     @ (checks for a lazy VBlank-line HBlank DMA in the pending cycles)
+    cmp     r1, #0
+    ldreq   ip, =gba_xl_io      @ (ip = r12: g is in r0 and on the stack)
+    ldrne   ip, =gba_xl_io_hbl
     mov     r1, r11             @ address
     mov     r2, sp              @ saved r1-r12, lr, CPSR, r0 (see gba_xl_io)
     mov     r3, lr              @ the miss word; the access instruction follows
-    bl      gba_xl_io           @ r0 = host address or 0, r1 = data cost
+    blx     ip                  @ r0 = host address or 0, r1 = data cost
     movs    r11, r0             @ Z = miss (flags are restored below)
     addne   r10, r10, r1, lsl #16
     pop     {r1-r9}
@@ -42,4 +47,5 @@ odsi_xl_io:
     msr     cpsr_f, r0
     pop     {r0}
     mov     pc, lr
+    .ltorg
     .size   odsi_xl_io, . - odsi_xl_io

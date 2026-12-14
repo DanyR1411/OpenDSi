@@ -256,7 +256,7 @@ static size_t save_load(run_t *r)
 }
 
 // Write the .sav if its content changed since the last load/write.
-static bool save_flush(run_t *r)
+__attribute__((noinline)) static bool save_flush(run_t *r)   // (v152e: not inlined into on_frame_body: its hot slot)
 {
     gba_t *g = r->g;
     g->save_dirty = 0;

@@ -194,7 +194,7 @@ typedef struct {
     uint32_t mbox;
 } boot9_params_t;
 
-static inline ARM_CODE ITCM_CODE void wcopy(uint32_t dst, uint32_t src, uint32_t len)
+static inline ARM_CODE __attribute__((always_inline)) void wcopy(uint32_t dst, uint32_t src, uint32_t len)
 {
     volatile uint32_t *d = (volatile uint32_t *)dst;
     const volatile uint32_t *s = (const volatile uint32_t *)src;
@@ -203,7 +203,11 @@ static inline ARM_CODE ITCM_CODE void wcopy(uint32_t dst, uint32_t src, uint32_t
 }
 
 // Runs from ITCM. It must not call code in main RAM.
-static ARM_CODE ITCM_CODE __attribute__((noreturn, noinline))
+// v152e: linked in main RAM (section .boot9, no calls, no absolute code addresses: it can
+// run at any address) and copied into the free ITCM after __itcm_end before the call (the
+// translator's stub area: not in use at NDS boot). Its 460 bytes of ITCM go to the
+// translator (stubs and hot blocks).
+static ARM_CODE __attribute__((section(".boot9"), noreturn, noinline, noclone, used))
 void boot9_stub(const boot9_params_t *pp)
 {
     boot9_params_t p = *pp;   // copy to the DTCM stack
@@ -489,7 +493,21 @@ bool nds_boot(const char *path, bool dry_run, nds_result_t *r)
             return false;
         }
     }
-    boot9_stub(&bp);
+    {   // v152e: copy the stub into ITCM and run it there
+        extern char __boot9_lo[], __boot9_hi[], __itcm_end[];
+        uint32_t dst = ((uint32_t)(uintptr_t)__itcm_end + 31) & ~31u;
+        uint32_t n = (uint32_t)(__boot9_hi - __boot9_lo);
+        uint32_t off = (uint32_t)(uintptr_t)boot9_stub - (uint32_t)(uintptr_t)__boot9_lo;
+        if (dst + n > 0x01008000u || off >= n) {
+            fail(r, "handoff", "boot9_stub_no_itcm_room");
+            crash_init();
+            return false;
+        }
+        memcpy((void *)(uintptr_t)dst, __boot9_lo, n);
+        CP15_DrainWriteBuffer();
+        ((void (*)(const boot9_params_t *))(uintptr_t)(dst + off))(&bp);
+    }
+    __builtin_unreachable();
 }
 
 void nds_check_last_session(void)

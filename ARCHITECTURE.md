@@ -63,6 +63,9 @@ wait state==1   <─────────────────────
 ```
 
 The stub in ITCM makes no calls into main RAM (checked in the disassembly).
+Since v152e the stub is linked in main RAM (section `.boot9`) and copied into the free ITCM
+after `__itcm_end` just before the jump. It has no calls and no absolute code addresses, so it
+runs at any address. Its ITCM space goes to the translator (stubs and hot blocks).
 
 ## 5. Loader Rules
 
@@ -107,7 +110,7 @@ open -> header (0x96, complement) -> save tag scan -> memory plan (translator fi
 | Front ends | ARM and Thumb, from RAM and ROM; one record per instruction: an equivalent ARM instruction or a special kind (PUSH/POP/LDM/STM via one range check, BL pair, ROM literal as constant) |
 | Registers | ARM blocks: the 10 most used GBA registers in host r0-r9; Thumb blocks: fixed map r0-r7 -> r0-r7, SP -> r8, LR -> r9, shared entry/exit; r10 = counts, r11/lr scratch, r12 = g |
 | Flags | GBA NZCV in the host CPSR (the ARM9 computes the same flags for every translated instruction) |
-| Memory | stubs (in free ITCM) map IWRAM, EWRAM and loaded ROM pages, flags kept; selected video, save and I/O accesses are handled in the stubs or by `gba_xl_io`; anything else exits before the instruction. A store into the running block's own code (also through a RAM mirror: v152b) exits before the store |
+| Memory | stubs (in free ITCM) map IWRAM, EWRAM and loaded ROM pages, flags kept; selected video, save and I/O accesses are handled in the stubs or by `gba_xl_io`; anything else exits before the instruction. A store into the running block's own code (also through a RAM mirror: v152b) exits before the store. Code at a RAM mirror address is not translated (v152e), so the block range is canonical |
 | Timing | extra cycles as the interpreter; a sequential run can pass an event deadline, taken exits and I/O checks keep the interpreter's synchronization points; loops check the budget at backward branches without touching the flags (computed jump) |
 | Hook | after taken branches (Thumb incl. short backward ones, ARM into RAM) and `jit_resume` after interpreter breaks; a 1 KB tagged hotness filter in DTCM keeps the hook to one byte load per branch |
 | Code memory | 2 MB FIFO ring in main RAM: the oldest 64 KB chunk is evicted (all blocks that overlap it are forgotten); hot blocks move to a tier in NWRAM; 8 K-slot block table; translator memory is allocated before the ROM cache |

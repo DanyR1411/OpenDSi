@@ -864,9 +864,8 @@ static inline __attribute__((always_inline)) u64 xl_io_do(gba_t *g, u32 a, const
 #endif
     {   // M3: an event can be due inside a block now; the interpreter's I/O
         // access syncs (processes it) there. Due at this access: miss.
-        u32 p = xl_pending(g, saved, site), lim = g->next_event;
-        if (__builtin_expect(g->hbl_lazy, 0)) lim = xl_hbl_lim(g, lim);    // v152d (review E3)
-        if (p >= lim) return 0;           // (p == ~0u: >= any limit)
+        u32 p = xl_pending(g, saved, site);
+        if (p == ~0u || p >= g->next_event) return 0;
     }
     u32 insn = site[1], val = 0;
     s32 vc_val = -1;                     // VCOUNT load answered here
@@ -1064,6 +1063,14 @@ static __attribute__((noinline)) void iom_note(u32 a, const u32 *site, int hit)
 #endif
 
 u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site);
+// v152e: odsi_xl_io (xl_io.s) calls this instead of gba_xl_io while g->hbl_lazy is set
+// (v152d had the check in gba_xl_io: +0x94 bytes there, its NWRAM layout moved).
+GBA_WARM __attribute__((used)) u64 gba_xl_io_hbl(gba_t *g, u32 a, const u32 *saved, const u32 *site)
+{
+    u32 p = xl_pending(g, saved, site);
+    if (p != ~0u && xl_hbl_lim(g, ~0u) <= p) return 0;                 // v152d (review E3): the interpreter
+    return gba_xl_io(g, a, saved, site);
+}
 GBA_NWS(gba_xl_io) __attribute__((used, noinline, target("arm"), optimize("O2"))) u64 gba_xl_io(gba_t *g, u32 a, const u32 *saved, const u32 *site)
 {
 #ifdef ODSI_DEV
@@ -3145,8 +3152,11 @@ static u16 *const tsrc = tsrc_buf + XL_PRE;
 
 static const void *src_ptr(const gba_t *g, u32 pc, u32 *maxb)
 {
-    if ((pc >> 24) == 3) { u32 o = pc & 0x7FFF; *maxb = 0x8000 - o; return g->iwram + o; }
-    if ((pc >> 24) == 2) { u32 o = pc & 0x3FFFF; *maxb = 0x40000 - o; return g->ewram + o; }
+    // v152e (review E5): no source for a RAM pc with mirror bits: such code stays with the
+    // interpreter, so a running RAM block's xl_lo / xl_hi are canonical (the store stubs
+    // compare canonical addresses).
+    if ((pc >> 24) == 3 && !(pc & 0x00FF8000)) { u32 o = pc & 0x7FFF; *maxb = 0x8000 - o; return g->iwram + o; }
+    if ((pc >> 24) == 2 && !(pc & 0x00FC0000)) { u32 o = pc & 0x3FFFF; *maxb = 0x40000 - o; return g->ewram + o; }
     *maxb = 0;
     return NULL;
 }

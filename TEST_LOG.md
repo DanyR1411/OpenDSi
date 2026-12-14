@@ -2118,3 +2118,29 @@ xlasm 132 words, DEV EDGE equal. est vs v152a +1.48 % (instructions +0.02 %): la
 than pad 0. NEXT: layout pass (gate inside xl_pending tail: device_logs/wip/v152e_gate_in_xl_pending_full.diff,
 keeps gba_xl_io 0xb2c but __itcm_end 0x01006fa8 crosses the stub base), then DSi quick/full runs.
 GNU Make 3.81: 1-second mtimes; delete the ELF before relinking in loops (ld script edits).
+
+### v152e (2026-12-14): E3 gate out of gba_xl_io, E5 mirror pc, layout pass, boot9 stub out of ITCM
+- E3 gate: `odsi_xl_io` (xl_io.s) calls `gba_xl_io_hbl` (main RAM, warm) while `g->hbl_lazy` is set.
+  `gba_xl_io` (NWRAM) is back to its v152a size, so no NWRAM function moves (0 of 77).
+- E5: `src_ptr` gives no source for a RAM pc with mirror bits. A block entered at a mirror address
+  is not translated, so `xl_lo` / `xl_hi` are always canonical (the stub checks compare canonical
+  addresses). Block lookup uses the full key, so a mirror pc never finds a canonical block. No size change.
+- Layout:
+  - `save_flush` noinline (R1 had inlined it into `on_frame_body`: past its hot slot, +0x60 for all
+    later hot functions).
+  - New `src/tools/warmpin.py`: pins warm main-RAM functions (A9SIM_FILLFN >= 20000 I-fills in the
+    v152a library run, plus the functions that start in their last cache line) at their v152a
+    address mod 2 KB. 74 functions. `--check build.elf` reports moved pins.
+  - Cold area start pinned at mod 2 KB = 0x4d8: the main-RAM veneers keep their v152a sets.
+- boot9_stub (NDS boot, 0x234 bytes) is linked in main RAM (`.boot9`) and copied into ITCM before
+  the jump. `__itcm_end` 0x01006fa0 -> 0x01006db0; free ITCM after the stubs 68 -> 476 bytes.
+  E5 had made the stubs 80 bytes larger, so hot blocks no longer fitted in ITCM: Super Monkey Ball
+  arena instructions 15.6 M -> 20.2 M. Now 15.6 M again.
+  melonDS (DSi mode): `RUN` of an OpenDSi copy starts it (menu shows, same as ec5caf0; the copy sees
+  no SD card in melonDS in both builds). The DSi deploy path (REBOOT = hard reset) does not use the stub.
+- est vs v152a, step by step: asm gate +0.91 %, warm pins +0.82 %, boot9 out of ITCM +0.61 %,
+  last-line pins +0.36 % (median +0.16 %). vs v152d (ec5caf0): -1.09 % (41 better, 3 worse).
+  Rest: E3 on HBlank-DMA games (MMZ2/3/4, DKC2, Shrek 2: +1.4..2.5 % each, measured with the flag
+  forced off), E5 instructions, and the NWRAM veneer order (set by ld; changes between builds).
+- Checks: a9lib 59/59 EXACT, edges.sh 5/5, check.sh OK, hwtests 8/8, xlasm 132 words, DEV EDGE
+  equal (jit 0/1), IPROF link, release rebuild byte-identical.

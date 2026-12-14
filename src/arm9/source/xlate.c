@@ -640,7 +640,10 @@ static u32 xl_sink GBA_DTCMB;                      // loads read it, stores writ
 #define XL_IO_MARGIN 200                 // cycles: over a segment's worst case (XL_SEG) plus SRAM extras
 
 u32 gba_astra2_off GBA_DTCMB;
+// Take one snapshot per arena. The entry offsets and the promotion
+// redirects must agree until the next reset.
 u32 gba_astra3_off GBA_DTCMB;
+static u32 astra_layout GBA_DTCMB;
 
 // Cycles not yet ticked before the current instruction: the interpreter's
 // pending ones, the blocks already run (g->xl_used), the running block's
@@ -2524,6 +2527,9 @@ static u32 rd_n, rd_made;               // v150c: tier-move redirects (see rd_ma
 
 static void flush(void)
 {
+    // Release segments have a 128-cycle limit. A larger DEV segment
+    // must not spill an immediate into the rotate field.
+    while (px > 255) { E(0xE28AA8FF); px -= 255; }
     if (pn) E(0xE28AA000 | pn);         // add r10, r10, #n
     if (px) E(0xE28AA800 | px);         // add r10, r10, #x << 16
     pn = px = 0;
@@ -2565,7 +2571,7 @@ static const u32 due_code[5] = {
     0xE1E0BFCB,            // mvn r11, r11, asr #31
     0xE04EF10B             // sub pc, lr, r11, lsl #2
 };
-static bool short_due(void) { return tier_base && !gba_xloldchk && !(gba_astra3_off & 4); }
+static bool short_due(void) { return tier_base && !gba_xloldchk && !(astra_layout & 4); }
 static u32 thumb_seq(void) { return short_due() ? 2 : 6; }
 
 // M3: the event is due after this taken branch (used > lim): leave to target.
@@ -4100,7 +4106,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
     }
     addr_facts facts;
     facts.valid = 0;
-    bool specialize = !(gba_astra3_off & 2);
+    bool specialize = !(astra_layout & 2);
     u32 maxc = seg_b[0];                                         // admission: the first segment
     bool store = false, fall = true;
     for (int i = 0; i < nr && !ovf; i++) {
@@ -4752,6 +4758,7 @@ static void emit_tx(void)
 __attribute__((long_call, noinline)) static void arena_reset(void)
 {
     if (xg) gba_bus_fix(xg);                                 // v109: before the code of a pending bus_site goes
+    astra_layout = gba_astra3_off;
     nslots = 0;                                              // all code goes: no links
     slot_nocache = false; slot_nfree = 0;
     dtab_clear();
@@ -5160,7 +5167,7 @@ GBA_NWS(xl_link) __attribute__((noinline)) static void xl_link(ablock_t *b, u32 
             // the arena: Spiderman 3 arena +88 M est, tier -42 M).
             if (gba_xldtold || b->itcm || b->smc || !gba_xltier || !tier_base) dtab_put(pc, b->lent);
         }
-        bool direct = !(gba_astra3_off & 1) && !gba_astra_off && !link_pcw && tier_base &&
+        bool direct = !(astra_layout & 1) && !gba_astra_off && !link_pcw && tier_base &&
                       (u32)(link_slot - tier_base) < tier_words &&
                       (uintptr_t)lent - (uintptr_t)(link_slot - 1) + 0x02000000u < 0x04000000u;
         if (direct) tier_edge(link_slot, lent);

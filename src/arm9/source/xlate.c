@@ -653,6 +653,7 @@ u32 gba_astra2_off GBA_DTCMB;
 // Take one snapshot per arena. The entry offsets and the promotion
 // redirects must agree until the next reset.
 u32 gba_astra3_off GBA_DTCMB;
+u32 gba_astra4_off GBA_DTCMB;
 static u32 astra_layout GBA_DTCMB;
 
 // Cycles not yet ticked before the current instruction: the interpreter's
@@ -2717,6 +2718,12 @@ static bool xl_link_on = true;          // emit link slots and linked entries (T
 // block's linked entry (budget, source pages, then its own register loads).
 static bool A_LINK;
 static u32 *atx_exit GBA_DTCMB;                   // shared ARM exit: str r10 -> jit_dyn_n; r0 = r11; return
+static u32 *atx_leave;
+static bool late_arm_slot(void)
+{
+    // The short ARM guard uses r3 instead of lr until all checks pass.
+    return !(gba_astra4_off & 1) && !(gba_astra2_off & (8 | 256));
+}
 static u32 epi_link_at;                 // the block's link epilogue (word index)
 // v68: dynamic ARM exits (BX, MOV pc) store the registers and flags (the
 // block's epi_dyn) and go to atx_dyn (shared): pipeline refill at the target,
@@ -2733,6 +2740,12 @@ static u32 *ttx_link_w;                 // v146b: tx_exit's word that holds ttx_
 static void exit_link(u32 t)
 {
     if (A_LINK) {
+        if (late_arm_slot()) {
+            E(b_word(14, cn, epi_link_at) | 0x01000000);   // bl, lr = slot
+            E((u32)(uintptr_t)atx_exit);
+            E(t);
+            return;
+        }
         ldr_const(0xE, SA, t);                   // r11 = target
         E(0xE28FE000);                           // add lr, pc, #0   (lr = the slot word below)
         E(b_word(0xE, cn, epi_link_at));         // b epi_link
@@ -4075,8 +4088,10 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
             emit_state_regs(false, true);
             E(0xE10F0000);              // mrs r0, cpsr
             str_g(0xE, 0, OFF_NZCV);
-            E(0xE38E0001);              // orr r0, lr, #1       (tag: an ARM slot)
-            str_g(0xE, 0, OFF_XLSLOT);
+            if (!late_arm_slot()) {
+                E(0xE38E0001);          // orr r0, lr, #1
+                str_g(0xE, 0, OFF_XLSLOT);
+            }
             E(0xE59EF000);              // ldr pc, [lr]         (through the slot)
         }
         bool dyn = false;
@@ -4494,18 +4509,19 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         // the block saw; else back to xlate_enter at the block start.
         b->lent = cb + cn;
         u32 nleave = 0, leave_b[8];
-        ldr_g(SB, OFF_DL);                               // ldr lr, [r12, #jit_dyn_lim]
+        u32 guard = late_arm_slot() ? 3 : SB;
+        ldr_g(guard, OFF_DL);
         E(0xE08AB80A);                                   // add r11, r10, r10, lsl #16
         bool lean = !(gba_astra2_off & 256);
         u32 leave = 0;
         if (lean) {
             // Guest flags are in g. Test N, exactly the sign bit of the
             // original subtraction, and preserve the +6 sequential entry.
-            E(0xE05EB00B);                               // subs r11, lr, r11
+            E(0xE050B00B | (guard << 16));               // subs r11, guard, r11
             E(0x5A000001);                               // bpl lent+6
             leave = cn;
             ldr_const(0xE, SA, start);
-            E(0xEA000000 | (((s32)(reach(atx_exit) - (cb + cn + 2))) & 0x00FFFFFF));
+            E(0xEA000000 | (((s32)(reach(atx_leave) - (cb + cn + 2))) & 0x00FFFFFF));
         } else {
             E(0xE04EB00B);                                   // sub r11, lr, r11  (M3: due check only)
             E(0xE1A0BFCB);                                   // mov r11, r11, asr #31   (0: not due, -1: due)
@@ -4519,11 +4535,11 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
             ldr_const(0xE, 1, (u32)(uintptr_t)&rpgen[ap0]);
             for (u32 k = 0; k < anp; k++) {
                 E(0xE5D02000 | k);                       // ldrb r2, [r0, #k]
-                E(0xE591E000 | (4 * k));                 // ldr lr, [r1, #4k]
+                E(0xE5910000 | (guard << 12) | (4 * k));
                 gw_lit[k] = (int)cn;
                 E(0xE59FB000);                           // ldr r11, [pc, #gw[k]]
                 E(0xE3520001);                           // cmp r2, #1
-                E(0x015E000B);                           // cmpeq lr, r11
+                E(0x0150000B | (guard << 16));           // cmpeq guard, r11
                 leave_b[nleave++] = cn | 0x80000000u; E(0);
             }
         } else for (u32 k = 0; k < anp; k++) {
@@ -4562,7 +4578,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         if (!lean) {
             leave = cn;
             ldr_const(0xE, SA, start);
-            E(0xEA000000 | (((s32)(reach(atx_exit) - (cb + cn + 2))) & 0x00FFFFFF));
+            E(0xEA000000 | (((s32)(reach(atx_leave) - (cb + cn + 2))) & 0x00FFFFFF));
         }
         for (u32 i = 0; i < nleave; i++) {
             u32 at = leave_b[i] & 0x7FFFFFFF;
@@ -4786,7 +4802,17 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     e_cap = 4096;                                            // stubs (maybe) + shared entry/exit, one emission
     if (!itcm_stub_end) emit_stubs();                        // stubs in the main arena
     if (!tx_itcm) emit_tx();                                 // else in ITCM after the stubs (stubs_rebuild)
-    atx_exit = cb + cn;                                      // v61: shared ARM exit (unlinked ARM slots)
+    atx_exit = cb + cn;
+    if (late_arm_slot()) E(0xE59EB004);                      // ldr r11, [lr, #4] (unlinked only)
+    atx_leave = cb + cn;
+    if (late_arm_slot()) {
+        // A failed guard must still supply the incoming slot, so a new
+        // translation can replace the stale target. Preserve dtab tags.
+        ldr_g(0, OFF_XLSLOT);
+        E(0xE3500000);                                       // cmp r0, #0
+        E(0x038E0001);                                       // orreq r0, lr, #1
+        str_g(0, 0, OFF_XLSLOT);
+    }
     str_g(0xE, RC, OFF_DN);                                  // str r10, [r12, #jit_dyn_n]
     E(0xE1A0000B);                                           // mov r0, r11
     E(0xE8BD8FF0);                                           // pop {r4-r11, pc}

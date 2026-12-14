@@ -2428,7 +2428,8 @@ static u32 *epi_abs;                    // shared exit (fixed-mapping Thumb bloc
 // Thumb blocks use a fixed mapping: GBA r0-r7 -> host r0-r7, SP -> r8,
 // LR -> r9. One shared entry/exit loads/stores them, so a block holds only
 // its body (TEST_LOG 1n: per-block prologue/epilogue made blocks ~170 words).
-static u32 *tx_entry GBA_DTCMB, *tx_exit GBA_DTCMB;
+u32 gba_astra_off GBA_DTCMB;
+static u32 *tx_entry GBA_DTCMB, *tx_exit GBA_DTCMB, *tx_plain;
 u32 *jita_arena_lo, *jita_arena_hi;      // for the DEV pc sampler
 u32 jita_stub_lo, jita_stub_hi;
 // Link slots in use (to unlink on eviction).
@@ -2639,16 +2640,25 @@ static void exit_link(u32 t)
         return;
     }
     if (!T_LINK) { exit_to(0xE, t); return; }
+    if (!gba_astra_off) {
+        // On a hit only the slot is needed. The unlinked stub consumes lr
+        // and the adjacent target word. Bit 0 marks sequential fallthrough.
+        E(0xE24FE004);                           // sub lr, pc, #4 (ldr pc below)
+        E(0xE59FF000);                           // ldr pc, [pc, #0]
+        E(t);
+        E((u32)(uintptr_t)tx_exit);
+        return;
+    }
     ldr_const(0xE, SA, t);                       // r11 = target (for the shared exit)
     E(0xE1A0E00F);                               // mov lr, pc        (= address of the ldr pc below)
     E(0xE58CE000 | OFF_XLSLOT);                  // str lr, [r12, #xl_slot]
     ldr_const(0xE, 15, (u32)(uintptr_t)tx_exit); // ldr pc, [pc, #slot]
 }
 // Dynamic exit (BX, POP {pc}; r11 = Thumb target, bit 0 clear) with a
-// one-entry inline cache: word X3 = cached target pc (1: none), X12 = its
-// linked entry (tx_exit: none). Hit: as a static link (the linked entry does
-// the budget check). Miss: xl_slot = X11, normal exit; the dispatcher fills
-// both words (an 'ldr pc, [pc, #-4]' slot = dynamic). No flags changed.
+// one-entry inline cache. The cached pc (1 when empty) and slot follow
+// the ldr pc. A hit uses the linked entry's budget check. On a miss,
+// xl_slot identifies that instruction so the dispatcher can fill both
+// words. U=0 identifies a dynamic slot in both layouts. Flags kept.
 // Shared table for dynamic exits (returns that alternate between call
 // sites miss the one-entry inline cache: Lazarus 906,302 re-links per bench).
 // Entry: Thumb target pc, its linked entry. xlate_enter fills it; every
@@ -2682,20 +2692,36 @@ static void dtab_a_clear(void) { for (u32 i = 0; i < 256; i++) { dtab_a[2 * i] =
 static void exit_dyn(void)
 {
     if (!T_LINK || gba_xlnodyn) { E(epi_branch(0xE)); return; }
-    E(0xE59FE004);                               // X0  ldr lr, [pc, #4]      (X3)
-    E(0xE04BE00E);                               // X1  sub lr, r11, lr
-    E(0xEA000000);                               // X2  b X4
-    E(1);                                        // X3  cached pc
-    E(0xE16FEF1E);                               // X4  clz lr, lr
-    E(0xE1A0E2AE);                               // X5  lsr lr, lr, #5        (1: hit)
-    E(0xE08FF10E);                               // X6  add pc, pc, lr, lsl #2
-    E(0xE1A00000);                               // X7  nop
-    E(0xEA000003);                               // X8  b X13                 (miss)
-    E(0xE1A0E00F);                               // X9  mov lr, pc            (X11)
-    E(0xE58CE000 | OFF_XLSLOT);                  // X10 str lr, [r12, #xl_slot]
-    E(0xE51FF004);                               // X11 ldr pc, [pc, #-4]     (X12)
-    E((u32)(uintptr_t)tx_exit);                  // X12 linked entry
-    u32 x11 = cn - 2;
+    u32 site;
+    if (!gba_astra_off) {
+        E(0xE59FE01C);                           // 0 ldr lr, [pc, #28] (9)
+        E(0xE04BE00E);                           // 1 sub lr, r11, lr
+        E(0xE16FEF1E);                           // 2 clz lr, lr
+        E(0xE1A0E2AE);                           // 3 lsr lr, lr, #5
+        E(0xE08FF10E);                           // 4 add pc, pc, lr, lsl #2
+        E(0xE1A00000);                           // 5 nop
+        E(0xEA000003);                           // 6 b miss (11)
+        E(0xE24FE004);                           // 7 sub lr, pc, #4
+        site = cn;
+        E(0xE51FF000);                           // 8 ldr pc, [pc, #-0] (U=0 marks dynamic)
+        E(1);                                    // 9 cached pc
+        E((u32)(uintptr_t)tx_exit);              // 10 slot
+    } else {
+        E(0xE59FE004);                               // X0  ldr lr, [pc, #4]      (X3)
+        E(0xE04BE00E);                               // X1  sub lr, r11, lr
+        E(0xEA000000);                               // X2  b X4
+        E(1);                                        // X3  cached pc
+        E(0xE16FEF1E);                               // X4  clz lr, lr
+        E(0xE1A0E2AE);                               // X5  lsr lr, lr, #5        (1: hit)
+        E(0xE08FF10E);                               // X6  add pc, pc, lr, lsl #2
+        E(0xE1A00000);                               // X7  nop
+        E(0xEA000003);                               // X8  b X13                 (miss)
+        E(0xE1A0E00F);                               // X9  mov lr, pc            (X11)
+        E(0xE58CE000 | OFF_XLSLOT);                  // X10 str lr, [r12, #xl_slot]
+        E(0xE51FF004);                               // X11 ldr pc, [pc, #-4]     (X12)
+        E((u32)(uintptr_t)tx_exit);                  // X12 linked entry
+        site = cn - 2;
+    }
     if (!gba_xlnodt) {
         // Per-site miss: the shared table dtab (target pc -> linked entry,
         // filled by xlate_enter) before leaving. Flags kept (no compare
@@ -2720,13 +2746,15 @@ static void exit_dyn(void)
         u32 bmiss = cn; E(0);                    // b miss
         E(0xE590E004);                           // ldr lr, [r0, #4]        (linked entry)
         E(0xE49D0004);                           // ldr r0, [sp], #4
-        E(0xE24FB000 | ((cn + 2 - x11) * 4));    // sub r11, pc, #(X11)     (xl_slot as for the site's own cache)
-        E(0xE58CB000 | OFF_XLSLOT);              // str r11, [r12, #xl_slot]
+        if (gba_astra_off) {
+            E(0xE24FB000 | ((cn + 2 - site) * 4));
+            E(0xE58CB000 | OFF_XLSLOT);
+        }
         E(0xE1A0F00E);                           // mov pc, lr
         cb[bmiss] = b_word(0xE, bmiss, cn);
         E(0xE49D0004);                           // miss: ldr r0, [sp], #4
     }
-    E(0xE24FE000 | ((cn + 2 - x11) * 4));        // sub lr, pc, #(X11)
+    E(0xE24FE000 | ((cn + 2 - site) * 4));       // sub lr, pc, #site
     E(0xE58CE000 | OFF_XLSLOT);                  // str lr, [r12, #xl_slot]
     E(epi_branch(0xE));
 }
@@ -3688,7 +3716,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         ;
     if (tram) { ap0 = rpage(start); anp = rpage(end - 1) - ap0 + 1; tram = anp <= 3; }
     if (thumb) {
-        epi_abs = tx_exit;                                   // body only (shared entry/exit)
+        epi_abs = tx_plain;                                   // body only (shared entry/exit)
         if ((rom || tram) && xl_link_on) {
             // Linked entry: budget for the first segment, else leave before the block.
             b->lent = cb + cn;
@@ -3733,9 +3761,13 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
                 ldr_const(0xE, SA, end);
                 str_g(0xE, SA, OFF_XLHI);
             }
-            E(0xE3A0E000);                                   // mov lr, #0
-            str_g(0xE, SB, OFF_XLSLOT);                      // xl_slot = 0: the slot that led here is used up
-            E(0xE5CCE000 | OFF_XLSEQ);                       // strb lr, [r12, #xl_seq]   (v124: a sequential link set it)
+            // Only RAM needs a live sequential marker through the page
+            // checks. A failed check must still return as sequential.
+            if (gba_astra_off || !rom) {
+                E(0xE3A0E000);
+                if (gba_astra_off) str_g(0xE, SB, OFF_XLSLOT);
+                E(0xE5CCE000 | OFF_XLSEQ);
+            }
             if (has_store) {                                 // spin-skip guard (xlate_enter does it for unlinked runs)
                 ldr_g(SB, OFF_MW);
                 E(0xE28EE001);                               // add lr, lr, #1
@@ -4121,10 +4153,13 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         tpost(rc->n, data);
     }
     // M3: sequential exit (no event point). v124: linked past the target's
-    // due check (linked entry + LENT_SEQ words; the entry clears xl_seq).
+    // due check (linked entry + LENT_SEQ words). ROM defers xl_seq to tx_exit.
     if (fall) {
-        tseg(0); flush(); set_seq();
-        if ((T_LINK || A_LINK) && !gba_xlnoseqlink && !gba_xloldchk) exit_link(end); else exit_to(0xE, end);
+        tseg(0); flush();
+        bool link = (T_LINK || A_LINK) && !gba_xlnoseqlink && !gba_xloldchk;
+        bool tag = link && T_LINK && !gba_astra_off;
+        if (!tag || !rom) set_seq();
+        if (link) exit_link(end | (u32)tag); else exit_to(0xE, end);
     }
     for (int i = 0; i < npool && !ovf; i++) {                    // M2c: out-of-line range stub calls
         cb[pool[i].at] = b_word(0xE, pool[i].at, cn);
@@ -4364,6 +4399,16 @@ static void emit_tx(void)
     E(0xE49DF004);                      // ldr pc, [sp], #4  (into the block)
     // Shared Thumb exit: r11 = next pc.
     tx_exit = cb + cn;
+    if (!gba_astra_off) {
+        // Unlinked slot only. Direct exits and table misses supply their
+        // own r11 and metadata and branch to tx_plain instead.
+        str_g(0xE, SB, OFF_XLSLOT);
+        E(0xE59EB004);                  // ldr r11, [lr, #4]
+        E(0xE20BE001);                  // and lr, r11, #1
+        E(0xE3CBB001);                  // bic r11, r11, #1
+        E(0xE5CCE000 | OFF_XLSEQ);
+    }
+    tx_plain = cb + cn;
     E(0xE88C00FF);                      // stmia r12, {r0-r7}
     str_g(0xE, 8, 13 * 4);
     str_g(0xE, 9, 14 * 4);
@@ -4582,6 +4627,10 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
         E(0xE59F0000); E(0xEA000000); E((u32)(uintptr_t)&xl_hit_t);   // ldr r0, =xl_hit_t (DEV ring)
         E(0xE580B000);                                       // str r11, [r0]
 #endif
+        if (!gba_astra_off) {                                // consume ARM->Thumb hit before the Thumb chain
+            E(0xE3A0B000);
+            str_g(0xE, SA, OFF_XLSLOT);
+        }
         E(0xE3A0B001);                                       // mov r11, #1
         E(0xE28C1A01);                                       // add r1, r12, #4096   (v149n: brk is past the 12-bit offset)
         E(0xE5C1B000 | (OFF_BRK - 4096));                    // strb r11, [r1, #brk - 4096]   (state changed: the interpreter's loop)
@@ -5749,6 +5798,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         } else if (g->xl_slot) {                                      // left through a link slot: its literal
             u32 ins = *(const u32 *)(uintptr_t)g->xl_slot;            // ldr pc, [pc, #off]
             if (ins & (1u << 23)) link_slot = (u32 *)(uintptr_t)(g->xl_slot + 8 + (ins & 0xFFF));
+            else if (!(ins & 0xFFF)) { link_slot = (u32 *)(uintptr_t)(g->xl_slot + 8); link_pcw = link_slot - 1; }
             else { link_slot = (u32 *)(uintptr_t)(g->xl_slot + 4); link_pcw = (u32 *)(uintptr_t)(g->xl_slot - 32); }   // exit_dyn
         }
         u32 v = g->jit_dyn_n, n = v & 0xFFFF;

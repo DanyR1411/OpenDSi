@@ -3069,14 +3069,79 @@ static int mem_kind(u32 op, bool half)
     }
 }
 
+// Facts are valid only along a straight-line path. Never specialize a
+// register from its observed value at translation time. A label, a call
+// or an unmodelled instruction kills all facts.
+typedef struct { u32 valid, v[16]; } addr_facts;
+static void addr_note(addr_facts *f, const rec_t *r)
+{
+    u32 op = r->op, rd = (op >> 12) & 15, rn = (op >> 16) & 15;
+    if (r->kind == K_CONST) {
+        f->v[r->rd] = r->aux;
+        f->valid |= 1u << r->rd;
+    } else if (r->kind == K_LDST || r->kind == K_HALF) {
+        if (op & (1u << 20)) f->valid &= ~(1u << rd);
+        if (!(op & (1u << 24)) || (op & (1u << 21))) f->valid &= ~(1u << rn);
+    } else if (r->kind == K_DP) {
+        u32 k = (op >> 21) & 15;
+        if (k >= 8 && k <= 11) return;     // tests have no destination
+        u32 valid = f->valid, rhs;
+        f->valid &= ~(1u << rd);
+        if (op >> 28 != 14 || (!T_THUMB && vbit(xl_vm, (r->pc - xl_vstart) >> 2))) return;
+        if (op & (1u << 25)) {
+            u32 sh = ((op >> 8) & 15) * 2, imm = op & 255;
+            rhs = sh ? (imm >> sh) | (imm << (32 - sh)) : imm;
+        } else {
+            if ((op & 0x70) || !(valid & (1u << (op & 15)))) return;
+            rhs = f->v[op & 15] << ((op >> 7) & 31);
+        }
+        if (k == 13) f->v[rd] = rhs;
+        else if (k == 15) f->v[rd] = ~rhs;
+        else if (!(valid & (1u << rn))) return;
+        else if (k == 4) f->v[rd] = f->v[rn] + rhs;
+        else if (k == 2) f->v[rd] = f->v[rn] - rhs;
+        else if (k == 12) f->v[rd] = f->v[rn] | rhs;
+        else return;
+        f->valid |= 1u << rd;
+    } else f->valid = 0;
+}
+
+static bool direct_ram(const addr_facts *f, const rec_t *r, u32 kind, u32 host, u32 mask)
+{
+    u32 op = r->op, rn = (op >> 16) & 15, rd = (op >> 12) & 15;
+    bool half = r->kind == K_HALF, load = op & (1u << 20);
+    if (T_PF || !rm_ok || XV_JR || (op >> 28) != 14 || !(op & (1u << 24)) ||
+        (op & (1u << 21)) || (!load && !T_ROMBLK) || !mapped(rd)) return false;
+    if (rn != 15 && !(f->valid & (1u << rn))) return false;
+    u32 a = rn == 15 ? r->pcv : f->v[rn];
+    u32 off;
+    if (half ? !(op & (1u << 22)) : (op & (1u << 25))) {
+        if (!(f->valid & (1u << (op & 15))) || (!half && (op & 0x70))) return false;
+        off = f->v[op & 15] << (half ? 0 : (op >> 7) & 31);
+    } else off = half ? ((op >> 4) & 0xF0) | (op & 15) : op & 4095;
+    a = (op & (1u << 23)) ? a + off : a - off;
+    u32 region = a >> 24;
+    if ((region != 2 && region != 3) || (a & mask)) return false;
+    u8 *ptr = region == 3 ? tg->iwram + (a & 0x7FFF) : tg->ewram + (a & 0x3FFFF);
+    if (!load) {
+        ldr_const(14, SB, (u32)(uintptr_t)gba_rdp(rpage(a)));
+        E(0xE5CEC000);                    // strb r12, [lr] (rm_ok guarantees zero)
+    }
+    ldr_const(14, SA, (u32)(uintptr_t)ptr);
+    E(host | (hmap[rd] << 12));
+    px += (region == 3 ? 1u : kind <= 1 ? 6u : 3u) + load;
+    return true;
+}
+
 // kind: 0 ldr, 1 str, 2 ldrb, 3 strb, 4 ldrh, 5 strh, 6 ldrsb, 7 ldrsh
-static void emit_mem(const rec_t *rc, bool half)
+static void emit_mem(const rec_t *rc, bool half, const addr_facts *facts)
 {
     static const u32 host_op[8] = { 0xE59B0000, 0xE58B0000, 0xE5DB0000, 0xE5CB0000,
                                     0xE1DB00B0, 0xE1CB00B0, 0xE1DB00D0, 0xE1DB00F0 };
     static const u32 amask[8] = { 3, 3, 0, 0, 1, 1, 0, 1 };
     u32 op = rc->op, cond = op >> 28, pc = rc->pc;
     int kind = mem_kind(op, half);
+    if (facts && direct_ram(facts, rc, kind, host_op[kind], amask[kind])) return;
     u32 rn = (op >> 16) & 15, rd = (op >> 12) & 15, rm = op & 15;
     bool P = op & (1 << 24), U = op & (1 << 23), W = op & (1 << 21);
     bool wb = W || !P;
@@ -4004,11 +4069,18 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
             }
         }
     }
+    addr_facts facts;
+    facts.valid = 0;
+    bool specialize = !(gba_astra3_off & 2);
     u32 maxc = seg_b[0];                                         // admission: the first segment
     bool store = false, fall = true;
     for (int i = 0; i < nr && !ovf; i++) {
         const rec_t *rc = &rec[i];
         u32 op = rc->op, cond = op >> 28, pc = rc->pc;
+        if (specialize) {
+            if (target[i]) facts.valid = 0;
+            else if (i) addr_note(&facts, &rec[i - 1]);
+        }
         if (target[i] || (seg_cp[i] && i)) { flush(); tseg(0); }  // label / check point: counts and credit settled
         bool chk = false;                                        // M3: no straight-line / label checks (branch edges check)
         if (target[i]) T_CZERO = false;
@@ -4154,7 +4226,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
             int k = mem_kind(op, rc->kind == K_HALF);
             if (k == 1 || k == 3 || k == 5) store = true;
             tseg(0);
-            emit_mem(rc, rc->kind == K_HALF);
+            emit_mem(rc, rc->kind == K_HALF, specialize ? &facts : NULL);
             if (!thumb && is_ldr_pc(rc)) {
             pc_tail:
                 // v95: LDR pc: the word went to g->r[15] (rd 15 is never mapped); then as MOV pc, Rm

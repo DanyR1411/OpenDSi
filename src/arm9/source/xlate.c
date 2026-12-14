@@ -633,6 +633,7 @@ static u32 xl_sink GBA_DTCMB;                      // loads read it, stores writ
 #define XL_IO_MARGIN 200                 // cycles: over a segment's worst case (XL_SEG) plus SRAM extras
 
 u32 gba_astra2_off GBA_DTCMB;
+u32 gba_astra3_off GBA_DTCMB;
 
 // Cycles not yet ticked before the current instruction: the interpreter's
 // pending ones, the blocks already run (g->xl_used), the running block's
@@ -5022,6 +5023,16 @@ static inline void slot_note(u32 *e, u32 v, bool fresh)
     else { slot_nocache = true; return; }
     slot_list[i] = e; slot_tgt[i] = v; slot_hix[h] = (u16)i;
 }
+// Only tier sources are patched. An arena source can have an overlapping
+// promotion redirect. Bit 1 in slot_list identifies this static Thumb form.
+GBA_NWTAIL __attribute__((noinline)) static void tier_edge(u32 *slot, const u32 *target)
+{
+    u32 *at = slot - 3;
+    *at = target ? 0xEA000000 | ((((uintptr_t)target - (uintptr_t)(at + 2)) >> 2) & 0xFFFFFF)
+                 : 0xE24FE004;  // sub lr, pc, #4
+    DC_FlushRange(at, 4);
+    IC_InvalidateRange(at, 4);
+}
 // Link an exit slot to block b (once per slot: NWRAM, out of the ITCM).
 #define LENT_SEQ 6                      // v124: words of the due check at the start of every linked entry
 GBA_NWS(xl_link) __attribute__((noinline)) static void xl_link(ablock_t *b, u32 pc, u32 t, u32 *link_slot, u32 *link_pcw, bool link_arm, bool seq)
@@ -5043,7 +5054,11 @@ GBA_NWS(xl_link) __attribute__((noinline)) static void xl_link(ablock_t *b, u32 
             // the arena: Spiderman 3 arena +88 M est, tier -42 M).
             if (gba_xldtold || b->itcm || b->smc || !gba_xltier || !tier_base) dtab_put(pc, b->lent);
         }
-        slot_note(link_slot, (u32)(uintptr_t)lent, fresh);
+        bool direct = !(gba_astra3_off & 1) && !gba_astra_off && !link_pcw && tier_base &&
+                      (u32)(link_slot - tier_base) < tier_words &&
+                      (uintptr_t)lent - (uintptr_t)(link_slot - 1) + 0x02000000u < 0x04000000u;
+        if (direct) tier_edge(link_slot, lent);
+        slot_note((u32 *)((uintptr_t)link_slot | (direct ? 2u : 0u)), (u32)(uintptr_t)lent, fresh);
     }
 }
 
@@ -5224,13 +5239,16 @@ static void slots_evict(const u32 *lo, const u32 *hi)
         u32 *e = slot_list[i];
         if (!e) continue;                                           // a free index
         bool arm = (uintptr_t)e & 1;                                // v61: an ARM slot (unlinked: atx_exit)
-        u32 *sl = (u32 *)((uintptr_t)e & ~(uintptr_t)1);
+        u32 *sl = (u32 *)((uintptr_t)e & ~(uintptr_t)3);
         bool drop = sl >= lo && sl < hi;                            // the slot itself goes
         if (!drop) {
             u32 c = all ? *sl : slot_tgt[i];
             const u32 *t = (const u32 *)(uintptr_t)c;
             if (t >= lo && t < hi) {                                // its target goes: unlink
-                if (all || *sl == c) *sl = (u32)(uintptr_t)(arm ? atx_exit : tx_exit);
+                if (all || *sl == c) {
+                    if ((uintptr_t)e & 2) tier_edge(sl, NULL);
+                    *sl = (u32)(uintptr_t)(arm ? atx_exit : tx_exit);
+                }
                 drop = true;                                        // (else an old entry: the slot's newer one stays)
             } else if (all) slot_tgt[i] = c;
         }

@@ -3803,6 +3803,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
     }
     u32 seg_b0 = seg_b[0], body_at = 0;
     int gw_lit[3] = { -1, -1, -1 };
+    bool direct_gen = !(gba_astra2_off & 8);
     T_LINK = false;
     b->lent = NULL;
     u32 ap0 = 0, anp = 0, abody = 0;                         // ARM link: first page, pages, body start
@@ -3848,17 +3849,28 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
                 for (u32 k = 0; k < anp; k++) {
                     ldr_const(0xE, SB, (u32)(uintptr_t)gba_rdp(ap0 + k));
                     E(0xE5DEE000);                           // ldrb lr, [lr]           (0: written since)
-                    E(0xE16FEF1E);                           // clz lr, lr
-                    E(0xE1A0E2AE);                           // lsr lr, lr, #5          (1: written)
-                    E(0xE08FF10E);                           // add pc, pc, lr, lsl #2
-                    E(0xE1A00000);                           // nop
-                    E(0xEA000000);                           // b over the next word    (0: unchanged)
-                    add_tex(start);                          // b <leave to the block start>
+                    if (direct_gen) {
+                        E(0xE20EE001);                       // and lr, lr, #1 (clean = 1)
+                        E(0xE08FF10E);
+                        E(0xE1A00000);
+                    } else {
+                        E(0xE16FEF1E);                       // clz lr, lr
+                        E(0xE1A0E2AE);
+                        E(0xE08FF10E);
+                        E(0xE1A00000);
+                        E(0xEA000000);
+                    }
+                    add_tex(start);
                     ldr_const(0xE, SB, (u32)(uintptr_t)&rpgen[ap0 + k]);
-                    E(0xE59EE000);                           // ldr lr, [lr]
-                    gw_lit[k] = nlit;
-                    ldr_const(0xE, SA, 0);                   // r11 = &gw[k] (patched below)
-                    E(0xE59BB000);                           // ldr r11, [r11]
+                    E(0xE59EE000);
+                    if (direct_gen) {
+                        gw_lit[k] = (int)cn;
+                        E(0xE59FB000);                       // ldr r11, [pc, #gw[k]]
+                    } else {
+                        gw_lit[k] = nlit;
+                        ldr_const(0xE, SA, 0);
+                        E(0xE59BB000);
+                    }
                     E(0xE04EE00B);                           // sub lr, lr, r11
                     E(0xE16FEF1E);                           // clz lr, lr
                     E(0xE1A0E2AE);                           // lsr lr, lr, #5          (1: same generation)
@@ -4326,7 +4338,21 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         E(0xE1A0BFCB);                                   // mov r11, r11, asr #31   (0: not due, -1: due)
         E(0xE08FF10B);                                   // add pc, pc, r11, lsl #2
         leave_b[nleave++] = cn; E(0);                    // b leave
-        for (u32 k = 0; k < anp; k++) {
+        if (direct_gen) {
+            // ARM links have spilled all guest registers and flags.
+            // Source spans never cross from EWRAM to IWRAM.
+            ldr_const(0xE, 0, (u32)(uintptr_t)gba_rdp(ap0));
+            ldr_const(0xE, 1, (u32)(uintptr_t)&rpgen[ap0]);
+            for (u32 k = 0; k < anp; k++) {
+                E(0xE5D02000 | k);                       // ldrb r2, [r0, #k]
+                E(0xE591E000 | (4 * k));                 // ldr lr, [r1, #4k]
+                gw_lit[k] = (int)cn;
+                E(0xE59FB000);                           // ldr r11, [pc, #gw[k]]
+                E(0xE3520001);                           // cmp r2, #1
+                E(0x015E000B);                           // cmpeq lr, r11
+                leave_b[nleave++] = cn | 0x80000000u; E(0);
+            }
+        } else for (u32 k = 0; k < anp; k++) {
             ldr_const(0xE, SB, (u32)(uintptr_t)gba_rdp(ap0 + k));
             E(0xE5DEE000);                               // ldrb lr, [lr]
             E(0xE35E0000);                               // cmp lr, #0       (0: written since)
@@ -4366,7 +4392,13 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
     }
     if ((A_LINK || (T_LINK && !rom)) && !ovf) {          // &gw[k]: after the pool and the source copy
         u32 cw = cn + (u32)nlit, nsw = (end - start + (start & 2) + 3) / 4;
-        for (u32 k = 0; k < anp; k++) lit[gw_lit[k]].val = (u32)(uintptr_t)(cb + cw + nsw + k);
+        for (u32 k = 0; k < anp; k++) {
+            if (direct_gen) {
+                u32 at = (u32)gw_lit[k], off = (cw + nsw + k - at - 2) * 4;
+                if (off > 4095) { ovf = true; ovf_cap = true; break; }
+                cb[at] |= off;
+            } else lit[gw_lit[k]].val = (u32)(uintptr_t)(cb + cw + nsw + k);
+        }
     }
     for (int i = 0; i < nlit && !ovf; i++) {
         u32 at = lit[i].at, pos = cn;

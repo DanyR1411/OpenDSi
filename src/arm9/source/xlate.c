@@ -2747,8 +2747,53 @@ static u32 dtab_a[2 * 256] GBA_NWB __attribute__((aligned(32)));   // v150g: NWR
 static inline u32 dtab_a_ix(u32 pc) { return 2 * ((pc >> 2) & 255); }
 static inline void dtab_a_put(u32 pc, const u32 *lent) { u32 *e = &dtab_a[dtab_a_ix(pc)]; e[0] = pc; e[1] = (u32)(uintptr_t)lent; }
 static void dtab_a_clear(void) { for (u32 i = 0; i < 256; i++) { dtab_a[2 * i] = 1; dtab_a[2 * i + 1] = 0; } }
+// Shared Thumb return. LR points to the site's dynamic marker, cached
+// guest PC and link. Both exits preserve the guest flags and the stack.
+static u32 return_stub[40] GBA_NWB __attribute__((aligned(32)));
+static bool shared_return(void)
+{
+    return tier_base && !gba_astra_off && !(gba_astra2_off & 16) &&
+           !gba_xlnodyn && !gba_xlnodt && !gba_xldtold;
+}
+static void build_return_stub(void)
+{
+    if (!shared_return()) return;
+    const u32 code[] = {
+        0xE52D0004,                         // push {r0}
+        0xE1A00C2B, 0xE200000F, 0xE08C0000, // target region
+        0xE5D00000 | OFF_TNS16,             // ldrb r0, [r0, #tns16]
+        0xE08AA800,                         // add r10, r10, r0, lsl #16
+        0xE59E0004, 0xE04B0000,             // r0 = target - cached PC
+        0xE16F0F10, 0xE1A002A0, 0xE08FF100, 0xE1A00000,
+        0xEA000001,                         // b 15 (table lookup)
+        0xE49D0004, 0xE59EF008,             // pop {r0}, ldr pc, [lr, #8]
+        0xE52DE004,                         // push {lr}
+        0xE59F0000, 0xEA000000, (u32)(uintptr_t)dtab,
+        0xE02BE5AB, 0xE1A0EA8E, 0xE1A0EB2E, 0xE080018E, // dtab_ix
+        0xE590E000, 0xE04EE00B,
+        0xE16FEF1E, 0xE1A0E2AE, 0xE08FF10E, 0xE1A00000,
+        0xEA000003,                         // b 34 (unlinked)
+        0xE590E004, 0xE28DD004, 0xE49D0004, 0xE1A0F00E,
+        0xE49DE004, 0xE49D0004,             // pop lr, then r0
+        0xE58CE000 | OFF_XLSLOT,            // publish the site
+        0xE51FF004, (u32)(uintptr_t)tx_plain
+    };
+    _Static_assert(sizeof code <= sizeof return_stub, "Thumb return stub");
+    memcpy(return_stub, code, sizeof code);
+    DC_FlushRange(return_stub, sizeof code);
+    IC_InvalidateRange(return_stub, sizeof code);
+}
+static void trefill_dyn(void);
 static void exit_dyn(void)
 {
+    if (T_LINK && shared_return()) {
+        E(bl_abs(return_stub));
+        E(0xE51FF000);                       // marker for the dispatcher
+        E(1);
+        E((u32)(uintptr_t)tx_exit);
+        return;
+    }
+    trefill_dyn();
     if (!T_LINK || gba_xlnodyn) { E(epi_branch(0xE)); return; }
     u32 site;
     if (!gba_astra_off) {
@@ -3212,7 +3257,6 @@ static bool emit_multi(const rec_t *rc)
         tseg(0);
         flush();
         E(0xE49DB004);                                           // ldr r11, [sp], #4
-        trefill_dyn();
         exit_dyn();
         return true;
     }
@@ -4202,7 +4246,6 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
                 if (mapped(14)) ldr_const(0xE, hmap[14], (rc->pc + 2) | 1);
                 else { ldr_const(0xE, 14, (rc->pc + 2) | 1); str_g(0xE, 14, 14 * 4); }
             }
-            trefill_dyn();
             exit_dyn();
             if (armj != ~0u) {                  // v69: ARM target: same counts, then ttx_arm and the epilogue
                 cb[armj] = b_word(0xE, armj, cn);
@@ -4934,6 +4977,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
             IC_InvalidateRange(vr_lit[l], 4);
         }
     }
+    build_return_stub();
     tx_miss = cb + cn;
     E(0xE59EB000);                                           // ldr r11, [lr] (the guest PC)
     E(0xE3A0E002);

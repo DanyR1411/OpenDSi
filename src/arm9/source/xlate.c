@@ -3096,6 +3096,28 @@ static u32 get_reg(u32 r, u32 scratch)
     return scratch;
 }
 
+// Group adjacent words of g->r in ascending host order. r11 may hold
+// the target and a link exit needs lr, so only borrow lr when free.
+static void emit_state_regs(bool load, bool keep_lr)
+{
+    for (u32 r = 0; r < 15; ) {
+        if (!mapped(r)) { r++; continue; }
+        u32 end = r + 1, mask = 1u << hmap[r];
+        if (!(gba_astra2_off & 2) && (!r || !keep_lr)) {
+            while (end < 15 && mapped(end)) mask |= 1u << hmap[end++];
+        }
+        if (end - r >= (r ? 3u : 2u)) {
+            if (r) E(0xE28CE000 | (r * 4));   // add lr, r12, #offset
+            E((load ? 0xE8900000 : 0xE8800000) | ((r ? 14u : 12u) << 16) | mask);
+            r = end;
+        } else {
+            if (load) ldr_g(hmap[r], r * 4);
+            else str_g(0xE, hmap[r], r * 4);
+            r++;
+        }
+    }
+}
+
 // PUSH / POP / LDMIA / STMIA (Thumb). Returns true if the block ends
 // (POP {pc}: dynamic exit).
 static bool emit_multi(const rec_t *rc)
@@ -3147,20 +3169,29 @@ static bool emit_multi(const rec_t *rc)
         E(bytes);                                                // data word for the stub
         add_miss(rc->pc);
     }
-    u32 k = 0;
-    for (u32 i = 0; i < 8; i++) {
-        if (!(list & (1u << i))) continue;
-        if (load) {
-            if (mapped(i)) E(0xE59B0000 | (hmap[i] << 12) | (4 * k));                  // ldr Hi, [r11, #4k]
-            else { E(0xE59B0000 | (SB << 12) | (4 * k)); str_g(0xE, SB, i * 4); }
-        } else {
-            u32 h = get_reg(i, SB);
-            E(0xE58B0000 | (h << 12) | (4 * k));                                       // str Hi, [r11, #4k]
+    // Thumb low registers map identically. LR (push) and the scratch
+    // receiving the new PC (pop) both follow all low registers.
+    if (!(gba_astra2_off & 2) && n > 1) {
+        u32 mask = list;
+        if (kind == K_PUSH && R) mask |= 1u << hmap[14];
+        if (kind == K_POP && R) mask |= 1u << SB;
+        E((load ? 0xE89B0000 : 0xE88B0000) | mask);
+    } else {
+        u32 k = 0;
+        for (u32 i = 0; i < 8; i++) {
+            if (!(list & (1u << i))) continue;
+            if (load) {
+                if (mapped(i)) E(0xE59B0000 | (hmap[i] << 12) | (4 * k));                  // ldr Hi, [r11, #4k]
+                else { E(0xE59B0000 | (SB << 12) | (4 * k)); str_g(0xE, SB, i * 4); }
+            } else {
+                u32 h = get_reg(i, SB);
+                E(0xE58B0000 | (h << 12) | (4 * k));                                       // str Hi, [r11, #4k]
+            }
+            k++;
         }
-        k++;
+        if (kind == K_PUSH && R) { u32 h = get_reg(14, SB); E(0xE58B0000 | (h << 12) | (4 * k)); }
+        if (kind == K_POP && R) E(0xE59B0000 | (SB << 12) | (4 * k));                    // lr = new pc
     }
-    if (kind == K_PUSH && R) { u32 h = get_reg(14, SB); E(0xE58B0000 | (h << 12) | (4 * k)); }
-    if (kind == K_POP && R) E(0xE59B0000 | (SB << 12) | (4 * k));                    // lr = new pc
     // base writeback
     bool wb = !(kind == K_LDM && (list & (1u << rb)));
     if (wb) {
@@ -3203,6 +3234,20 @@ static void emit_arm_multi(const rec_t *rc)
     E(bytes);                                                    // data word for the stub
     add_miss(rc->pc);
     u32 k = 0;
+    if (!(gba_astra2_off & 2) && n > 1) {
+        // Only the mapped prefix. A spill or PC still uses its original
+        // scalar transfer at the same offset. No host base writeback.
+        u32 mask = 0, rest = list;
+        while (rest && mapped((u32)__builtin_ctz(rest))) {
+            mask |= 1u << hmap[__builtin_ctz(rest)];
+            rest &= rest - 1;
+        }
+        if (mask & (mask - 1)) {
+            E((L ? 0xE89B0000 : 0xE88B0000) | mask);
+            list = rest;
+            k = (u32)__builtin_popcount(mask);
+        }
+    }
     for (u32 i = 0; i < 16; i++) {
         if (!(list & (1u << i))) continue;
         if (L) {
@@ -3642,6 +3687,11 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
             if (best < 0) break;
             hmap[best] = (u8)h;
         }
+        // Keep the selected set but make transfer order match the guest.
+        if (!(gba_astra2_off & 2)) {
+            u8 h = 0;
+            for (int r = 0; r < 15; r++) if (mapped(r)) hmap[r] = h++;
+        }
         u32 last = rec[nr - 1].pc + unit * rec[nr - 1].n;
         nr = scan(g, start, thumb, rom, src, (last - start) / unit, true);
     }
@@ -3841,11 +3891,11 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         E(0xE1A0C000);                  // mov r12, r0
         ldr_g(SB, OFF_NZCV);
         E(0xE128F00E);                  // msr cpsr_f, lr
-        for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) ldr_g(hmap[r], r * 4);
+        emit_state_regs(true, false);
         E(0xE3A0A000);                  // mov r10, #0
         u32 bbody = cn; E(0);
         epi_at = cn;                    // epilogue: r11 = next pc
-        for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) str_g(0xE, hmap[r], r * 4);
+        emit_state_regs(false, false);
         str_g(0xE, RC, OFF_DN);
         E(0xE10F0000);                  // mrs r0, cpsr
         str_g(0xE, 0, OFF_NZCV);
@@ -3853,7 +3903,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         E(0xE8BD8FF0);                  // pop {r4-r11, pc}
         if (A_LINK) {                   // link epilogue: lr = slot word, r11 = target
             epi_link_at = cn;
-            for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) str_g(0xE, hmap[r], r * 4);
+            emit_state_regs(false, true);
             E(0xE10F0000);              // mrs r0, cpsr
             str_g(0xE, 0, OFF_NZCV);
             E(0xE38E0001);              // orr r0, lr, #1       (tag: an ARM slot)
@@ -3865,7 +3915,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
             if (rec[i].kind == K_ABX || (!thumb && is_ldr_pc(&rec[i]))) dyn = true;   // v95: LDR pc
         if (dyn) {                      // dynamic exit epilogue: r11 = target (raw), then atx_dyn
             epi_dyn_at = cn;
-            for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) str_g(0xE, hmap[r], r * 4);
+            emit_state_regs(false, false);
             E(0xE10F0000);              // mrs r0, cpsr
             str_g(0xE, 0, OFF_NZCV);
             E(0xEA000000 | (((s32)(reach(atx_dyn) - (cb + cn + 2))) & 0x00FFFFFF));   // b atx_dyn
@@ -3988,7 +4038,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
                 u32 h = get_reg(op & 15, SA);
                 if (h != SA) E(0xE1A0B000 | h);             // mov r11, h
             }
-            for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) str_g(0xE, hmap[r], r * 4);
+            emit_state_regs(false, false);
             E(0xE10F0000);                                  // mrs r0, cpsr
             str_g(0xE, 0, OFF_NZCV);
             E(0xE1A0400C);                                  // mov r4, r12
@@ -4004,7 +4054,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
                 u32 bne = cn; E(0);
                 ldr_g(SB, OFF_NZCV);
                 E(0xE128F00E);                              // msr cpsr_f, lr
-                for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) ldr_g(hmap[r], r * 4);
+                emit_state_regs(true, false);
                 set_seq();
                 exit_link(pc + 4);
                 cb[bne] = b_word(0x1, bne, cn);             // bne: the tagged exit below
@@ -4285,7 +4335,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         }
         ldr_g(SB, OFF_NZCV);
         E(0xE128F00E);                                   // msr cpsr_f, lr
-        for (int r = 0; r < 15; r++) if (hmap[r] != NOMAP) ldr_g(hmap[r], r * 4);
+        emit_state_regs(true, false);
         E(b_word(0xE, cn, abody));                       // b body
         u32 leave = cn;
         ldr_const(0xE, SA, start);

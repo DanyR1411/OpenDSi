@@ -404,7 +404,10 @@ u32 gba_xltierhits GBA_DTCMB;
 static u32 tier_hits GBA_DTCMB;
 u32 gba_xltiernoadapt GBA_DTCMB;
 #define TIER_RESET_FRAMES 1800          // at most one tier reset per 30 s (else: no more moves until then)
-#define TIER_VEN 128                    // veneers at the tier start (2 words each)
+#define TIER_VEN 128                    // space for the two-word fallback veneers
+u32 gba_astra_off GBA_DTCMB, gba_astra_ven_off GBA_DTCMB;
+#define DT_VEN 64                       // 256 bytes, preserves gba_core alignment
+static u32 ven_target[DT_VEN] __attribute__((section(".sbss.ven_target"), aligned(256)));
 // "Use credit" helpers per K (tseg with add = 0), after the veneer pool, made
 // once at tier_init (they depend on nothing that changes). 7 words, no
 // flags, no stack, K in the code: the call site is one bl (was mov + bl to
@@ -579,14 +582,32 @@ extern u32 gba_xlmsrold; static u32 xl_msr_go(gba_t *g, u32 v, u32 op);   // v15
 static u32 b_word(u32 cond, u32 from, u32 to) { return (cond << 28) | 0x0A000000 | (((s32)to - (s32)(from + 2)) & 0x00FFFFFF); }
 // A B/BL reaches +-32 MB. The NWRAM tier (0x0371xxxx-0x0377xxxx) is ~39 MB from the
 // ITCM stubs: there an out-of-range target goes through a veneer
-// (ldr pc, [pc, #-4]; .word target) from a pool at the tier start.
+// from a pool at the tier start. r12 holds g at these calls. Read the
+// target from DTCM to avoid pulling the veneer into the data cache.
 static const u32 *reach(const u32 *to)
 {
     s32 d = (s32)(to - (cb + cn + 2));
     if (d >= -0x800000 && d < 0x800000) return to;
     u32 *v = tier_base;                                  // only tier code can be this far
     if (!v || (u32)(cb - tier_base) >= tier_words) { ovf = true; return to; }
-    for (u32 i = 0; i < tier_nven; i++) if (v[2 * i + 1] == (u32)(uintptr_t)to) return v + 2 * i;
+    u32 delta = (u32)(uintptr_t)tg - (u32)(uintptr_t)ven_target;
+    bool packed = !gba_astra_off && !gba_astra_ven_off && delta >= sizeof(ven_target) && delta <= 4095;
+    if (packed) {
+        u32 i = 0;
+        for (; i < tier_nven && i < DT_VEN; i++)
+            if (ven_target[i] == (u32)(uintptr_t)to) return v + i;
+        if (i < DT_VEN) {
+            ven_target[i] = (u32)(uintptr_t)to;
+            v[i] = 0xE51CF000 | (delta - 4 * i);         // ldr pc, [r12, #-offset]
+            tier_nven++;
+            DC_FlushRange(v + i, 4);
+            IC_InvalidateRange(v + i, 4);
+            return v + i;
+        }
+    }
+    // A larger pool can still use two-word veneers beyond the packed ones.
+    u32 first = packed ? DT_VEN : 0;
+    for (u32 i = first; i < tier_nven; i++) if (v[2 * i + 1] == (u32)(uintptr_t)to) return v + 2 * i;
     if (tier_nven >= TIER_VEN) { ovf = true; return to; }   // pool full: this translation fails (ring copy stays)
     u32 *w = v + 2 * tier_nven++;
     w[0] = 0xE51FF004;                                   // ldr pc, [pc, #-4]
@@ -2428,7 +2449,6 @@ static u32 *epi_abs;                    // shared exit (fixed-mapping Thumb bloc
 // Thumb blocks use a fixed mapping: GBA r0-r7 -> host r0-r7, SP -> r8,
 // LR -> r9. One shared entry/exit loads/stores them, so a block holds only
 // its body (TEST_LOG 1n: per-block prologue/epilogue made blocks ~170 words).
-u32 gba_astra_off GBA_DTCMB;
 static u32 *tx_entry GBA_DTCMB, *tx_exit GBA_DTCMB, *tx_plain;
 u32 *jita_arena_lo, *jita_arena_hi;      // for the DEV pc sampler
 u32 jita_stub_lo, jita_stub_hi;

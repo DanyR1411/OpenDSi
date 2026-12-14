@@ -348,7 +348,9 @@ static void timers_tick(gba_t *g, u32 cyc)
 // ------------------------------------------------------------- video ----
 // One timer by cyc cycles, as timers_tick does for it (translated code stops
 // a timer before the cycles up to the stop are ticked). Only for a timer
-// without IRQ whose overflows nothing counts (no cascade, not a sound timer).
+// whose overflows nothing counts (no cascade, not a sound timer). v152a (review
+// E2): an IRQ timer's overflow sets IF as timers_tick does (a lazy one, v151g:
+// IRQ on, IE bit off, is no event, so it can lie in these cycles).
 GBA_NWS(gba_timer_advance) __attribute__((noinline)) void gba_timer_advance(gba_t *g, int n, u32 cyc)
 {
     u16 ctl = IO16(g, 0x102 + 4 * n);
@@ -362,6 +364,7 @@ GBA_NWS(gba_timer_advance) __attribute__((noinline)) void gba_timer_advance(gba_
     while (c > 0xFFFF) { c -= period; ov++; }
     g->tm_counter[n] = c;
     if (ov) g->epoch++;
+    if (ov && (ctl & 0x40)) irq_raise(g, 3 + n);
 }
 
 
@@ -438,8 +441,10 @@ GBA_NWS(gba_obs_dist) GBA_ARMFN __attribute__((noinline)) u32 gba_obs_dist(gba_t
         u16 ctl = IO16(g, 0x102 + 4 * n);
         if (!(ctl & 0x80) || (n > 0 && (ctl & 4)))
             continue;
-        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n];
-        if (t < d) d = (u32)t;
+        // v152a (review E4): a prescaler change while running keeps tm_last (old divider): it can
+        // exceed the time to the overflow (whole ticks pending until timers_tick): t < 0, due now.
+        s64 t = (s64)((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n];
+        if (t < (s64)d) d = t > 0 ? (u32)t : 0;
     }
     return d ? d : 1;
 }
@@ -604,6 +609,10 @@ GBA_HOTREL GBA_SMALL static u32 event_dist_full(gba_t *g, u32 *other)   // ~60 c
         if (lazy & (1u << n)) ctl &= ~0x40;             // v151g: as a timer without IRQ (sound refills stay events)
         if (!(ctl & 0x80) || (n > 0 && (ctl & 4)))
             continue;
+        // v152a (review E4): a prescaler change while running keeps tm_last (old divider): whole
+        // ticks of the new one can be pending until timers_tick (the sums below would wrap): an
+        // event now (its tick normalizes tm_last; rare, 8 bytes of ITCM).
+        if (g->tm_last[n] >> tm_shift[ctl & 3]) return 1;
         if (n < 2 && snd_k[n] && !(ctl & 0x40)) {       // sound refill overflow (k-th from now)
             u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n]
                   + (u64)(snd_k[n] - 1) * ((u64)(0x10000u - g->tm_reload[n]) << tm_shift[ctl & 3]);
@@ -895,6 +904,7 @@ GBA_NWS(io_write16) GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
         // reload, and skips stopped ones (a stopped timer also ends a cascade
         // chain): a reload write, or a control write that leaves the timer
         // stopped, cannot move it (Flash save loops: 3 of 5 timer writes).
+        // v152a (review E1): except a TM2 reload while TM3 counts it (below).
         u32 o = off & 0x3FE;
         bool keep = !gba_evcache_wide && (o == 0x108 || o == 0x10C ||
                     ((o == 0x10A || o == 0x10E) && !((IO16(g, o) | v) & 0x80)));
@@ -947,6 +957,10 @@ GBA_NWS(io_write16) GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
         int n = (off - 0x100) >> 2;
         if (!(off & 2)) {
             g->tm_reload[n] = v;
+            // v152a (review E1): TM2 and TM3 running, TM3 counting TM2: the next event can be
+            // TM2's jth overflow (v151i); the periods after the first use this reload.
+            // (Here, not in the keep test above: io_write16's hot top keeps its code.)
+            if (off == 0x108 && (IO16(g, 0x10A) & IO16(g, 0x10E) & 0x80) && (IO16(g, 0x10E) & 4)) g->ev_ok = 0;
             return;
         }
         if ((v & 0x80) && !(old & 0x80)) {                          // start: load, prescaler from 0

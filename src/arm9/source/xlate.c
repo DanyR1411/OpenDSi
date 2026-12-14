@@ -680,7 +680,8 @@ GBA_NWS(xl_save_gate_st) __attribute__((used, target("arm"), optimize("O2"))) st
 // TM2CNT_H / TM3CNT_H (16-bit), enable changing (start or stop), no
 // cascade (in it or in TM3 counting TM2). Stop: the timer first advances by
 // the cycles up to now (the later tick skips a stopped timer; an IRQ timer's
-// overflow is an event, so none happens in them). Start: those cycles are
+// overflow is an event, so none happens in them, except a lazy one (v151g):
+// gba_timer_advance sets its IF bit, v152a review E2). Start: those cycles are
 // added to its start delay (the later tick includes them). A start with IRQ
 // creates an event: only when it comes at or after the planned next event
 // (the running native code stops before that one; the next sync recomputes).
@@ -5479,7 +5480,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
 #endif
     int chain;
     for (chain = 0; chain < 64; chain++) {
-        if (__builtin_expect(pc == 0x138, 0) && !t && !gba_xlirqret_old && !g->on_trace && left >= tn + 2) {
+        if (__builtin_expect(pc == 0x138, 0) && !t && !gba_xlirqret_old && !g->on_trace && left > tn + 0x10000) {
             u32 np, c = xl_irq_ret(g, (s32)avail - (s32)(tn + tx), &np);   // v151u: BIOS IRQ return here
             if (c) {
                 tn += 2; tx += c;
@@ -5520,7 +5521,10 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         // M3: events are processed only after taken branches. After a taken
         // exit with the event due: stop (the caller processes it: xl_due);
         // after a sequential exit: go on (its first taken branch checks).
-        if (left < tn + 2) { XE(3); break; }
+        // v152a (review E7): a run (with links) reports up to 0xFFFF guest instructions and its
+        // straight-line parts do not check the cycle limit (M3): keep that much room under a
+        // finite instruction cap (frame runs: left = 0x7FFFFFFF), plus the caller's branch.
+        if (left <= tn + 0x10000) { XE(3); break; }
         if (chain && !g->xl_seq && used >= avail) { XE(3); break; }
         s32 slim = (s32)avail - (s32)used - 1;
         if ((s32)(left - tn - 1) < slim) slim = (s32)(left - tn - 1);

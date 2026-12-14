@@ -1683,7 +1683,7 @@ GBA_NWS(bios_irq_hle) __attribute__((noinline)) static u32 bios_irq_hle(gba_t *g
         case 0x12C: g->r[0] = 0x04000000; break;
         case 0x130: g->r[14] = 0x138; break;
         case 0x134: {
-            u32 a = 0x03FFFFFC, v = *(const u32a *)&g->iwram[0x7FFC];   // v134: = rot_read32 (IWRAM, aligned)
+            u32 a = 0x03FFFFFC, v = *(const u32a *)&g->iwram[0x7FFC];   // v134: = rot_read32 (IWRAM, aligned); r0 = 0x04000000 (gba_run's entry check)
             CSIM(a, 0);
             g->r[15] = v;
             GBA_CYC(g, t_data(g, a, 1, true, 1, pc));
@@ -1891,8 +1891,10 @@ GBA_HOT void gba_run(gba_t *g, u32 max_frames, u64 max_instructions)
         // not with stale pipeline opcodes (pipe_n) or between the two halves
         // of a Thumb BL. Same budget rule as the taken-branch hook.
         // v93: the BIOS IRQ stub without the interpreter (entry: 0x18..0x134, return: 0x138, 0x13c).
+        // v152a (review E6): the HLE's 0x134 (ldr pc, [r0, #-4]) uses r0 = 0x04000000 from 0x12C: an
+        // entry at 0x130 / 0x134 with another r0 runs the BIOS stub in the interpreter.
         if (!thumb && !trace && pc < 0x140 && pc >= 0x18 && !g->pipe_n && !gba_noirqhle &&
-            (pc == 0x18 || (pc >= 0x128 && !(pc & 3))) && (g->cpsr & 0x1F) == M_IRQ) {
+            (pc == 0x18 || (pc >= 0x128 && !(pc & 3) && (pc - 0x130 > 4 || g->r[0] == 0x04000000))) && (g->cpsr & 0x1F) == M_IRQ) {
 #ifdef ODSI_DEV
             u32 ht0 = g->prof_ticks ? g->prof_ticks() : 0;
             u32 hn = bios_irq_fast(g, &pc, left); if (!hn) hn = bios_irq_hle(g, &pc, left);

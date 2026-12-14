@@ -303,7 +303,7 @@ void gba_msr_cpsr(gba_t *g, u32 v, u32 op);   // v68: MSR CPSR for translated co
 // gba_bios.c
 bool gba_hle_swi(gba_t *g, u32 num);       // false = unknown SWI
 void gba_soft_reset(gba_t *g, u32 entry);    // SWI 0x00 SoftReset: CPU state, jump to entry
-void gba_timer_advance(gba_t *g, int n, u32 cyc);   // one timer only (no IRQ, no cascade, n >= 2)
+void gba_timer_advance(gba_t *g, int n, u32 cyc);   // one timer only (no cascade, n >= 2; an IRQ overflow sets IF: v152a)
 // gba_m4a.c: the sound engine's mixer loop, run natively.
 bool gba_m4a_at(const gba_t *g, u32 o);      // the loop's outer head is at IWRAM o
 u32 gba_m4a_run(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n, u32 *x);

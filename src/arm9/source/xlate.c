@@ -445,6 +445,13 @@ static void ximm_put(u32 key, const u32 *m)
 static inline __attribute__((always_inline)) bool vbit(const u32 *m, u32 i) { return i < 64 && ((m[i >> 5] >> (i & 31)) & 1); }
 // An ARM data-processing immediate that may change only in bits 0-11.
 static inline bool vimm_ok(u32 w) { u32 opc = (w >> 21) & 15; return (w & 0x0E100000) == 0x02000000 && (w >> 28) != 0xF && !(opc >= 8 && opc <= 11) && ((w >> 12) & 15) != 15 && ((w >> 16) & 15) != 15; }
+// v153e: keep only the mask bits that are still patched immediates in the current source (n words).
+// A masked word that changed into another form (register operand, S = 1, not DP) is translated and
+// compared whole: else emit_dp_vimm decodes it as an immediate and its copy ignores bits 0-11.
+static void vimm_valid(u32 *m, const u32 *s, u32 n)
+{
+    for (u32 i = 0; i < 64; i++) if (vbit(m, i) && (i >= n || !vimm_ok(s[i]))) m[i >> 5] &= ~(1u << (i & 31));
+}
 #define XL_SMC_FRAMES 600               // sweep period: counts and marks cleared (code that changes once per scene comes back)
 static u32 smc_marked;
 #ifndef XLB_HOST
@@ -3775,6 +3782,7 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
     src_done:
     xl_vm[0] = xl_vm[1] = 0; xl_vstart = start;
     if (!thumb && !rom && !gba_xlnovimm) ximm_get(start, xl_vm);   // v142: patched immediates of this key
+    if (xl_vm[0] | xl_vm[1]) vimm_valid(xl_vm, (const u32 *)(const void *)src, nunits);   // v153e: still immediates now
     // A careful copy only has to reach the event, which is inside the first
     // segment of the normal block: a short prefix (less arena, less eviction).
     if (xl_careful && nunits > gba_xlcarefuln) nunits = gba_xlcarefuln;

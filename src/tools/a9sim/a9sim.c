@@ -118,6 +118,43 @@ u8 *sim_code_at(u32 a) { u32 r = a >> 24; return (r <= 3 || r == 0x0C) ? host(a,
 // ---------------------------------------------------------------- MPU (CP15 c2/c3/c6, c1 enables)
 static u32 cp_ctrl = 0x00002078, cp_dcache, cp_icache, cp_wbuf, cp_reg[8], cp_dtcm, cp_itcm;
 static u8 attr2[0x2000];   // per 4 KB page of regions 2 and 3: bit0 D-cachable, bit1 I-cachable, bit2 write-back
+// T42: A9SIM_MPUCHK=1: an instruction fetch below 0x02000000 (ITCM and its mirrors) must be in an
+// enabled MPU region with instruction access (privileged: c5 nibble 1, 2, 3, 5 or 6), else A9SIM_FATAL.
+// a9sim does not model MPU aborts otherwise (a missing region would pass here and fault on the DSi).
+// Off by default: the loop compares pc with pc_chk_lim as before (0x01000000), no other cost.
+static u32 cp_iperm;                   // c5,c0,3 (extended); c5,c0,1 writes are expanded into it
+static u32 pc_chk_lim = 0x01000000;    // 0x02000000 with A9SIM_MPUCHK
+static u8 xok[0x2000];                 // per 4 KB page of 0x00000000-0x01FFFFFF: 1 = fetch allowed
+// The enabled MPU region that decides address a (the highest number wins), -1: none.
+static int mpu_region_of(u32 a)
+{
+    for (int r = 7; r >= 0; r--) {
+        u32 reg = cp_reg[r];
+        if (!(reg & 1)) continue;
+        u32 sh = ((reg >> 1) & 31) + 1;                  // size 2^sh bytes; sh 32: all of the address space
+        if (sh >= 32 || a - (reg & ~0xFFFu & ~((1u << sh) - 1)) < (1u << sh)) return r;
+    }
+    return -1;
+}
+static void mpu_xupdate(void)
+{
+    if (pc_chk_lim == 0x01000000) return;
+    for (u32 p = 0; p < 0x2000; p++) {
+        u32 ok = 1;                                      // MPU off: no protection check
+        if (cp_ctrl & 1) {
+            int r = mpu_region_of(p << 12);
+            u32 n = r < 0 ? 0 : (cp_iperm >> (4 * r)) & 15;
+            ok = (n >= 1 && n <= 3) || n == 5 || n == 6;
+        }
+        xok[p] = (u8)ok;
+    }
+}
+static void mpu_fatal(u32 pc)
+{
+    int r = mpu_region_of(pc);
+    sim_fatal("MPU: instruction fetch at %08x not allowed (A9SIM_MPUCHK): region %d, I-perm nibble %x, region 4 = %08x, c1 %08x",
+              pc, r, r >= 0 ? (cp_iperm >> (4 * r)) & 15 : 0, cp_reg[4], cp_ctrl);
+}
 static void mpu_update(void)
 {
     for (u32 p = 0; p < 0x2000; p++) {
@@ -353,11 +390,14 @@ void cp15_write(u32 crn, u32 crm, u32 op1, u32 op2, u32 v)
 {
     (void)op1;
     switch (crn) {
-    case 1: cp_ctrl = v; return;
+    case 1: cp_ctrl = v; mpu_xupdate(); return;
     case 2: if (op2) cp_icache = v; else cp_dcache = v; mpu_update(); return;
     case 3: cp_wbuf = v; mpu_update(); return;
-    case 5: return;
-    case 6: cp_reg[crm & 7] = v; mpu_update(); return;
+    case 5:                                              // T42: instruction permissions (reads still return 0)
+        if (op2 == 3) cp_iperm = v;
+        else if (op2 == 1) { cp_iperm = 0; for (int r = 0; r < 8; r++) cp_iperm |= ((v >> (2 * r)) & 3) << (4 * r); }
+        mpu_xupdate(); return;
+    case 6: cp_reg[crm & 7] = v; mpu_update(); mpu_xupdate(); return;
     case 9: if (crm == 1) { if (op2) cp_itcm = v; else cp_dtcm = v; } return;
     case 7: break;
     default: return;
@@ -849,13 +889,17 @@ int main(int argc, char **argv)
     if (getenv("A9SIM_TIERDUMP")) tw_cnt = calloc(1u << 18, 4);
     reg_heap0 = sym_addr("__twl_end__"); if (!reg_heap0) reg_heap0 = 0x02100000;
     win_from = getenv("A9SIM_WINDOW") ? (u32)atoi(getenv("A9SIM_WINDOW")) : 0;
+    if (getenv("A9SIM_MPUCHK") && atoi(getenv("A9SIM_MPUCHK"))) { pc_chk_lim = 0x02000000; mpu_xupdate(); }   // T42
     cpu_set_cpsr(0xD3);                           // SVC, IRQ/FIQ off, ARM
     u32 skip_hle = 0;
     u64 next_report = 2000ull * 1000 * 1000;
     while (!stop_now && C.icount < maxn) {
         u32 pc = C.r[15];
         if (ret_trap && pc == ret_trap) { fprintf(stderr, "a9sim: autorun returned\n"); break; }
-        if (pc < 0x01000000) sim_fatal("jump to %08x (below ITCM: crash; caller in the branch trail)", pc);
+        if (pc < pc_chk_lim) {
+            if (pc < 0x01000000) sim_fatal("jump to %08x (below ITCM: crash; caller in the branch trail)", pc);
+            if (!xok[pc >> 12]) mpu_fatal(pc);           // T42 (A9SIM_MPUCHK only)
+        }
         if (pc != skip_hle) {
             const hle_t *h = hle_find(pc);
             if (h) {

@@ -1204,19 +1204,29 @@ static void stub_time(u32 D, bool pf, bool cart)
     E(0xE5CC0000 | OFF_PFC);                              // strb r0, [r12, #pf_c]
 }
 
-// Written-page mark in a store stub: gba_rdirty[(host - EWRAM) >> 8] = 0,
-// as strb r12, [r12, rX] with rX = lit + (host >> 8) (r12 = g, whose low
-// byte is 0; EWRAM is 256-aligned). lit: a word just before the stub entry.
+// The dirty byte is at (gba_rdirty - (EWRAM >> 8)) + (host >> 8).
+// EWRAM is 256-aligned. r12 = g supplies the zero byte. The short form
+// uses the store's shifted offset and leaves the base intact.
+static bool short_ram(void) { return !(gba_astra4_off & 8); }
+static u32 mark_base(void)
+{
+    return (u32)(uintptr_t)gba_rdirty - ((u32)(uintptr_t)tg->ewram >> 8)
+           - (short_ram() ? 0u : (u32)(uintptr_t)tg);
+}
 static u32 rm_lit_at;
 static void rm_lit(void)
 {
     rm_lit_at = cn;
-    E((u32)(uintptr_t)gba_rdirty - (u32)(uintptr_t)tg - ((u32)(uintptr_t)tg->ewram >> 8));
+    E(mark_base());
 }
 static void emit_mark(u32 x, u32 h)
 {
     if (!rm_ok) return;
     E(0xE51F0000 | (x << 12) | ((cn + 2 - rm_lit_at) * 4));    // ldr rX, [pc, #-off]  (lit)
+    if (short_ram()) {
+        E(0xE7C0C420 | (x << 16) | h);                        // strb r12, [rX, rH, lsr #8]
+        return;
+    }
     E(0xE0800420 | (x << 16) | (x << 12) | h);                  // add rX, rX, rH, lsr #8
     E(0xE7CCC000 | x);                                          // strb r12, [r12, rX]
 }
@@ -1658,6 +1668,30 @@ static u32 emit_rsmc_chk(void)
     return b;
 }
 
+// Keep the byte count in r1 through the two dirty marks. A word
+// takes one IWRAM cycle or six EWRAM cycles. Add the load cycle here
+// so that ROM and video keep their own timing.
+static void short_range(bool ew, bool load, u32 *smc, u32 *wrap)
+{
+    if (!load) {
+        E(ew ? 0xE3CBB8FC : 0xE3CBB8FF);     // canonicalize before the overlap test
+        if (!ew) E(0xE3CBBC80);
+        *smc = emit_rsmc_chk();
+    }
+    E(0xE59E1000);                           // ldr r1, [lr]
+    E(ew ? 0xE1A0B70B : 0xE1A0B88B);        // mov r11, r11, lsl #14/17
+    E(ew ? 0xE081072B : 0xE08108AB);        // add r0, r1, r11, lsr #14/17
+    E(ew ? 0xE3500701 : 0xE3500902);        // cmp r0, #region_size
+    *wrap = cn; E(0);                        // bhi miss1
+    ldr_g(0, ew ? OFF_EWRAM : OFF_IWRAM);
+    if (ew) {
+        E(0xE08AA801);                       // add r10, r10, r1, lsl #16
+        E(0xE08AA781);                       // add r10, r10, r1, lsl #15
+    } else E(0xE08AA701);                    // add r10, r10, r1, lsl #14
+    E(ew ? 0xE080B72B : 0xE080B8AB);        // add r11, r0, r11, lsr #14/17
+    if (load) E(0xE28AA801);
+}
+
 static void emit_rstub(bool load, bool pf)
 {
     E(0xE52D0004);                      // str r0, [sp, #-4]!
@@ -1726,68 +1760,82 @@ static void emit_rstub(bool load, bool pf)
         E(0xE08AA800);                  // add r10, r10, r0, lsl #16
         brh = cn; E(0);                 // b hit
     }
-    u32 iw = cn;
-    if (!load) {                        // v152b (review E5): the running block's code, also through a RAM mirror
-        E(0xE3CBB8FF);                  // bic r11, r11, #0xFF0000
-        E(0xE3CBBC80);                  // bic r11, r11, #0x8000
-        bsmc[0] = emit_rsmc_chk();
+    u32 iw = cn, ew, bm2, bm3, bh, hit;
+    if (short_ram() && !pf) {
+        short_range(false, load, &bsmc[0], &bm2);
+        bh = cn; E(0);
+        ew = cn;
+        short_range(true, load, &bsmc[1], &bm3);
+        hit = cn;
+        if (!load && rm_ok) {
+            emit_mark(0, 11);
+            E(0xE08B1001);                   // add r1, r11, r1
+            E(0xE2411001);                   // sub r1, r1, #1
+            E(0xE7C0C421);                   // strb r12, [r0, r1, lsr #8]
+        }
+    } else {
+        if (!load) {                        // v152b (review E5): the running block's code, also through a RAM mirror
+            E(0xE3CBB8FF);                  // bic r11, r11, #0xFF0000
+            E(0xE3CBBC80);                  // bic r11, r11, #0x8000
+            bsmc[0] = emit_rsmc_chk();
+        }
+        E(0xE1A0088B);                      // mov r0, r11, lsl #17
+        E(0xE1A008A0);                      // mov r0, r0, lsr #17
+        E(0xE59E1000);                      // ldr r1, [lr]
+        E(0xE0800001);                      // add r0, r0, r1
+        E(0xE3500902);                      // cmp r0, #0x8000
+        bm2 = cn; E(0);                 // bhi miss1
+        E(0xE1A00121);                      // mov r0, r1, lsr #2       (words: 1 cycle each)
+        u32 biwt = cn; E(0);                // b timing
+        u32 ewt = cn;
+        E(0xE1A00121);                      // mov r0, r1, lsr #2
+        E(0xE0800080);                      // add r0, r0, r0, lsl #1   (x3)
+        E(0xE1A00080);                      // mov r0, r0, lsl #1       (x6: EWRAM 32-bit)
+        u32 tim = cn;
+        if (load) E(0xE2800001);            // add r0, r0, #1
+        E(0xE08AA800);                      // add r10, r10, r0, lsl #16
+        if (pf) {                           // Game Pak code with prefetch: credit += cost (capped)
+            E(0xE5DC1000 | OFF_PFC);        // ldrb r1, [r12, #pf_c]
+            E(0xE0800001);                  // add r0, r0, r1
+            E(0xE3500000 | tg->pf_cap0);    // cmp r0, #cap
+            E(0x83A00000 | tg->pf_cap0);    // movhi r0, #cap
+            E(0xE5CC0000 | OFF_PFC);        // strb r0, [r12, #pf_c]
+        }
+        E(0xE1A00C2B);                      // mov r0, r11, lsr #24
+        E(0xE3500003);                      // cmp r0, #3
+        u32 btoew = cn; E(0);               // bne ew base
+        ldr_g(0, OFF_IWRAM);
+        E(0xE1A0B88B);                      // mov r11, r11, lsl #17
+        E(0xE080B8AB);                      // add r11, r0, r11, lsr #17
+        bh = cn; E(0);                  // b hit
+        ew = cn;
+        if (!load) {
+            E(0xE3CBB8FC);                  // bic r11, r11, #0xFC0000
+            bsmc[1] = emit_rsmc_chk();
+        }
+        E(0xE1A0070B);                      // mov r0, r11, lsl #14
+        E(0xE1A00720);                      // mov r0, r0, lsr #14
+        E(0xE59E1000);                      // ldr r1, [lr]
+        E(0xE0800001);                      // add r0, r0, r1
+        E(0xE3500701);                      // cmp r0, #0x40000
+        bm3 = cn; E(0);                 // bhi miss1
+        u32 bewt = cn; E(0);                // b ew timing
+        u32 ewbase = cn;
+        ldr_g(0, OFF_EWRAM);
+        E(0xE1A0B70B);                      // mov r11, r11, lsl #14
+        E(0xE080B72B);                      // add r11, r0, r11, lsr #14
+        hit = cn;
+        if (!load && rm_ok) {               // written-page marks: first and last byte of the range
+            emit_mark(0, 11);
+            E(0xE59E1000);                  // ldr r1, [lr]   (bytes)
+            E(0xE08B1001);                  // add r1, r11, r1
+            E(0xE2411001);                  // sub r1, r1, #1
+            emit_mark(0, 1);
+        }
+        cb[biwt] = b_word(0xE, biwt, tim);
+        cb[bewt] = b_word(0xE, bewt, ewt);
+        cb[btoew] = b_word(0x1, btoew, ewbase);
     }
-    E(0xE1A0088B);                      // mov r0, r11, lsl #17
-    E(0xE1A008A0);                      // mov r0, r0, lsr #17
-    E(0xE59E1000);                      // ldr r1, [lr]
-    E(0xE0800001);                      // add r0, r0, r1
-    E(0xE3500902);                      // cmp r0, #0x8000
-    u32 bm2 = cn; E(0);                 // bhi miss1
-    E(0xE1A00121);                      // mov r0, r1, lsr #2       (words: 1 cycle each)
-    u32 biwt = cn; E(0);                // b timing
-    u32 ewt = cn;
-    E(0xE1A00121);                      // mov r0, r1, lsr #2
-    E(0xE0800080);                      // add r0, r0, r0, lsl #1   (x3)
-    E(0xE1A00080);                      // mov r0, r0, lsl #1       (x6: EWRAM 32-bit)
-    u32 tim = cn;
-    if (load) E(0xE2800001);            // add r0, r0, #1
-    E(0xE08AA800);                      // add r10, r10, r0, lsl #16
-    if (pf) {                           // Game Pak code with prefetch: credit += cost (capped)
-        E(0xE5DC1000 | OFF_PFC);        // ldrb r1, [r12, #pf_c]
-        E(0xE0800001);                  // add r0, r0, r1
-        E(0xE3500000 | tg->pf_cap0);    // cmp r0, #cap
-        E(0x83A00000 | tg->pf_cap0);    // movhi r0, #cap
-        E(0xE5CC0000 | OFF_PFC);        // strb r0, [r12, #pf_c]
-    }
-    E(0xE1A00C2B);                      // mov r0, r11, lsr #24
-    E(0xE3500003);                      // cmp r0, #3
-    u32 btoew = cn; E(0);               // bne ew base
-    ldr_g(0, OFF_IWRAM);
-    E(0xE1A0B88B);                      // mov r11, r11, lsl #17
-    E(0xE080B8AB);                      // add r11, r0, r11, lsr #17
-    u32 bh = cn; E(0);                  // b hit
-    u32 ew = cn;
-    if (!load) {
-        E(0xE3CBB8FC);                  // bic r11, r11, #0xFC0000
-        bsmc[1] = emit_rsmc_chk();
-    }
-    E(0xE1A0070B);                      // mov r0, r11, lsl #14
-    E(0xE1A00720);                      // mov r0, r0, lsr #14
-    E(0xE59E1000);                      // ldr r1, [lr]
-    E(0xE0800001);                      // add r0, r0, r1
-    E(0xE3500701);                      // cmp r0, #0x40000
-    u32 bm3 = cn; E(0);                 // bhi miss1
-    u32 bewt = cn; E(0);                // b ew timing
-    u32 ewbase = cn;
-    ldr_g(0, OFF_EWRAM);
-    E(0xE1A0B70B);                      // mov r11, r11, lsl #14
-    E(0xE080B72B);                      // add r11, r0, r11, lsr #14
-    u32 hit = cn;
-    if (!load && rm_ok) {               // written-page marks: first and last byte of the range
-        emit_mark(0, 11);
-        E(0xE59E1000);                  // ldr r1, [lr]   (bytes)
-        E(0xE08B1001);                  // add r1, r11, r1
-        E(0xE2411001);                  // sub r1, r1, #1
-        emit_mark(0, 1);
-    }
-    cb[biwt] = b_word(0xE, biwt, tim);
-    cb[bewt] = b_word(0xE, bewt, ewt);
-    cb[btoew] = b_word(0x1, btoew, ewbase);
 #ifdef ODSI_DEV
     if (!load && xv_journal) {          // XLVERIFY: journal every stored word
         E(0xE59C0000 | OFF_XVJ);        // ldr r0, [r12, #xvj_ptr]
@@ -3321,8 +3369,14 @@ static bool emit_multi(const rec_t *rc)
         E(0xE1A0B88B);                                           // mov r11, r11, lsl #17
         E(0xE08EB8AB);                                           // add r11, lr, r11, lsr #17
         E(0xE28AA800 | (bytes / 4 + (load ? 1 : 0)));            // add r10, r10, #D << 16 (IWRAM: 1 per word)
-        if (!load) {
-            u32 lit = (u32)(uintptr_t)gba_rdirty - (u32)(uintptr_t)tg - ((u32)(uintptr_t)tg->ewram >> 8);
+        if (!load && short_ram()) {
+            ldr_const(0xE, 14, mark_base());
+            E(0xE7CEC42B);                                    // strb r12, [lr, r11, lsr #8]
+            E(0xE28BB000 | (bytes - 1));
+            E(0xE7CEC42B);
+            E(0xE24BB000 | (bytes - 1));
+        } else if (!load) {
+            u32 lit = mark_base();
             ldr_const(0xE, 14, lit);
             E(0xE08EE42B);                                       // add lr, lr, r11, lsr #8
             E(0xE7CCC00E);                                       // strb r12, [r12, lr]     (first byte's page)

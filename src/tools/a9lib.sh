@@ -9,14 +9,14 @@
 #   EXTRA="LINE;LINE": more autorun lines (e.g. DEV knobs). JOBS: parallel runs (default: a fifth of the cores, nice 10: the Mac stays usable).
 #   Exit status: 0 only if every job has one row, stop=frame_limit, CRC = reference, no fatal/hazard
 #   (and, for the default list, all 59 rows: review T1).
-#   SIMARGS: a9sim options (-prof). Output logs/work.tsv: ROM, ARM9 instructions in the probe run, est (instructions + cache fill cycles).
+#   SIMARGS: a9sim options (-prof). A9SIM_BIN: another a9sim binary. Output logs/work.tsv: ROM, ARM9 instructions in the probe run, est (instructions + cache fill cycles).
 # Needs the states of fastbench.sh's step 1 (run it once per list: it builds them on the Mac).
 set -u
 cd "$(dirname "$0")/../.."
 ELF=$1; LIST=${2:-device_logs/library/prof_list.txt}
 ST=${A9ST:-device_logs/states/play}   # A9ST: another states folder (new refs after a model change)
-SIM=src/tools/a9sim/a9sim
-[ -x $SIM ] && [ $SIM -nt src/tools/a9sim/a9sim.c ] && [ $SIM -nt src/tools/a9sim/cpu.c ] || src/tools/a9sim/build.sh || exit 1
+SIM=${A9SIM_BIN:-src/tools/a9sim/a9sim}   # A9SIM_BIN: another a9sim build (T15 build tests; no rebuild check)
+[ -n "${A9SIM_BIN:-}" ] || { [ -x $SIM ] && [ $SIM -nt src/tools/a9sim/a9sim.c ] && [ $SIM -nt src/tools/a9sim/cpu.c ]; } || src/tools/a9sim/build.sh || exit 1
 W=$(mktemp -d "${TMPDIR:-/tmp}/a9lib.XXXXXX") || exit 1
 python3 - "$LIST" "$ST" "$W" <<'P' || exit 1
 import sys, os, hashlib

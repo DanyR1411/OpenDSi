@@ -645,6 +645,53 @@ static void h_probe(void) { probe_seen = true; probes++; probe_ret = C.r[14] & ~
     if (probes == 1) { memset(rfill, 0, sizeof(rfill)); memset(rins, 0, sizeof(rins)); memset(il_fills, 0, sizeof(il_fills)); memset(il_words, 0, sizeof(il_words)); if (fill_ram) { memset(fill_ram, 0, 0x80000 * 4); memset(fill_nw, 0, 0x8000 * 4); } } }    // pass-through
 // -prof: instructions per 4-byte code address while a probe runs (ITCM, main RAM 4 MB, NWRAM 1 MB)
 static u32 *prof_itcm, *prof_ram, *prof_nw; static bool prof_on;
+// A9SIM_BLOCKS=1 (with -profc): translated-code est by guest block. At each frame of the window the
+// translator's live block table (atab, release layout: 32 bytes) is read raw (no cache model, no est
+// change); each block's host words get its key. ARM RAM blocks: words of the link epilogue (register
+// stores up to 'ldr pc, [lr]') and of the linked entry's register loads are marked (T18).
+static u32 *bk_itcm, *bk_ram, *bk_nw; static u8 *bt_itcm, *bt_ram, *bt_nw; static bool blocks_on;
+static u32 bk_sh[8192][3];
+static u32 rr32(u32 a) { u8 *h = host(a, false); return h ? (u32)h[0] | h[1] << 8 | h[2] << 16 | (u32)h[3] << 24 : 0; }
+static u32 *bk_slot(u32 a, u8 **t)
+{
+    if ((a >> 24) == 1) { *t = &bt_itcm[(a & 0x7FFF) >> 1]; return &bk_itcm[(a & 0x7FFF) >> 1]; }
+    if ((a >> 24) == 2) { *t = &bt_ram[(a & 0xFFFFFF) >> 1]; return &bk_ram[(a & 0xFFFFFF) >> 1]; }
+    if ((a >> 20) == 0x037) { *t = &bt_nw[(a & 0xFFFFF) >> 1]; return &bk_nw[(a & 0xFFFFF) >> 1]; }
+    return NULL;
+}
+static void bk_mark(u32 a, u32 key, u8 kind) { u8 *t; u32 *k = bk_slot(a, &t); if (k) { k[0] = k[1] = key; t[0] = t[1] = kind; } }
+static bool epi_word(u32 w)
+{
+    return (w & 0xFFFF0000) == 0xE58C0000 || w == 0xE10F0000 || w == 0xE38E0001 || (w & 0xFFFF0000) == 0xE88C0000 ||
+           (w & 0xFFFF0000) == 0xE88E0000 || (w & 0xFFFFF000) == 0xE28CE000;
+}
+static bool ent_word(u32 w) { return (w & 0xFFFF0000) == 0xE59C0000 || (w & 0xFFFF0000) == 0xE89C0000 || (w & 0xFFFF0000) == 0xE89E0000 || (w & 0xFFFFF000) == 0xE28CE000; }
+static void blocks_snap(void)
+{
+    u32 ap = sym_addr("atab"), at = ap ? rr32(ap) : 0;
+    if (!at) return;
+    for (u32 i = 0; i < 8192; i++) {
+        u32 e = at + 32 * i, key = rr32(e), code = rr32(e + 4), lent = rr32(e + 24), nw = rr32(e + 28) >> 16;
+        if (!key || !code || !nw) continue;
+        if (bk_sh[i][0] == key && bk_sh[i][1] == code && bk_sh[i][2] == lent) continue;
+        bk_sh[i][0] = key; bk_sh[i][1] = code; bk_sh[i][2] = lent;
+        u32 lo = (lent && lent < code) ? lent : code, hi = lo + 4 * (nw < 16384 ? nw : 16384);
+        for (u32 a = lo; a < hi; a += 4) bk_mark(a, key, 0);
+        if ((key & 1) || (key >> 24) < 2 || (key >> 24) > 3) continue;   // ARM RAM blocks: link epilogue and linked-entry loads
+        for (u32 a = lo; a < hi; a += 4) {
+            if (rr32(a) != 0xE59EF000) continue;                         // ldr pc, [lr]: through the slot
+            bk_mark(a, key, 1);
+            for (u32 b = a - 4, n = 0; b >= lo && n < 32 && epi_word(rr32(b)); b -= 4, n++) bk_mark(b, key, 1);
+        }
+        if (lent) for (u32 a = lent, n = 0; a < hi && n < 64; a += 4, n++) {
+            if (rr32(a) != 0xE128F00E) continue;                         // msr cpsr_f, lr (flags), then the register loads
+            if ((rr32(a - 4) & 0xFFFFF000) == 0xE59CE000) bk_mark(a - 4, key, 2);
+            bk_mark(a, key, 2);
+            for (u32 b = a + 4, m = 0; b < hi && m < 32 && ent_word(rr32(b)); b += 4, m++) bk_mark(b, key, 2);
+            break;
+        }
+    }
+}
 static u64 prof_other;
 static u32 cnt_lr[64]; static u64 cnt_n[64]; static int ncnt; static u64 cnt_total, cnt_in_probe;
 static void h_count(void)                         // -count sym: calls and callers (pass-through)
@@ -663,6 +710,7 @@ static void h_present(void)
 {
     if (!win_from || !probe_ret) return;
     fp_frame++; if (probe_ret) fp_frames++;
+    if (blocks_on && win_set) blocks_snap();
     if (++win_calls != win_from) return;
     win_set = true; probe_i0 = C.icount;
     for (int i = 0; i < 3; i++) { pm0[i] = miss_ic[i]; pm0[3 + i] = miss_dc[i]; }
@@ -795,6 +843,8 @@ int main(int argc, char **argv)
     }
     if (count_sym) { u32 a = sym_addr(count_sym); if (!a) { fprintf(stderr, "a9sim: no symbol %s\n", count_sym); return 1; } hle_add(a, &count_hle); }
     if (prof_on) { prof_itcm = calloc(0x4000, 4); prof_ram = calloc(0x800000, 4); prof_nw = calloc(0x80000, 4); }
+    if (prof_on && getenv("A9SIM_BLOCKS")) { blocks_on = true; bk_itcm = calloc(0x4000, 4); bk_ram = calloc(0x800000, 4); bk_nw = calloc(0x80000, 4);
+        bt_itcm = calloc(0x4000, 1); bt_ram = calloc(0x800000, 1); bt_nw = calloc(0x80000, 1); }
     { u32 ne = sym_addr("__nwfree"); if (!ne) ne = sym_addr("__nwram_end"); if (ne) tier0 = (ne + 0xFFF) & ~0xFFFu; }   // v150g: __nwfree      // xlate.c: tier_base = __nwram_end rounded up to 4 KB
     if (getenv("A9SIM_TIERDUMP")) tw_cnt = calloc(1u << 18, 4);
     reg_heap0 = sym_addr("__twl_end__"); if (!reg_heap0) reg_heap0 = 0x02100000;
@@ -921,6 +971,45 @@ int main(int argc, char **argv)
             if (end) { syms[nsyms + extra].addr = end; syms[nsyms + extra].size = 0; syms[nsyms + extra].name = strdup("[itcm blocks]"); extra++; }
             nsyms += extra;
             qsort(syms, (size_t)nsyms, sizeof(sym_t), sym_cmp);
+        }
+    }
+    if (blocks_on) {   // A9SIM_BLOCKS: translated est by guest state and region, ARM link overhead (T18)
+        blocks_snap();
+        u32 heap0 = sym_addr("__twl_end__"); if (!heap0) heap0 = 0x02100000;
+        u32 ib = sym_addr("itcm_base"), ie = sym_addr("itcm_stub_end");
+        u32 iend = ib && ie ? rr32(ib) + 4 * rr32(ie) : 0x01008000;
+        u64 grp[2][4] = { { 0 } }, unm = 0, epi = 0, ent = 0, xl = 0, all = 0;
+        typedef struct { u32 k; u64 c; } bc_t; static bc_t top[8192]; int nt = 0;
+        for (int reg = 0; reg < 3; reg++) {
+            u32 *a = reg == 0 ? prof_itcm : reg == 1 ? prof_ram : prof_nw, *km = reg == 0 ? bk_itcm : reg == 1 ? bk_ram : bk_nw;
+            u8 *tm = reg == 0 ? bt_itcm : reg == 1 ? bt_ram : bt_nw;
+            u32 n = reg == 0 ? 0x4000 : reg == 1 ? 0x800000 : 0x80000, base = reg == 0 ? 0x01000000 : reg == 1 ? 0x02000000 : 0x03700000;
+            for (u32 i = 0; i < n; i++) {
+                if (!a[i]) continue;
+                all += a[i];
+                u32 ad = base + 2 * i;
+                bool xlr = reg == 0 ? ad >= iend : reg == 1 ? ad >= heap0 : ad >= tier0;
+                if (!xlr) continue;
+                xl += a[i];
+                u32 k = km[i];
+                if (!k) { unm += a[i]; continue; }
+                u32 r = k >> 24, g = r == 2 ? 1 : r == 3 ? 2 : r >= 8 ? 0 : 3;
+                grp[k & 1][g] += a[i];
+                if (tm[i] == 1) epi += a[i]; else if (tm[i] == 2) ent += a[i];
+                int j = 0; while (j < nt && top[j].k != k) j++;
+                if (j == nt && nt < 8192) { top[nt].k = k; top[nt].c = 0; nt++; }
+                if (j < nt) top[j].c += a[i];
+            }
+        }
+        double T = all ? (double)all : 1;
+        fprintf(stderr, "A9SIM_BLOCKS total=%llu xl=%llu (%.2f%%) unmapped=%llu (%.2f%%)\n", (unsigned long long)all, (unsigned long long)xl, 100 * xl / T, (unsigned long long)unm, 100 * unm / T);
+        fprintf(stderr, "A9SIM_BLOCKS thumb rom=%.2f%% ewram=%.2f%% iwram=%.2f%% | arm rom=%.2f%% ewram=%.2f%% iwram=%.2f%%\n",
+                100 * grp[1][0] / T, 100 * grp[1][1] / T, 100 * grp[1][2] / T, 100 * grp[0][0] / T, 100 * grp[0][1] / T, 100 * grp[0][2] / T);
+        fprintf(stderr, "A9SIM_BLOCKS arm_link epilogue=%llu (%.2f%%) entry_loads=%llu (%.2f%%)\n", (unsigned long long)epi, 100 * epi / T, (unsigned long long)ent, 100 * ent / T);
+        for (int r = 0; r < 12 && r < nt; r++) {
+            int b = r; for (int j = r + 1; j < nt; j++) if (top[j].c > top[b].c) b = j;
+            bc_t t = top[r]; top[r] = top[b]; top[b] = t;
+            fprintf(stderr, "A9SIM_BLOCKS top %08x %.2f%%\n", top[r].k, 100 * top[r].c / T);
         }
     }
     if (prof_on) {   // per symbol; code without a symbol (translated code: arena on the heap, NWRAM tier) by area

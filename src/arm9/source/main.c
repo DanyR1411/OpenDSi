@@ -16,6 +16,7 @@
 #include "../../gbacore/gba.h"
 #include "nds_loader.h"
 #include "net.h"
+#include "ui.h"
 #include "telemetry.h"
 
 #define MAX_ENTRIES 512
@@ -1354,6 +1355,26 @@ static void settings_menu(void)
     }
 }
 
+// Home screen (ui.c) until a choice opens the file list (console UI).
+static void tools_menu(void);
+static void go_home(bool intro)
+{
+    for (;;) {
+        int c = ui_home(intro);
+        intro = false;
+        video_init();
+        if (c == UI_SETTINGS) { settings_menu(); continue; }
+        if (c == UI_TOOLS) { tools_menu(); continue; }
+        const char *d = c == UI_NDS ? "/roms/nds" : c == UI_GBA ? "/roms/gba" : "/";
+        struct stat st;
+        if (stat(d, &st) != 0) d = (c != UI_SD && stat("/roms", &st) == 0) ? "/roms" : "/";
+        snprintf(cwd, sizeof(cwd), "%s", d);
+        read_dir();
+        redraw();
+        return;
+    }
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -1411,7 +1432,9 @@ int main(int argc, char **argv)
     read_dir();
     keysSetRepeat(20, 4);
     crash_stage = "menu";
-    redraw();                       // menu visible before the Wi-Fi init
+    struct stat ast;
+    bool has_auto = sd && stat(ODSI_DIR "/autorun.txt", &ast) == 0;
+    if (has_auto) redraw();         // test benches: the list (the home screen waits for keys)
     uint32_t menu_ms = tm_ms();
 
     net_start(net_run_request);
@@ -1422,8 +1445,7 @@ int main(int argc, char **argv)
     // Autorun only if a command file exists. Measured on DSi (2026-11-25):
     // long SD reads during the Wi-Fi join at boot froze ARM7, so wait for
     // the join to end first (max 60 s). Without the file: no wait.
-    struct stat ast;
-    if (sd && stat(ODSI_DIR "/autorun.txt", &ast) == 0) {
+    if (has_auto) {
         uint32_t t = tm_ms();
         // Up to 60 s, through join retries (a join that stalls after a reboot
         // is retried after 12 s; the run turns the radio off, so wait here).
@@ -1437,6 +1459,7 @@ int main(int argc, char **argv)
         autorun();
         redraw();
     }
+    if (!has_auto) go_home(true);
     uint32_t last_top = 0;
     while (1) {
         cothread_yield_irq(IRQ_VBLANK);   // lets the Wi-Fi thread run
@@ -1488,6 +1511,10 @@ int main(int argc, char **argv)
         }
         if (k & KEY_START) {
             settings_menu();
+            dirty = true;
+        }
+        if (k & KEY_SELECT) {          // back to the home screen
+            go_home(false);
             dirty = true;
         }
         if (dirty) {

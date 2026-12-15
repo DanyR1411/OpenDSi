@@ -130,6 +130,19 @@ static void odsi_fifo_cmd(u32 value)
                               SOUND_VOL(m->snd_vol[ch]) | SOUND_PAN(m->snd_pan[ch]);
         break;
     }
+    case ODSI_CMD_JINGLE: {                        // UI jingle: one 8-bit PCM sample, once
+        odsi_mbox_t *m = ODSI_MBOX;
+        if (!sound_on) { enableSound(); sound_on = true; }
+        master_volume();
+        SCHANNEL_CR(0) = 0;
+        SCHANNEL_SOURCE(0) = m->snd_src[0];
+        SCHANNEL_TIMER(0) = (u16)m->snd_timer;
+        SCHANNEL_REPEAT_POINT(0) = 0;
+        SCHANNEL_LENGTH(0) = m->snd_words;
+        SCHANNEL_CR(0) = SCHANNEL_ENABLE | SOUND_ONE_SHOT | SOUND_FORMAT_8BIT |
+                         SOUND_VOL(m->snd_vol[0]) | SOUND_PAN(m->snd_pan[0]);
+        break;
+    }
     case ODSI_CMD_SND_RATE:                        // playback speed follows the game speed
         SCHANNEL_TIMER(0) = (u16)ODSI_MBOX->snd_timer;
         SCHANNEL_TIMER(1) = (u16)ODSI_MBOX->snd_timer;

@@ -15,6 +15,7 @@
 #define ODSI_CMD_SND_STOP   0x05  // ARM7 stops them
 #define ODSI_CMD_SND_RATE   0x06  // ARM7 sets both channel timers to mailbox snd_timer
 #define ODSI_CMD_PSG        0x07  // ARM7 applies the GBA PSG channel settings (mailbox psg_*)
+#define ODSI_CMD_JINGLE     0x08  // ARM7 plays mailbox snd_src[0] once on channel 0 (UI boot jingle)
 
 // Mailbox in main RAM. ARM7 has no cache. ARM9 must flush the range.
 // DSi mode (16 MB): below DTCM (0x02FF4000). libnds lets the heap grow up to

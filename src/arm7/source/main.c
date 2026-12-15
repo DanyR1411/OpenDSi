@@ -23,6 +23,7 @@ static volatile bool exit_loop = false;
 static volatile bool boot_request = false;
 static volatile bool crash_request = false;
 static volatile bool wd7_reboot = false;
+static volatile bool hw_get, hw_set;     // DSi volume / backlight (I2C in the main loop)
 
 static void power_button_cb(void)
 {
@@ -143,6 +144,8 @@ static void odsi_fifo_cmd(u32 value)
                          SOUND_VOL(m->snd_vol[0]) | SOUND_PAN(m->snd_pan[0]);
         break;
     }
+    case ODSI_CMD_HW_GET: hw_get = true; break;
+    case ODSI_CMD_HW_SET: hw_set = true; break;
     case ODSI_CMD_SND_RATE:                        // playback speed follows the game speed
         SCHANNEL_TIMER(0) = (u16)ODSI_MBOX->snd_timer;
         SCHANNEL_TIMER(1) = (u16)ODSI_MBOX->snd_timer;
@@ -254,6 +257,18 @@ int main(void)
             do_boot_handoff();
         if (wd7_reboot)
             systemReboot();             // ARM7: I2C reset (DSi) / power control
+        if ((hw_set || hw_get) && isDSiMode()) {
+            odsi_mbox_t *m = ODSI_MBOX;
+            if (hw_set) {
+                hw_set = false;
+                i2cWriteRegister(I2C_PM, I2CREGPM_VOL, m->hw.vol > 31 ? 31 : m->hw.vol);
+                i2cWriteRegister(I2C_PM, I2CREGPM_BACKLIGHT, m->hw.bright > 4 ? 4 : m->hw.bright);
+            }
+            hw_get = false;
+            m->hw.vol = i2cReadRegister(I2C_PM, I2CREGPM_VOL);
+            m->hw.bright = i2cReadRegister(I2C_PM, I2CREGPM_BACKLIGHT);
+            m->hw.valid = 1;
+        }
         if (crash_request) {
             crash_request = false;
             // Execute an undefined ARM instruction to test the handler.

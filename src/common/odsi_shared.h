@@ -16,6 +16,8 @@
 #define ODSI_CMD_SND_RATE   0x06  // ARM7 sets both channel timers to mailbox snd_timer
 #define ODSI_CMD_PSG        0x07  // ARM7 applies the GBA PSG channel settings (mailbox psg_*)
 #define ODSI_CMD_JINGLE     0x08  // ARM7 plays mailbox snd_src[0] once on channel 0 (UI boot jingle)
+#define ODSI_CMD_HW_GET     0x09  // DSi: ARM7 reads volume / backlight (I2C) into mailbox hw, sets hw.valid
+#define ODSI_CMD_HW_SET     0x0A  // DSi: ARM7 writes mailbox hw.vol (0-31) / hw.bright (0-4) over I2C
 
 // Mailbox in main RAM. ARM7 has no cache. ARM9 must flush the range.
 // DSi mode (16 MB): below DTCM (0x02FF4000). libnds lets the heap grow up to
@@ -98,6 +100,8 @@ typedef struct {
     // a flush of a line shared with words the ARM7 writes would undo those).
     struct { uint8_t on, restart, duty, vol, pan, pad; uint16_t timer; } psg[4] __attribute__((aligned(32)));
     uint32_t psg_wave_src, psg_noise_src[2];   // PCM8: 32 samples; 15-bit and 7-bit noise
+    // DSi volume (0-31) and backlight (0-4) of the power management chip (own cache line).
+    struct { volatile uint8_t vol, bright, valid, pad; } hw __attribute__((aligned(32)));
 } odsi_mbox_t;
 // (checked on both CPUs: the mailbox must end before the ARM7 marker line)
 _Static_assert(sizeof(odsi_mbox_t) <= ODSI_A7DIAG_OFFSET, "mailbox size");

@@ -1327,17 +1327,60 @@ static void volume_load(void)
 
 // Settings: the volume only (volume.cfg). Fast mode was removed (2026-12-13):
 // OpenDSi runs the GBA exactly; an old settings.cfg "fast=" line is ignored.
+// DSi volume (0-31) and backlight (0-4): the ARM7 talks to the power chip (I2C).
+// Saved in /OpenDSi/dsihw.cfg ("vol bright") and applied again at boot.
+static bool dsihw_get(int *vol, int *bright)
+{
+    if (!isDSiMode()) return false;
+    odsi_mbox_t *m = ODSI_MBOX;
+    m->hw.valid = 0;
+    DC_FlushRange((void *)&m->hw, 32);
+    fifoSendValue32(ODSI_FIFO, ODSI_CMD_HW_GET);
+    for (int i = 0; i < 30; i++) {                       // the ARM7 answers in its next frame
+        swiWaitForVBlank();
+        DC_InvalidateRange((void *)&m->hw, 32);
+        if (m->hw.valid) { *vol = m->hw.vol & 31; *bright = m->hw.bright > 4 ? 4 : m->hw.bright; return true; }
+    }
+    return false;
+}
+static void dsihw_set(int vol, int bright, bool save)
+{
+    if (!isDSiMode()) return;
+    odsi_mbox_t *m = ODSI_MBOX;
+    m->hw.vol = (u8)vol; m->hw.bright = (u8)bright; m->hw.valid = 0;
+    DC_FlushRange((void *)&m->hw, 32);
+    fifoSendValue32(ODSI_FIFO, ODSI_CMD_HW_SET);
+    if (save) {
+        FILE *f = fopen(ODSI_DIR "/dsihw.cfg", "w");
+        if (f) { fprintf(f, "%d %d\n", vol, bright); fclose(f); }
+    }
+}
+static void dsihw_boot(void)
+{
+    FILE *f = isDSiMode() ? fopen(ODSI_DIR "/dsihw.cfg", "r") : NULL;
+    if (!f) return;
+    int v, b;
+    if (fscanf(f, "%d %d", &v, &b) == 2 && v >= 0 && v <= 31 && b >= 0 && b <= 4) dsihw_set(v, b, false);
+    fclose(f);
+}
+
 static void settings_menu(void)
 {
     extern u32 gbaa_volume_pct;
     int sel = 0;
-    const int n = 2;
+    int hv = 0, hb = 0;
+    bool hw = dsihw_get(&hv, &hb);
+    const int n = hw ? 4 : 2, close_i = n - 1;
     while (1) {
         consoleSelect(&bot);
         consoleClear();
         printf("Settings\n\n");
-        printf("%c Volume: %lu %%\n", sel == 0 ? '>' : ' ', (unsigned long)gbaa_volume_pct);
-        printf("%c Close\n\n", sel == 1 ? '>' : ' ');
+        printf("%c Game volume: %lu %%\n", sel == 0 ? '>' : ' ', (unsigned long)gbaa_volume_pct);
+        if (hw) {
+            printf("%c DSi volume:  %d / 31\n", sel == 1 ? '>' : ' ', hv);
+            printf("%c Brightness:  %d / 5\n", sel == 2 ? '>' : ' ', hb + 1);
+        }
+        printf("%c Close\n\n", sel == close_i ? '>' : ' ');
         printf("A/LEFT/RIGHT: change  B: close\n");
         cothread_yield_irq(IRQ_VBLANK);
         scanKeys();
@@ -1346,7 +1389,13 @@ static void settings_menu(void)
         int k = keysDownRepeat();
         if (k & KEY_UP) sel = (sel + n - 1) % n;
         if (k & KEY_DOWN) sel = (sel + 1) % n;
-        if (k & KEY_B || ((k & KEY_A) && sel == 1)) return;
+        if (k & KEY_B || ((k & KEY_A) && sel == close_i)) return;
+        if (hw && (sel == 1 || sel == 2) && (k & (KEY_LEFT | KEY_RIGHT | KEY_A))) {
+            int d = (k & KEY_LEFT) ? -1 : 1;
+            if (sel == 1) { hv += d * (hv + d > 31 || hv + d < 0 ? 0 : 1); }
+            else { hb = (k & KEY_A) ? (hb + 1) % 5 : hb + d < 0 ? 0 : hb + d > 4 ? 4 : hb + d; }
+            dsihw_set(hv, hb, true);
+        }
         if (sel == 0 && (k & (KEY_LEFT | KEY_RIGHT))) {
             u32 v = gbaa_volume_pct;
             v = (k & KEY_RIGHT) ? (v >= 90 ? 100 : v + 10) : (v <= 10 ? 0 : v - 10);
@@ -1432,6 +1481,7 @@ int main(int argc, char **argv)
     read_dir();
     keysSetRepeat(20, 4);
     crash_stage = "menu";
+    dsihw_boot();                   // DSi volume / brightness from dsihw.cfg
     struct stat ast;
     bool has_auto = sd && stat(ODSI_DIR "/autorun.txt", &ast) == 0;
     if (has_auto) redraw();         // test benches: the list (the home screen waits for keys)

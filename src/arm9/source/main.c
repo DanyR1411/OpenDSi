@@ -1364,64 +1364,58 @@ static void dsihw_boot(void)
     fclose(f);
 }
 
-static void settings_menu(void)
+// Settings in the UI (ui.c): game volume, and on DSi the console volume and backlight.
+static int set_gv, set_hv, set_hb;
+static void set_gv_apply(int v) { volume_set((u32)v, true); }
+static void set_hw_apply(int v) { (void)v; dsihw_set(set_hv, set_hb - 1, true); }
+static int settings_ui(void)
 {
     extern u32 gbaa_volume_pct;
-    int sel = 0;
-    int hv = 0, hb = 0;
-    bool hw = dsihw_get(&hv, &hb);
-    const int n = hw ? 4 : 2, close_i = n - 1;
-    while (1) {
-        consoleSelect(&bot);
-        consoleClear();
-        printf("Settings\n\n");
-        printf("%c Game volume: %lu %%\n", sel == 0 ? '>' : ' ', (unsigned long)gbaa_volume_pct);
-        if (hw) {
-            printf("%c DSi volume:  %d / 31\n", sel == 1 ? '>' : ' ', hv);
-            printf("%c Brightness:  %d / 5\n", sel == 2 ? '>' : ' ', hb + 1);
-        }
-        printf("%c Close\n\n", sel == close_i ? '>' : ' ');
-        printf("A/LEFT/RIGHT: change  B: close\n");
-        cothread_yield_irq(IRQ_VBLANK);
-        scanKeys();
-        net_poll();
-        crash_poll();
-        int k = keysDownRepeat();
-        if (k & KEY_UP) sel = (sel + n - 1) % n;
-        if (k & KEY_DOWN) sel = (sel + 1) % n;
-        if (k & KEY_B || ((k & KEY_A) && sel == close_i)) return;
-        if (hw && (sel == 1 || sel == 2) && (k & (KEY_LEFT | KEY_RIGHT | KEY_A))) {
-            int d = (k & KEY_LEFT) ? -1 : 1;
-            if (sel == 1) { hv += d * (hv + d > 31 || hv + d < 0 ? 0 : 1); }
-            else { hb = (k & KEY_A) ? (hb + 1) % 5 : hb + d < 0 ? 0 : hb + d > 4 ? 4 : hb + d; }
-            dsihw_set(hv, hb, true);
-        }
-        if (sel == 0 && (k & (KEY_LEFT | KEY_RIGHT))) {
-            u32 v = gbaa_volume_pct;
-            v = (k & KEY_RIGHT) ? (v >= 90 ? 100 : v + 10) : (v <= 10 ? 0 : v - 10);
-            volume_set(v, true);
-        }
-    }
+    int hb0 = 0;
+    bool hw = dsihw_get(&set_hv, &hb0);
+    set_gv = (int)gbaa_volume_pct; set_hb = hb0 + 1;
+    ui_setting_t it[3] = {
+        { "Game volume", &set_gv, 0, 100, 10, " %", set_gv_apply },
+        { "DSi volume", &set_hv, 0, 31, 1, " / 31", set_hw_apply },
+        { "Brightness", &set_hb, 1, 5, 1, " / 5", set_hw_apply },
+    };
+    return ui_settings(it, hw ? 3 : 1);
 }
 
-// Home screen (ui.c) until a choice opens the file list (console UI).
+// The UI (ui.c): home, browser, settings. Returns only when Wi-Fi has a job (pending_run).
 static void tools_menu(void);
+static bool ui_hook(void) { return pending_run[0] != 0; }
 static void go_home(bool intro)
 {
+    ui_poll_hook = ui_hook;
     for (;;) {
         int c = ui_home(intro);
         intro = false;
-        video_init();
-        if (c == UI_SETTINGS) { settings_menu(); continue; }
-        if (c == UI_TOOLS) { tools_menu(); continue; }
-        const char *d = c == UI_NDS ? "/roms/nds" : c == UI_GBA ? "/roms/gba" : "/";
-        struct stat st;
-        if (stat(d, &st) != 0) d = (c != UI_SD && stat("/roms", &st) == 0) ? "/roms" : "/";
-        snprintf(cwd, sizeof(cwd), "%s", d);
-        read_dir();
-        redraw();
-        return;
+        if (c == UI_POLL) break;
+        if (c == UI_SETTINGS) { if (settings_ui() == UI_POLL) break; continue; }
+        if (c == UI_TOOLS) { video_init(); tools_menu(); continue; }
+        for (;;) {                                   // browser (NDS / GBA / SD card)
+            char p[256];
+            int r = ui_browse(c, p, sizeof(p));
+            if (r == UI_POLL) goto out;
+            if (r == UI_BACK) break;
+            if (r == UI_SETTINGS) { if (settings_ui() == UI_POLL) goto out; continue; }
+            if (r == UI_RUN) {
+                ui_note_played(p);
+                video_init();
+                run_file(p, false);                  // back here only on an error: show it
+                redraw();
+                for (int i = 0; i < 600; i++) {      // up to 10 s, or a key
+                    cothread_yield_irq(IRQ_VBLANK); net_poll(); crash_poll(); scanKeys();
+                    if (keysDown() || pending_run[0]) break;
+                }
+                if (pending_run[0]) goto out;
+            }
+        }
     }
+out:
+    video_init();
+    redraw();
 }
 
 int main(int argc, char **argv)
@@ -1522,6 +1516,7 @@ int main(int argc, char **argv)
             bool examine = false;
             run_file(p, examine);
             redraw();
+            if (!has_auto) go_home(false);
         }
 
         scanKeys();
@@ -1560,7 +1555,8 @@ int main(int argc, char **argv)
             dirty = true;
         }
         if (k & KEY_START) {
-            settings_menu();
+            settings_ui();
+            video_init();
             dirty = true;
         }
         if (k & KEY_SELECT) {          // back to the home screen

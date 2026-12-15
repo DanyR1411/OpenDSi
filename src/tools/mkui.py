@@ -145,6 +145,9 @@ def sdglyph(w, h):
 emit_img('ui_sdg', sdglyph(9, 12))
 
 # ---- font: Nunito (OFL), two sizes, 5-bit alpha glyphs ----
+def sharp(v):
+    v = min(1.0, max(0.0, (v / 255 - 0.18) / 0.64))
+    return int(255 * v ** 0.85)
 def font(name, px, wght):
     f = ImageFont.truetype(A + 'Nunito.ttf', px)
     try: f.set_variation_by_axes([wght])
@@ -158,7 +161,9 @@ def font(name, px, wght):
         im = Image.new('L', (max(w, 1), max(h, 1)), 0)
         ImageDraw.Draw(im).text((-bbx[0], -bbx[1]), c, font=f, fill=255)
         gl.append((len(data), w, h, bbx[0], bbx[1], adv))
-        data += [v * 31 // 255 for v in im.getdata()] if w and h else []
+        # DSi screen ~98 DPI: soft gray edges read as blur. A contrast curve keeps the
+        # antialiasing but makes stems crisp (sizes chosen so x-height / caps are whole pixels).
+        data += [sharp(v) * 31 // 255 for v in im.getdata()] if w and h else []
     out.append('static const u8 %s_d[%d] = {' % (name, max(len(data), 1)))
     for i in range(0, len(data), 40): out.append(','.join(str(v) for v in data[i:i + 40]) + ',')
     out.append('};')
@@ -167,7 +172,19 @@ def font(name, px, wght):
     out.append('};')
     out.append('const ui_font_t %s = { %d, %s_g, %s_d };' % (name, asc + desc, name, name))
     out.append('')
-font('ui_font_s', 12, 700)
+def star(size):
+    n = size * S; im = Image.new('RGBA', (n, n), (0, 0, 0, 0)); d = ImageDraw.Draw(im); c = n / 2
+    pts = [(c + (n * (0.5 if i % 2 == 0 else 0.22)) * math.sin(i * math.pi / 5), c - (n * (0.5 if i % 2 == 0 else 0.22)) * math.cos(i * math.pi / 5) + n * 0.04) for i in range(10)]
+    d.polygon(pts, fill=(246, 190, 40, 255))
+    hl = Image.new('L', (n, n), 0); ImageDraw.Draw(hl).polygon(pts, fill=120)
+    hl.paste(0, (0, int(n * 0.5), n, n))
+    im = Image.alpha_composite(im, Image.merge('RGBA', (Image.new('L', (n, n), 255), Image.new('L', (n, n), 245), Image.new('L', (n, n), 200), hl)))
+    return im.resize((size, size), Image.LANCZOS)
+emit_img('ui_star', star(12))
+emit_img('ui_star_s', star(9))
+font('ui_font_tab', 9, 800)
+font('ui_font_xs', 10, 800)
+font('ui_font_s', 13, 700)
 font('ui_font_m', 15, 700)
 
 # ---- jingle: airy glass chime (rising, fast), a soft whoosh first ----

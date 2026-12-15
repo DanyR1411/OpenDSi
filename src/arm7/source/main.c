@@ -257,6 +257,15 @@ int main(void)
             do_boot_handoff();
         if (wd7_reboot)
             systemReboot();             // ARM7: I2C reset (DSi) / power control
+        if (hw_get && !isDSiMode()) {      // DS: only the battery-low bit (SPI, IRQs off: touch uses SPI too)
+            odsi_mbox_t *m = ODSI_MBOX;
+            hw_get = false;
+            int o = enterCriticalSection();
+            int low = readPowerManagement(PM_BATTERY_REG) & 1;
+            leaveCriticalSection(o);
+            m->hw.batt = (uint8_t)(0x40 | (low ? 1 : 15));
+            m->hw.valid = 1;
+        }
         if ((hw_set || hw_get) && isDSiMode()) {
             odsi_mbox_t *m = ODSI_MBOX;
             if (hw_set) {
@@ -267,6 +276,7 @@ int main(void)
             hw_get = false;
             m->hw.vol = i2cReadRegister(I2C_PM, I2CREGPM_VOL);
             m->hw.bright = i2cReadRegister(I2C_PM, I2CREGPM_BACKLIGHT);
+            m->hw.batt = (uint8_t)(0x40 | (i2cReadRegister(I2C_PM, I2CREGPM_BATTERY) & 0x8F));
             m->hw.valid = 1;
         }
         if (crash_request) {

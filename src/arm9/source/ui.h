@@ -1,8 +1,20 @@
-// OpenDSi home screen (ui.c).
+// OpenDSi UI (ui.c): home screen, game browser, settings.
 #pragma once
 #include <stdbool.h>
 
-enum { UI_NDS = 0, UI_GBA = 1, UI_SD = 2, UI_SETTINGS = 3, UI_TOOLS = 4 };
-// Shows the home screen (intro: the boot animation and jingle first). Returns the choice.
-// The caller restores its own video mode afterwards.
+enum { UI_NDS = 0, UI_GBA = 1, UI_SD = 2, UI_SETTINGS = 3, UI_TOOLS = 4, UI_POLL = 5, UI_RUN = 6, UI_BACK = 7 };
+
+// Called each frame; true: the UI returns UI_POLL (the caller has work, e.g. a remote run).
+extern bool (*ui_poll_hook)(void);
+
+// Home (intro: the boot animation and jingle first). Returns UI_NDS / GBA / SD / SETTINGS / TOOLS / POLL.
 int ui_home(bool intro);
+// Browser for UI_NDS / UI_GBA / UI_SD. UI_RUN: out holds the path. Also UI_BACK, UI_SETTINGS, UI_POLL.
+int ui_browse(int what, char *out, int out_n);
+// A game started: the recent list (3).
+void ui_note_played(const char *path);
+
+typedef struct { const char *label; int *val; int min, max, step; const char *suffix; void (*apply)(int v); } ui_setting_t;
+// Settings rows. Returns UI_BACK or UI_POLL.
+int ui_settings(ui_setting_t *it, int n);
+// The caller restores its own video mode after any of these.

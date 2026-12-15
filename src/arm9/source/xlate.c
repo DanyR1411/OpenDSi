@@ -5500,6 +5500,8 @@ void jita_why_log(void)
 }
 #define XVJ_N 4096
 static u32 xvj_buf[3 * XVJ_N], xvj_fin[XVJ_N];
+#define XV_BK 28                                    // T31: bank_r13..usr_r8_12 (static: no DEV stack growth)
+static u32 xv_bk[XV_BK], p_bk[XV_BK];
 static u32 xv_rd(u32 a, u32 w) { return w == 4 ? *(u32 *)a : w == 2 ? *(u16 *)a : *(u8 *)a; }
 static void xv_wr(u32 a, u32 w, u32 v) { if (w == 4) *(u32 *)a = v; else if (w == 2) *(u16 *)a = (u16)v; else *(u8 *)a = (u8)v; }
 #endif                             // g->t_epoch the translations were made for
@@ -6341,8 +6343,13 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         if (g->on_trace) g->on_trace(g->ctx, 5, pc | t, (u32)(g->cycles + g->ins_pending + tn + tx), 0);   // start cycle
 #ifdef ODSI_DEV
         u32 xv_r[16], xv_nzcv = g->nzcv, xv_cpsr = g->cpsr; u8 xv_pfc = g->pf_c, xv_ns = g->t_nseq;
+        // T31: banked state (a block can switch modes: msr cpsr_c): r13/r14/SPSR banks, FIQ/USR r8-r12.
+        _Static_assert(offsetof(gba_t, usr_r8_12) + 5 * sizeof(u32) == offsetof(gba_t, bank_r13) + XV_BK * sizeof(u32), "T31: bank fields contiguous");
+        u32 xv_spsr = 0;
         if (gba_xlverify && g->frames >= gba_xlverify) {
             memcpy(xv_r, g->r, sizeof(xv_r));
+            xv_spsr = g->spsr;
+            memcpy(xv_bk, (u8 *)g + offsetof(gba_t, bank_r13), sizeof(xv_bk));
             g->xvj_ptr = (u32)(uintptr_t)xvj_buf;
             g->xvj_end = (u32)(uintptr_t)(xvj_buf + 3 * XVJ_N - 3);
         }
@@ -6397,6 +6404,8 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         if (gba_xlverify && n && g->frames >= gba_xlverify) {
             u32 pr[16], p_nzcv = g->nzcv, p_cpsr = g->cpsr; u8 p_pfc = g->pf_c, p_ns = g->t_nseq;
             memcpy(pr, g->r, sizeof(pr));
+            u32 p_spsr = g->spsr;
+            memcpy(p_bk, (u8 *)g + offsetof(gba_t, bank_r13), sizeof(p_bk));
             u64 c_cyc = g->cycles, c_ins = g->instructions; u32 c_tp = g->tick_pending, c_ip = g->ins_pending;
             u32 c_brk = g->brk, c_mw = g->mem_writes, c_ep = g->epoch, c_ne = g->next_event;
             // Undo the native stores (journal, reverse order), keep their final values.
@@ -6406,21 +6415,24 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             for (u32 k = 0; k < nj; k++) xvj_fin[k] = xv_rd(xvj_buf[3 * k], xvj_buf[3 * k + 2]);
             for (u32 k = nj; k-- > 0; ) xv_wr(xvj_buf[3 * k], xvj_buf[3 * k + 2], xvj_buf[3 * k + 1]);
             memcpy(g->r, xv_r, sizeof(xv_r)); g->nzcv = xv_nzcv; g->cpsr = xv_cpsr; g->pf_c = xv_pfc; g->t_nseq = xv_ns;
+            g->spsr = xv_spsr; memcpy((u8 *)g + offsetof(gba_t, bank_r13), xv_bk, sizeof(xv_bk));   // T31: was not restored (replay read the new mode's SPSR)
             u32 epc = 0;
             u32 cyc = gba_verify_steps(g, pc, t_run, n, &epc);
             int mbad = -1;
+            u32 mb_iv = 0;                                         // T31: the replay's value (read before the native result goes back)
             for (u32 k = 0; k < nj && mbad < 0; k++)
-                if (xv_rd(xvj_buf[3 * k], xvj_buf[3 * k + 2]) != xvj_fin[k]) mbad = (int)k;
+                if ((mb_iv = xv_rd(xvj_buf[3 * k], xvj_buf[3 * k + 2])) != xvj_fin[k]) mbad = (int)k;
             for (u32 k = 0; k < nj; k++) xv_wr(xvj_buf[3 * k], xvj_buf[3 * k + 2], xvj_fin[k]);   // native result back
             bool bad = cyc != n + (v >> 16) || epc != npc || g->pf_c != p_pfc;
             int rbad = -1;
             for (int k = 0; k < 15 && rbad < 0; k++) if (g->r[k] != pr[k]) rbad = k;
             if (rbad >= 0 || mbad >= 0) bad = true;
+            if (g->spsr != p_spsr || memcmp((u8 *)g + offsetof(gba_t, bank_r13), p_bk, sizeof(p_bk))) { bad = true; if (rbad < 0) rbad = 16; }   // T31: banked state too (16: no register differs)
             if (jfull) bad = false;                                // journal overflow: cannot undo
             if (bad && mbad >= 0 && xv_bad < 40)
                 TRAPLOG("XL_VMEM", "key=%08lx host_addr=%08lx native=%08lx interp=%08lx w=%lu", (unsigned long)(pc | t_run),
                         (unsigned long)xvj_buf[3 * mbad], (unsigned long)xvj_fin[mbad],
-                        (unsigned long)xv_rd(xvj_buf[3 * mbad], xvj_buf[3 * mbad + 2]), (unsigned long)xvj_buf[3 * mbad + 2]);
+                        (unsigned long)mb_iv, (unsigned long)xvj_buf[3 * mbad + 2]);   // T31: was read after the restore (always = native)
             if ((pc | t_run) == gba_xldump && xv_bad < 400) {
                 xv_bad++;
                 TRAPLOG("XL_VK", "key=%08lx n=%lu native=%lu interp=%lu npc=%08lx ipc=%08lx store=%d", (unsigned long)(pc | t_run), (unsigned long)n,
@@ -6429,8 +6441,9 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             if (bad && xv_bad++ < 40)
                 TRAPLOG("XL_VERIFY", "key=%08lx n=%lu native_cyc=%lu interp_cyc=%lu npc=%08lx ipc=%08lx pfc=%u/%u reg=%d nat=%08lx int=%08lx store=%d chain=%d",
                         (unsigned long)(pc | t_run), (unsigned long)n, (unsigned long)(n + (v >> 16)), (unsigned long)cyc,
-                        (unsigned long)npc, (unsigned long)epc, p_pfc, g->pf_c, rbad, (unsigned long)(rbad >= 0 ? pr[rbad] : 0), (unsigned long)(rbad >= 0 ? g->r[rbad] : 0), b->store, chain);
+                        (unsigned long)npc, (unsigned long)epc, p_pfc, g->pf_c, rbad, (unsigned long)(rbad >= 0 && rbad < 16 ? pr[rbad] : 0), (unsigned long)(rbad >= 0 && rbad < 16 ? g->r[rbad] : 0), b->store, chain);
             memcpy(g->r, pr, sizeof(pr)); g->nzcv = p_nzcv; g->cpsr = p_cpsr; g->pf_c = p_pfc; g->t_nseq = p_ns;
+            g->spsr = p_spsr; memcpy((u8 *)g + offsetof(gba_t, bank_r13), p_bk, sizeof(p_bk));   // T31: the native result
             g->cycles = c_cyc; g->instructions = c_ins; g->tick_pending = c_tp; g->ins_pending = c_ip;
             g->brk = c_brk; g->mem_writes = c_mw; g->epoch = c_ep; g->next_event = c_ne;
         }

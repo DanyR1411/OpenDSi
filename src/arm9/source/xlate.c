@@ -5419,6 +5419,7 @@ GBA_HOTREL static u32 xl_msr_go(gba_t *g, u32 v, u32 op)
 u32 gba_xlirqret_old;                   // A/B XLIRQRETOLD: the IRQ return in gba_run (before v151u)
 u32 gba_xlswiold GBA_DTCMB;             // A/B XLSWIOLD: a waiting SWI in the chain goes to the interpreter (before v153a)
 u32 gba_xl_swiwait(gba_t *g, u32 pc, u32 op, u32 *x);   // gba_cpu.c
+u32 gba_t24_off GBA_DTCMB;              // A/B T24: 2 = the waiting SWI after an IRQ return only after get_block (before)
 // The Thumb opcode at pc (RAM without mirror bits, or ROM, as src_ptr / rom_thumb); 0: not readable here.
 static inline __attribute__((always_inline)) u32 xl_op16(const gba_t *g, u32 pc)
 {
@@ -5430,6 +5431,12 @@ static inline __attribute__((always_inline)) u32 xl_op16(const gba_t *g, u32 pc)
     } else if (r == 3) { if (!(pc & 0x00FF8000)) p = g->iwram + (pc & 0x7FFE); }
     else if (!(pc & 0x00FC0000)) p = g->ewram + (pc & 0x3FFFE);
     return p ? *(const u16 *)p : 0;
+}
+// T24: the opcode at pc if it is a Thumb IntrWait / VBlankIntrWait (swi 4 / 5), else 0. Cold: main RAM.
+__attribute__((noinline, long_call)) static u32 xl_swi_op(const gba_t *g, u32 pc)
+{
+    u32 op = xl_op16(g, pc);
+    return op == 0xDF04 || op == 0xDF05 ? op : 0;
 }
 GBA_HOTREL static u32 xl_irq_ret(gba_t *g, s32 rem, u32 *npc)
 {
@@ -6249,6 +6256,11 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             link_slot = NULL;
             continue;
         }
+        u32 swop;
+        // T24: the waiting SWI after an IRQ return before the lookup (the translator refuses
+        // SWI 4 / 5 at a block start: get_block returned NULL there; its counting is speed only).
+        if (__builtin_expect(pc == iret, 0) && t && !(gba_t24_off & 2) && !gba_xlswiold && !g->on_trace && !g->pipe_n &&
+            left > tn + 0x10000 && (swop = xl_swi_op(g, pc))) goto swi_wait;
         u32 ev0 = jita_stats.flushes;
         bool hot = chain == 0;
         if (__builtin_expect(pc == apc_pc, 0) && !t) { hot = true; gba_xl_apck = pc; }   // T14
@@ -6274,17 +6286,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             // the waiting SWI, ~250 per frame in SoM, JL, VH, Contra, JP3): run it now, as the
             // interpreter would run it next. No event point comes before it (a taken arrival
             // with the event due stopped above; the caller's due check follows it, xl_seq 0).
-            if (pc == iret && t && !gba_xlswiold && !g->on_trace && !g->pipe_n && left > tn + 0x10000) {
-                u32 op = xl_op16(g, pc);
-                if (op == 0xDF04 || op == 0xDF05) {
-                    u32 x;
-                    pc = gba_xl_swiwait(g, pc, op, &x);              // sets brk: the chain stops
-                    tn += 1; tx += x;
-                    g->xl_seq = 0;
-                    chain++;
-                    break;
-                }
-            }
+            if (pc == iret && t && !gba_xlswiold && !g->on_trace && !g->pipe_n && left > tn + 0x10000 && (swop = xl_swi_op(g, pc))) goto swi_wait;
             XE(2); break;
         }
         u32 used = tn + tx;
@@ -6520,6 +6522,15 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
         if (g->xl_seq == 2 && !gba_xlmissretry) { static int shown; if (xe_n[5] > 100000 && shown++ < 12) TRAPLOG("GBA_XL_MISSAT", "pc=%08lx r0=%08lx r1=%08lx r2=%08lx r3=%08lx r4=%08lx", (unsigned long)pc, (unsigned long)g->r[0], (unsigned long)g->r[1], (unsigned long)g->r[2], (unsigned long)g->r[3], (unsigned long)g->r[4]); }
 #endif
         if (g->xl_seq == 2 && !gba_xlmissretry) { XE(5); N0(pc | 0x80000000u); chain++; break; }
+        continue;
+    swi_wait: {
+        u32 x;
+        pc = gba_xl_swiwait(g, pc, swop, &x);                    // sets brk: the chain stops
+        tn += 1; tx += x;
+        g->xl_seq = 0;
+        chain++;
+        break;
+    }
     }
 #ifdef ODSI_DEV
     if (chain == 64) xe_n[6]++;

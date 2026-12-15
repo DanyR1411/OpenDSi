@@ -602,12 +602,27 @@ static u32 b_word(u32 cond, u32 from, u32 to) { return (cond << 28) | 0x0A000000
 // ITCM stubs: there an out-of-range target goes through a veneer
 // from a pool at the tier start. r12 holds g at these calls. Read the
 // target from DTCM to avoid pulling the veneer into the data cache.
+#ifndef XLB_HOST
+#define XL_ITCM_MIRROR 0x00800000u
+static bool mirror_on, mirror_safe;
+#endif
 static const u32 *reach(const u32 *to)
 {
     s32 d = (s32)(to - (cb + cn + 2));
     if (d >= -0x800000 && d < 0x800000) return to;
     u32 *v = tier_base;                                  // only tier code can be this far
     if (!v || (u32)(cb - tier_base) >= tier_words) { ovf = true; return to; }
+#ifndef XLB_HOST
+    // Redirect only the emitted helpers. They use internal relative branches
+    // and literals, and absolute addresses for transfers outside ITCM.
+    // The linked C functions do not satisfy that restriction.
+    u32 target = (u32)(uintptr_t)to;
+    if (mirror_on && mirror_safe && target - (u32)(uintptr_t)itcm_base < itcm_stub_end * 4) {
+        u32 alt = target + XL_ITCM_MIRROR;
+        if (alt - (u32)(uintptr_t)(cb + cn + 2) + 0x02000000u < 0x04000000u)
+            return (const u32 *)(uintptr_t)alt;
+    }
+#endif
     u32 delta = (u32)(uintptr_t)tg - (u32)(uintptr_t)ven_target;
     bool packed = !gba_astra_off && !gba_astra_ven_off && delta >= sizeof(ven_target) && delta <= 4095;
     if (packed) {
@@ -647,7 +662,7 @@ static u32 bl_abs(const u32 *to) { to = reach(to); return 0xEB000000 | (((s32)(t
 // ldr/str follows it (an unmapped store loads lr from g->r[] first).
 // Returns the host address that ldr/str then uses (0: leave the block) in the
 // low half, the data cost in the high half.
-static u32 xl_sink GBA_DTCMB;                      // loads read it, stores write it away
+u32 xl_sink GBA_DTCMB;                      // loads read it, stores write it away
 #define XL_IO_MARGIN 200                 // cycles: over a segment's worst case (XL_SEG) plus SRAM extras
 
 u32 gba_astra2_off GBA_DTCMB;
@@ -878,7 +893,10 @@ __attribute__((noinline, cold)) static int xl_dma_ok(gba_t *g, u32 off, u32 size
 __attribute__((noinline, cold)) static u32 xl_dma_store(gba_t *g, u32 a, u32 size, u32 val)
 {
     g->mem_writes++;                     // as the interpreter's wr16/32
-    u64 c0 = g->cycles;
+    // gba_write16/32 synchronizes I/O and folds ins_pending into cycles.
+    // These instructions have already run. Exclude them from the DMA
+    // charge, or subtracting that charge can underflow tick_pending.
+    u64 c0 = g->cycles + g->ins_pending;
     if (size == 4) gba_write32(g, a, val);
     else gba_write16(g, a, (u16)val);
     u32 c = (u32)(g->cycles - c0);
@@ -1367,7 +1385,8 @@ static void emit_stub(bool load, u32 amask, bool pf)
             if (gba_xlverify || gba_xlnokio || gba_xlnoiox) cart = false;
 #endif
             if (cart) {
-                E((gba_astra4_off & 32) ? 0xE59CF000 | OFF_XLIO : 0xE51FF004);
+                if (gba_astra4_off & 32) E(0xE59CF000 | OFF_XLIO);
+                else E(0xE51FF004);
                 cart_byte_word = cb + cn;
                 E(0);
             }
@@ -5063,7 +5082,19 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
         cb[bg3] = b_word(0x1, bg3, cn);
         kgen = cn;
         E(0xE51FF004);                                       // ldr pc, [pc, #-4]     (generic)
-        E((u32)(uintptr_t)odsi_xl_io);
+        // odsi_xl_dma uses the same register and stack contract. Keep
+        // the earlier I/O behavior when any relevant DEV switch is set.
+        extern void odsi_xl_dma(void);
+        extern u32 gba_evdma_old, gba_evcache_wide;
+        _Static_assert(OFF_TN16 + 4 == 0x48 && OFF_TN32 + 4 == 0x68 &&
+                       OFF_IOMASK == 0x108, "xl_io.s DMA offsets (also see irqregs.s)");
+        bool dma = !(gba_astra4_off & 64) && !(gba_astra2_off & 1) &&
+                   !gba_xlnobuspc && !gba_xlnodmald && !gba_xlnoirqd &&
+                   !gba_evdma_old && !gba_evcache_wide;
+#ifdef GBA_IORHIST
+        dma = false;
+#endif
+        E((u32)(uintptr_t)(dma ? odsi_xl_dma : odsi_xl_io));
         bool kio_on = !gba_xlnokio && !gba_xlnoio && !gba_xlnoiox;
 #ifdef ODSI_DEV
         if (gba_xlverify) kio_on = false;                    // XLVERIFY keeps I/O in the interpreter (xl_io_do)
@@ -6751,6 +6782,18 @@ __attribute__((long_call, noinline)) static void stubs_rebuild(gba_t *g)
         if (ovf) { cn = cn0; nlit = nl0; ovf = false; }      // v146d: no room for tx: it goes to the arena, the stubs stay
     }
     itcm_stub_end = ovf ? 0 : cn;
+#ifndef XLB_HOST
+    // A branch out of this image would also shift its destination by
+    // XL_ITCM_MIRROR. Be conservative even if a literal resembles a
+    // branch. The current helpers have no immediate BLX instructions.
+    mirror_safe = itcm_stub_end != 0;
+    for (u32 i = 0; i < itcm_stub_end; i++) {
+        u32 op = itcm_base[i];
+        if ((op & 0x0E000000u) != 0x0A000000u) continue;
+        u32 dst = i + 2 + (u32)((s32)(op << 8) >> 8);
+        if ((op >> 28) == 15 || dst >= itcm_stub_end) { mirror_safe = false; break; }
+    }
+#endif
     static bool map_logged;             // stub entry offsets (bytes from the stub base), once per boot: pc buckets -> stub kinds
     if (!ovf && !map_logged) {
         map_logged = true;
@@ -6770,6 +6813,44 @@ __attribute__((long_call, noinline)) static void stubs_rebuild(gba_t *g)
 
 #ifndef XLB_HOST
 void odsi_xl_io(void);                  // xl_io.s
+#endif
+
+#ifndef XLB_HOST
+// The SDK configures 32 MB of ITCM from zero, with region 4 covering
+// just one 32 KB image. For the duration of a GBA run, let the same
+// region cover the upper 16 MB of that window. This puts 0x01800000
+// within branch range of the whole NWRAM tier. Keep the region's
+// access rights and cache policy. Do nothing with another startup map.
+#define XL_MPU_ORIGINAL (0x01000000u | CP15_REGION_SIZE_32KB | 1)
+#define XL_MPU_MIRRORS  (0x01000000u | CP15_REGION_SIZE_16MB | 1)
+__attribute__((target("arm"), noinline)) void jita_mirror(bool begin)
+{
+    if (begin && (!tier_base || !mirror_safe || (gba_astra4_off & 128))) return;
+    if (!begin && !mirror_on) return;
+    int old = enterCriticalSection();
+    if (begin) {
+        u32 cfg, region, control;
+        asm volatile("mrc p15,0,%0,c9,c1,1" : "=r"(cfg));
+        asm volatile("mrc p15,0,%0,c6,c4,0" : "=r"(region));
+        asm volatile("mrc p15,0,%0,c1,c0,0" : "=r"(control));
+        if (region == XL_MPU_ORIGINAL && cfg == (CP15_TCM_SIZE_32MB << 1) &&
+            (control & (CP15_CONTROL_ITCM_ENABLE | CP15_CONTROL_ITCM_LOAD_MODE)) == CP15_CONTROL_ITCM_ENABLE) {
+            asm volatile("mcr p15,0,%0,c6,c4,0" :: "r"(XL_MPU_MIRRORS) : "memory");
+            asm volatile("mrc p15,0,%0,c6,c4,0" : "=r"(region) :: "memory");
+            mirror_on = region == XL_MPU_MIRRORS;
+            const volatile u32 *copy = (const volatile u32 *)((uintptr_t)itcm_base + XL_ITCM_MIRROR);
+            for (u32 i = 0; mirror_on && i < itcm_stub_end; i++)
+                if (copy[i] != itcm_base[i]) mirror_on = false;
+            if (!mirror_on)
+                asm volatile("mcr p15,0,%0,c6,c4,0" :: "r"(XL_MPU_ORIGINAL) : "memory");
+        }
+    } else {
+        asm volatile("mcr p15,0,%0,c6,c4,0" :: "r"(XL_MPU_ORIGINAL) : "memory");
+        mirror_on = false;
+    }
+    leaveCriticalSection(old);
+    if (begin) TRAPLOG("GBA_TIER", "itcm_mirror=%u", (unsigned)mirror_on);
+}
 #endif
 
 bool jita_init(gba_t *g)

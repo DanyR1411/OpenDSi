@@ -57,6 +57,7 @@ static inline void pc_sample(void)
     {   u32 d = prof_g->in_dma; gbav_dma_hist[d > 3 ? 3 : d]++;
         u32 sp; asm volatile("mov %0, sp" : "=r"(sp));
         if (sp - 0x02FF0000u < 0x8000u && sp < gbav_sp_min) { gbav_sp_min = sp; gbav_sp_min_pc = pc; gbav_sp_min_dma = d; } }   // DTCM stack only (on_frame runs on the main-RAM aux stack)
+    if (pc - 0x01800000u < 0x8000u) pc -= 0x00800000u;  // generated ITCM mirror
     if (pc - 0x01000000u < 0x8000u) { gbav_pc_itcm[(pc - 0x01000000u) >> 9]++; gbav_pc_fine[(pc - 0x01000000u) >> 6]++; }
     else if (jita_arena_lo && pc >= (u32)(uintptr_t)jita_arena_lo && pc < (u32)(uintptr_t)jita_arena_hi) { gbav_pc_arena++; gbav_pc_ar[(pc - (u32)(uintptr_t)jita_arena_lo) >> 8]++; jita_samp[jita_samp_w++ & 7] = pc; }
     else if (pc >= jita_tier_lo && pc < jita_tier_hi) { gbav_pc_tier++; gbav_pc_ar[8192 + ((pc - jita_tier_lo) >> 8)]++; }

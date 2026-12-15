@@ -58,6 +58,7 @@ static run_t *R;
 #endif
 
 bool jita_init(gba_t *g);
+void jita_mirror(bool begin);
 bool jita_alloc(void);
 bool gba_jita_on = true;   // block translator, ARM + Thumb (TEST_LOG 1i, 1j), exact
 #ifdef ODSI_DEV
@@ -766,12 +767,14 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     u32 need = gba_stackmode == 1 ? 4096 : DTCM_MIN_ROOM;
     gba_heap_info[10] = dtcm_room;
     gba_heap_info[11] = !run_stack || gba_stackmode == 2 ? 2 : dtcm_room >= need ? 0 : 1;
+    if (gba_jita_on) jita_mirror(true);
     if (gba_heap_info[11] == 2) gba_run(g, max_frames, 0xFFFFFFFFFFFFull);
     else if (dtcm_room >= need) {
         aux_top = run_stack + RUN_STACK_BYTES;
         run_entry(&ra);
         aux_top = NULL;
     } else call_on_stack(&ra, run_entry, run_stack + RUN_STACK_BYTES);
+    if (gba_jita_on) jita_mirror(false);
     tm_defer(false);
     {   // DTCM stack use of the run (release too: batch column)
         u32 *d = dlo;

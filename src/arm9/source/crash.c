@@ -101,6 +101,10 @@ static void dump_words(uint32_t a, int n, char *out, size_t outlen)
 {
     size_t k = 0;
     out[0] = 0;
+    // Read through the original ITCM mapping even after the run ends.
+    if (a - 0x01800000u < 0x8000u) a -= 0x00800000u;
+    if (a - 0x01000000u < 0x8000u && n > (int)((0x01008000u - a) / 4))
+        n = (int)((0x01008000u - a) / 4);
     bool ok = ((a >= 0x01000000 && a < 0x01008000) || (a >= 0x02000000 && a < 0x03000000)) && !(a & 3);
     if (!ok) { snprintf(out, outlen, "unreadable"); return; }
     for (int i = 0; i < n && k + 10 < outlen; i++)

@@ -3305,8 +3305,10 @@ static bool emit_multi(const rec_t *rc)
         // marks of the first and the last byte (as the stub). Else the stub
         // out of line (mirrors, EWRAM stacks, misses: as before).
         E(0xE22BE403);                                           // eor lr, r11, #0x03000000
-        E(0xE28EE000 | (bytes - 1));                             // add lr, lr, #(bytes - 1)
-        E(0xE1A0E7AE);                                           // mov lr, lr, lsr #15     (0: in IWRAM)
+        // Use word units so a high address cannot wrap into IWRAM.
+        E(0xE1A0E12E);                                           // mov lr, lr, lsr #2
+        if (bytes > 4) E(0xE28EE000 | (bytes / 4 - 1));          // last word, at most 0x4000003e
+        E(0xE1A0E6AE);                                           // mov lr, lr, lsr #13     (0: in IWRAM)
         E(0xE18EEF0B);                                           // orr lr, lr, r11, lsl #30 (alignment)
         E(0xE16FEF1E);                                           // clz lr, lr
         E(0xE1A0E2AE);                                           // mov lr, lr, lsr #5      (1: hit)

@@ -1326,6 +1326,7 @@ static void emit_smc_chk(u32 *fx, int *nf)
     cb[bok] = b_word(0x3, bok, cn);
 }
 
+static u32 *cart_byte_word;              // set by emit_stub, filled at arena_reset
 u32 gba_astra_dispatch_off GBA_DTCMB;
 static void emit_stub(bool load, u32 amask, bool pf)
 {
@@ -1357,6 +1358,20 @@ static void emit_stub(bool load, u32 amask, bool pf)
             cb[io] = b_word(0xE, io, cn);
             E(0xE350000E);
             bsav = cn; E(0);
+#ifndef XLB_HOST
+            // Only indexed byte loads with high byte >= 10 reach here.
+            // Low regions jump directly to io. LDRB and LDRSB both
+            // consume one byte at [r11], with the sign handled at the site.
+            bool cart = load && !gba_xlnocart && !(gba_astra2_off & 1);
+#ifdef ODSI_DEV
+            if (gba_xlverify || gba_xlnokio || gba_xlnoiox) cart = false;
+#endif
+            if (cart) {
+                E((gba_astra4_off & 32) ? 0xE59CF000 | OFF_XLIO : 0xE51FF004);
+                cart_byte_word = cb + cn;
+                E(0);
+            }
+#endif
             io = cn;
             E(0xE59CF000 | OFF_XLIO);
         }
@@ -1953,6 +1968,58 @@ static void emit_irqregs(u32 kbirq, u32 kgen)
         E(w);
     }
 }
+// Game Pak WS1 and the lower half of WS2. Only a byte load past the
+// ROM end has no memory or device side effects here. Keep 0x0D (EEPROM)
+// and prefetch credit in xl_io_do. The stub saved r0 and the flags.
+static void emit_cart_byte(u32 generic)
+{
+    E(0xE350000D);                          // cmp r0, #13 (r0 = region >= 10)
+    E(b_word(2, cn, generic));              // bhs generic
+    E(0xE5DC0000 | OFF_PFLIVE);
+    E(0xE3500000);
+    E(b_word(1, cn, generic));
+
+    E(0xE92D0006);                          // push {r1, r2}
+    ldr_g(0, OFF_ROMSIZE);
+    E(0xE3CB14FE);                          // bic r1, r11, #0xFE000000
+    E(0xE1510000);                          // cmp r1, r0
+    u32 inside = cn; E(0);
+
+    // emit_mem flushes before the call. Use the same sum as xl_pending.
+    E(0xE28C1A01);                          // add r1, r12, #4096
+    E(0xE1A0280A);                          // mov r2, r10, lsl #16
+    E(0xE1A02822);                          // mov r2, r2, lsr #16
+    E(0xE082282A);                          // add r2, r2, r10, lsr #16
+    E(0xE5910000 | (OFF_TICKP - 4096)); E(0xE0822000);
+    E(0xE5910000 | (OFF_INSP - 4096)); E(0xE0822000);
+    ldr_g(0, OFF_XLUSED); E(0xE0822000);
+    E(0xE5910000 | (OFF_NEXTEV - 4096)); E(0xE1520000);
+    u32 due = cn; E(0);
+    E(0xE5D10000 | (OFF_HBLL - 4096)); E(0xE3500000);
+    u32 lazy = cn; E(0);
+
+    E(0xE08C0C2B);                          // add r0, r12, r11, lsr #24
+    E(0xE5D00000 | OFF_TN16);               // tn16[region]
+    E(0xE2800001);                          // one internal cycle
+    E(0xE08AA800);                          // add r10, r10, r0, lsl #16
+    if (!gba_xlnobuspc) E(0xE58CE000 | OFF_BUSSITE);
+    E(0xE31B0001);                          // tst r11, #1
+    E(0xE1A000AB);                          // mov r0, r11, lsr #1
+    E(0x11A00420);                          // movne r0, r0, lsr #8
+    u32 sink = cn; E(0xE59FB000);
+    E(0xE5CB0000);                          // strb r0, [r11] (only that byte is read)
+    E(0xE8BD0006);                          // pop {r1, r2}
+    E(0xE49D0004); E(0xE128F000); E(0xE49D0004);
+    E(0xE28EF004);                          // add pc, lr, #4
+    cb[inside] = b_word(3, inside, cn);     // blo
+    cb[due] = b_word(2, due, cn);           // bhs
+    cb[lazy] = b_word(1, lazy, cn);         // bne
+    E(0xE8BD0006);
+    E(b_word(0xE, cn, generic));
+    cb[sink] |= (cn - sink - 2) * 4;
+    E((u32)(uintptr_t)&xl_sink);
+}
+
 static void emit_vrhelp(bool load)
 {
     // v121: palette (5), VRAM (6), OAM (7): the whole range in one mirror
@@ -4744,6 +4811,7 @@ static void emit_stubs(void)
     if (!rm_ok) TRAPLOG("XL_RMOFF", "g=%08lx ewram=%08lx rdirty=%08lx: written-page marks OFF (needs 256-byte aligned g and ewram; big slowdown)",
                         (unsigned long)(uintptr_t)tg, (unsigned long)(uintptr_t)tg->ewram, (unsigned long)(uintptr_t)gba_rdirty);
 #endif
+    cart_byte_word = NULL;
     emit_stubs_body();
     e_cap = cap;
 }
@@ -5193,6 +5261,10 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
 #endif
         }
         if (kbirq) emit_irqregs(kbirq, kgen);
+        if (cart_byte_word) {
+            *cart_byte_word = (u32)(uintptr_t)(cb + cn);
+            emit_cart_byte(kgen);           // same arena layout on both sides
+        }
 
     }
 #endif

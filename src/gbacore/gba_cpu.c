@@ -1569,7 +1569,8 @@ GBA_NWS(run_arm) static void run_arm(gba_t *g, rstate_t *st)
                 spin_check(g, npc, max_instructions);
             // Native block (ARM, IWRAM/EWRAM) after a taken branch. It runs
             // only if it ends before the next event: same state as interpreting.
-            if (__builtin_expect(jit, 0) && npc != pc + 4 && (((npc >> 24) - 2) <= 1 || ((npc >> 24) - 8) <= 1) && !g->brk && xl_want(g, npc)) {
+            if (__builtin_expect(jit, 0) && npc != pc + 4 && (((npc >> 24) - 2) <= 1 || ((npc >> 24) - 8) <= 1) && !g->brk &&
+                (xl_want(g, npc) || (__builtin_expect((op & 0x0FFFF010) == 0x008FF000, 0) && xl_apc(g, npc)))) {   // T14: add pc, pc, Rm
                 u32 jn, jx;
                 u32 jpc = g->jit_arm(g, npc, g->next_event - g->tick_pending - g->ins_pending, left, &jn, &jx);
                 if (jn) {
@@ -1627,6 +1628,7 @@ u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc)
 }
 #endif
 
+u32 gba_xlnoapc GBA_DTCMB, gba_xl_apck GBA_DTCMB;       // T14 (gba.h xl_apc)
 u32 gba_jit_noresume GBA_DTCMB;                   // A/B: 1 = native code only after a taken branch (old)
 u32 gba_dbg_breaks GBA_DTCMB;           // outer-loop passes (breaks): GBA_BREAKS, batch column
 u32 gba_irq_count GBA_DTCMB;                      // v132: IRQs taken (batch column)

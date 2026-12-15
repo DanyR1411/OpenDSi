@@ -178,6 +178,7 @@ u32 gba_xlm4a = 1;                      // DEV default = release (M4AFAST=1, v14
 #define OFF_SPSR ((u32)offsetof(gba_t, spsr))
 #define OFF_DN ((u32)offsetof(gba_t, jit_dyn_n))
 #define OFF_DL ((u32)offsetof(gba_t, jit_dyn_lim))
+#define OFF_APCX ((u32)offsetof(gba_t, xl_apcx))
 #define OFF_PAGES ((u32)offsetof(gba_t, rom_pages))
 #define OFF_ROMSIZE ((u32)offsetof(gba_t, rom_size))
 #define OFF_EWRAM ((u32)offsetof(gba_t, ewram))
@@ -3864,6 +3865,12 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
         else src_pre = (int)(off / 4 < 8 ? off / 4 : 8);
         nunits = maxb / unit;
         if (nunits > AMAX + 1) nunits = AMAX + 1;
+        // T14: an `add pc, pc, Rm` target (gba.h xl_apc) ends at the next 256-byte
+        // boundary: the entries of a code table then continue into shared keys.
+        if (!thumb && start == gba_xl_apck && !gba_xlnoapc) {
+            u32 d = (0x100 - (start & 0xFF)) / 4;
+            if (nunits > d) nunits = d;
+        }
     }
     src_done:
     xl_vm[0] = xl_vm[1] = 0; xl_vstart = start;
@@ -4251,6 +4258,13 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
                 u32 hm = get_reg(op & 15, SA);
                 E(0xE000B000 | (op & 0x0FE00FF0) | (hn << 16) | hm);   // op r11, hn, hm{, shift}
                 E(0xE3CBB003);                              // bic r11, r11, #3
+                // T14: add pc, pc, Rm (a jump into a table of code): the target, so that
+                // xlate_enter translates it at once (as the interpreter: gba.h xl_apc).
+                if (rn == 15 && ((op >> 21) & 15) == 4 && !gba_xlnoapc
+#ifdef ODSI_DEV
+                    && !gba_xlverify
+#endif
+                   ) str_g(0xE, 11, OFF_APCX);
             } else {
             u32 h = get_reg(op & 15, SA);                   // after the timing code (tseg can use r11)
             if (h != SA) E(0xE1A0B000 | h);                 // mov r11, h
@@ -6072,6 +6086,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
     u32 *link_slot = NULL, *link_pcw = NULL;
     bool link_arm = false;                                        // v61: link_slot is an ARM slot word
     bool link_seq = false;                                        // v124: link_slot is a sequential exit
+    u32 apc_pc = 1;                                               // T14: the next pc after an add pc, pc, Rm block (1: none)
     u32 dyn = 0;                                                  // v100: the last run left through atx_dyn (2: ARM target; v146b: or Thumb BX to ARM; 4: ARM BX to Thumb)
 #ifdef ODSI_DEV
     xe_n[0]++;                                                    // calls
@@ -6114,7 +6129,9 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             continue;
         }
         u32 ev0 = jita_stats.flushes;
-        ablock_t *b = get_block(g, pc | t, chain == 0);
+        bool hot = chain == 0;
+        if (__builtin_expect(pc == apc_pc, 0) && !t) { hot = true; gba_xl_apck = pc; }   // T14
+        ablock_t *b = get_block(g, pc | t, hot);
         if (jita_stats.flushes != ev0) link_slot = NULL;           // code was evicted: the slot may be gone
 #ifdef ODSI_DEV
         if (!b) { ablock_t *e = afind(pc | t); xw_note(pc | t, (e && e->bad) ? 2 + e->bad : 1); }
@@ -6279,6 +6296,14 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             else if (!(ins & 0xFFF)) { link_slot = (u32 *)(uintptr_t)(g->xl_slot + 8); link_pcw = link_slot - 1; }
             else { link_slot = (u32 *)(uintptr_t)(g->xl_slot + 4); link_pcw = (u32 *)(uintptr_t)(g->xl_slot - 32); }   // exit_dyn
         }
+        // A previous jump to the same entry is also a valid hotness
+        // hint. Never read the verification journal as a guest PC.
+        apc_pc = 1;
+        if (dyn == 2 && !gba_xlnoapc
+#ifdef ODSI_DEV
+            && !gba_xlverify
+#endif
+            && g->xl_apcx == npc) apc_pc = npc;
         u32 v = g->jit_dyn_n, n = v & 0xFFFF;
 #ifdef ODSI_DEV
         if (gba_xlverify && n && g->frames >= gba_xlverify) {

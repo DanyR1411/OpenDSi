@@ -128,7 +128,11 @@ typedef struct gba_s {
     u8 pf_live;            // translator: running block is Game Pak code with prefetch (stubs update pf_c)
     u8 pf_cap0, pf_nx0, xl_seq, t_epoch;  // WS0: credit cap 8*S16, N16-S16; M3: last native exit sequential (no event point); WAITCNT changes
     u8 tns16[16];          // N16 + S16 per region (Thumb pipeline refill)
-    u32 xvj_ptr, xvj_end;  // DEV XLVERIFY: native store journal (host addr, old value, width), 0 = off
+    u32 xvj_ptr;           // DEV XLVERIFY: native store journal (host addr, old value, width), 0 = off
+    union {                // (DTCM is full: one word for two uses)
+        u32 xvj_end;       // DEV XLVERIFY: journal end
+        u32 xl_apcx;       // translator T14: target of the last translated add pc, pc, Rm (off under XLVERIFY)
+    };
     u32 xl_lo, xl_hi;      // translator: GBA source range of the running RAM block (stores into it exit: self-modifying code)
     u32 xl_slot;           // translator: address of the link slot an exit used (0 = none)
     u32 xl_io;             // translator: handler for accesses outside RAM/ROM (odsi_xl_io)
@@ -278,6 +282,22 @@ static inline bool xl_want(gba_t *g, u32 key)
     if (v >= thr) return false;
     *c = (u8)(tg << 4 | (v + 1));
     return v + 1 == thr;
+}
+// T14: the target of a taken `add pc, pc, Rm{, shift}` (a computed jump into
+// a table of code: Driver 2 column renderer, 128 entries that each run on to
+// the table end, ~11 visits per entry per 390 frames: never XL_HOT). Called
+// after xl_want said no: translate it now unless it was refused (NEVER) or
+// waits for a block (state at the threshold). gba_xl_apck tells the
+// translator to end this block at the next 256-byte boundary, so the
+// continuations of all entries share their keys and get hot.
+extern u32 gba_xlnoapc, gba_xl_apck;   // A/B: 1 = counted as any other target (before T14)
+static inline bool xl_apc(gba_t *g, u32 key)
+{
+    if (gba_xlnoapc) return false;
+    u32 v = g->xl_hot[xl_slot(key)] & 15;
+    if (v >= (g->xl_thr ? g->xl_thr : XL_HOT)) return false;
+    gba_xl_apck = key;
+    return true;
 }
 
 // gba_mem.c

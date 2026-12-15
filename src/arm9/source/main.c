@@ -770,6 +770,10 @@ static void autorun_one(const char *line)
         extern u32 gba_xlbadkeep;
         gba_xlbadkeep = 1;
     }
+    else if (!strcmp(line, "XLNOHAS")) {                 // A/B: jit_resume only at tagged pcs (before T24c)
+        extern u32 gba_xlnohas;
+        gba_xlnohas = 1;
+    }
     else if (!strcmp(line, "XLNOAPC")) {                 // A/B: add pc, pc, Rm targets counted as other targets (before T14)
         extern u32 gba_xlnoapc;
         gba_xlnoapc = 1;

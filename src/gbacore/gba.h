@@ -270,6 +270,11 @@ extern u32 *gba_lnlog, gba_lnlog_n, gba_lnlog_max;
 #define XL_RUN 15
 static inline u32 xl_slot(u32 key) { return ((key >> 1) ^ (key >> 12)) & 2047; }
 static inline u32 xl_tag(u32 key) { return ((key >> 13) ^ (key >> 21) ^ (key >> 4)) & 15; }
+// T24c: keys with code (set at translation, cleared at arena reset; evicted keys stay set,
+// so a set bit means only 'maybe': jit_resume then asks the translator).
+extern u8 gba_xl_bm[2048];
+extern u32 (*gba_xl_has)(u32 key);
+static inline u32 xl_bm_ix(u32 key) { return ((key >> 1) ^ (key >> 15)) & 16383; }
 // true: call the translator for this branch target (hot or translated).
 static inline bool xl_want(gba_t *g, u32 key)
 {

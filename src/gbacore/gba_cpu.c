@@ -1193,6 +1193,9 @@ u32 gba_iprof_pcmode;                                         // IPROFPC: only i
 #define IPCAUSE(v) do { } while (0)
 #endif
 #define TCYC(n) do { u32 tc_ = (n); GBA_CYC(g, tc_); bud -= (s32)tc_; } while (0)   // n once (timing calls)
+u32 (*gba_xl_has)(u32 key) GBA_DTCMB;           // T24c (xlate.c sets it): code for key exists
+u8 gba_xl_bm[2048] __attribute__((aligned(32)));   // T24c (gba.h xl_bm_ix)
+
 // M4AFAST builds: the lean mixer path needs ~2.5 KB of ITCM; run_thumb at a
 // smaller optimisation level gives it (Thumb interpreter: ~1.8 % of DSi time).
 #if defined(ODSI_M4AFAST) && !defined(ODSI_DEV) && defined(ARM9)
@@ -1629,6 +1632,7 @@ u32 gba_verify_steps(gba_t *g, u32 pc, bool thumb, u32 n, u32 *end_pc)
 #endif
 
 u32 gba_xlnoapc GBA_DTCMB, gba_xl_apck GBA_DTCMB;       // T14 (gba.h xl_apc)
+u32 gba_xlnohas GBA_DTCMB;                       // A/B T24c: 1 = only tagged pcs (before)
 u32 gba_jit_noresume GBA_DTCMB;                   // A/B: 1 = native code only after a taken branch (old)
 u32 gba_dbg_breaks GBA_DTCMB;           // outer-loop passes (breaks): GBA_BREAKS, batch column
 u32 gba_irq_count GBA_DTCMB;                      // v132: IRQs taken (batch column)
@@ -1650,7 +1654,10 @@ GBA_HOTREL static u32 jit_resume(gba_t *g, u32 *pc, bool thumb, u32 left)
     u32 a = *pc, key = thumb ? a | 1 : a;
     if (gba_jit_noresume || g->pipe_n || g->tick_pending >= g->next_event) return 0;
     if (!thumb && ((a >> 24) - 2) > 1 && ((a >> 24) - 8) > 1) return 0;   // ARM: RAM or Game Pak WS0
-    if (!xl_want(g, key) || (thumb && (rd16(g, a, a) & 0xF800) == 0xF800)) return 0;
+    // A block reached only by links can have code without a hot tag.
+    // The full entry below still checks the source and the cycle budget.
+    if (!xl_want(g, key) && (!gba_xl_has || !gba_xl_has(key))) return 0;
+    if (thumb && (rd16(g, a, a) & 0xF800) == 0xF800) return 0;   // second half of a Thumb BL
     u32 jn, jx;
     u32 jpc = g->jit_arm(g, key, g->next_event - g->tick_pending, left, &jn, &jx);
     if (!jn) return 0;

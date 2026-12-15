@@ -4777,6 +4777,9 @@ GBA_NWS(xtranslate) __attribute__((long_call, noinline)) static bool xtranslate(
     b->fixed = thumb;
     b->hits = 0;
     jita_stats.blocks++;
+    // A bit is only a hint. Eviction or a hash collision can leave it set.
+    u32 resume_bit = xl_bm_ix(key & ~XL_CAREFUL);
+    gba_xl_bm[resume_bit >> 3] |= (u8)(1u << (resume_bit & 7));
     if (to_itcm) {                                           // the NWRAM tier (cached, like the arena)
         tier_used += cn;
         DC_FlushRange(cb, cn * 4);
@@ -4933,6 +4936,7 @@ __attribute__((long_call, noinline)) static void arena_reset(void)
     memset(atab, 0, sizeof(ablock_t) << A_HASH_BITS);
     memset(xvar, 0, sizeof(xvar));
     if (xg) memset(xg->xl_hot, 0, sizeof(xg->xl_hot));
+    memset(gba_xl_bm, 0, sizeof(gba_xl_bm));
     itcm_used = itcm_stub_end;
     tier_used = TIER_FIRST; tier_evpos = tier_words; tier_nven = 0;   // tier blocks go too (veneer pool and credit helpers stay)
     cb = arena; cn = 0; nlit = 0; ovf = false; climit = A_ARENA_WORDS;
@@ -5951,6 +5955,18 @@ GBA_NWS(samp_promote) __attribute__((noinline)) static void samp_promote(gba_t *
         }
     }
 }
+// A linked block may never have been a chain start. Probe without
+// translating at a break. Keep the bitmap check out of jit_resume so
+// the memory stubs and Thumb entry still fit in ITCM.
+GBA_NWTAIL __attribute__((noinline)) static u32 xl_has(u32 key)
+{
+    extern u32 gba_xlnohas;
+    u32 h = xl_bm_ix(key);
+    if (gba_xlnohas || !((gba_xl_bm[h >> 3] >> (h & 7)) & 1)) return 0;
+    ablock_t *b = afind(key);
+    return b && b->code;
+}
+
 // Block for key (pc | thumb), translated when hot; NULL if none can run.
 __attribute__((section(".itcm.text.jita"), target("arm"), noinline))
 static ablock_t *get_block(gba_t *g, u32 key, bool hot)
@@ -6776,5 +6792,6 @@ bool jita_init(gba_t *g)
     arena_reset();
     jita_stats.flushes = 0;
     g->jit_arm = xlate_enter;
+    gba_xl_has = xl_has;
     return true;
 }

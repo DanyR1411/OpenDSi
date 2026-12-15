@@ -5432,12 +5432,6 @@ static inline __attribute__((always_inline)) u32 xl_op16(const gba_t *g, u32 pc)
     else if (!(pc & 0x00FC0000)) p = g->ewram + (pc & 0x3FFFE);
     return p ? *(const u16 *)p : 0;
 }
-// T24: the opcode at pc if it is a Thumb IntrWait / VBlankIntrWait (swi 4 / 5), else 0. Cold: main RAM.
-__attribute__((noinline, long_call)) static u32 xl_swi_op(const gba_t *g, u32 pc)
-{
-    u32 op = xl_op16(g, pc);
-    return op == 0xDF04 || op == 0xDF05 ? op : 0;
-}
 GBA_HOTREL static u32 xl_irq_ret(gba_t *g, s32 rem, u32 *npc)
 {
     u32 start = g->r[13];
@@ -6256,11 +6250,13 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             link_slot = NULL;
             continue;
         }
-        u32 swop;
         // T24: the waiting SWI after an IRQ return before the lookup (the translator refuses
         // SWI 4 / 5 at a block start: get_block returned NULL there; its counting is speed only).
-        if (__builtin_expect(pc == iret, 0) && t && !(gba_t24_off & 2) && !gba_xlswiold && !g->on_trace && !g->pipe_n &&
-            left > tn + 0x10000 && (swop = xl_swi_op(g, pc))) goto swi_wait;
+        u32 swop = 0;
+        if (__builtin_expect(pc == iret, 0) && t && !gba_xlswiold && !g->on_trace && !g->pipe_n && left > tn + 0x10000) {
+            u32 op = xl_op16(g, pc);
+            if (op == 0xDF04 || op == 0xDF05) { swop = op; if (!(gba_t24_off & 2)) goto swi_wait; }
+        }
         u32 ev0 = jita_stats.flushes;
         bool hot = chain == 0;
         if (__builtin_expect(pc == apc_pc, 0) && !t) { hot = true; gba_xl_apck = pc; }   // T14
@@ -6286,7 +6282,7 @@ static u32 xlate_enter(gba_t *g, u32 key, u32 avail, u32 left, u32 *n_out, u32 *
             // the waiting SWI, ~250 per frame in SoM, JL, VH, Contra, JP3): run it now, as the
             // interpreter would run it next. No event point comes before it (a taken arrival
             // with the event due stopped above; the caller's due check follows it, xl_seq 0).
-            if (pc == iret && t && !gba_xlswiold && !g->on_trace && !g->pipe_n && left > tn + 0x10000 && (swop = xl_swi_op(g, pc))) goto swi_wait;
+            if (swop) goto swi_wait;                                 // T24 off (bit 2): here, after get_block
             XE(2); break;
         }
         u32 used = tn + tx;

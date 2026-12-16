@@ -13,6 +13,7 @@ Read in this order after a context reset:
 | [HARDWARE.md](HARDWARE.md) | GBA and DSi hardware facts with sources, measured costs, open hardware questions |
 | [METHODS.md](METHODS.md) | Test chain, weak points (W..) and fixes, measurement rules, tool index |
 | [RELEASE_v1.md](RELEASE_v1.md) | Release gates for v1.0 |
+| [UI.md](UI.md) | Menu UI: design, screens, files, performance rules, open issues (time zone) |
 
 Results database: `python3 src/tools/resdb.py summary` (`device_logs/results.db`, local).
 Detailed history: `../TEST_LOG.md`, `../HANDOFF.md`, `git log`.

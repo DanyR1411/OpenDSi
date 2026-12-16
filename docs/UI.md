@@ -3,7 +3,7 @@
 Notes on the menu UI: design, files, controls, data files, performance rules, open issues.
 State: dev `e1e5abc` (2026-12-16).
 
-![OpenDSi UI: intro, home, game browser, settings](img/ui_screens.png)
+![OpenDSi UI: home, game browser, settings](img/ui_screens.png)
 
 ## Design
 

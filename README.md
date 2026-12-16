@@ -19,9 +19,9 @@ as efficiently as possible.** Put your games on the SD card, pick one, and play.
 The DSi has no slot for GBA games, so OpenDSi plays them in software. Your progress is saved on the SD card.
 
 <p align="center">
-  <img src="docs/img/ui_screens.png" alt="OpenDSi on the DSi: boot intro, home screen, game browser, settings" width="100%">
+  <img src="docs/img/ui_screens.png" alt="OpenDSi on the DSi: home screen, game browser, settings" width="100%">
 </p>
-<p align="center"><sub>Boot intro · Home · Game browser · Settings (top and bottom screen)</sub></p>
+<p align="center"><sub>Home · Game browser · Settings (top and bottom screen)</sub></p>
 
 ## How well does it run?
 
@@ -75,27 +75,6 @@ GBA progress is saved next to the game as a `.sav` file.
 > The `dist/sd/OpenDSi.nds` build is the newest one, with the new UI (dev `e1e5abc`). Its GBA core is the verified
 > 59/59 core above plus one small speed-up that was exact in the simulator on all 59 games; the full 59-game DSi run
 > on this build is still to come.
-
-### The UI
-
-A white, airy theme in the logo's colors, at 60 fps. Details: [docs/UI.md](docs/UI.md).
-
-| Screen | What you get |
-|---|---|
-| Home | Logo, battery, SD card use, Wi-Fi status, a clock (set from the Internet at each boot), NDS / GBA / SD Card |
-| Game browser | Star tab (3 recent games + favorites), then A-Z tabs for the letters your games start with; always alphabetical |
-| Settings | Game volume, DSi volume, screen brightness |
-
-| Key (game browser) | Action |
-|---|---|
-| L / R | Previous / next tab (star, A-Z) |
-| UP / DOWN, LEFT / RIGHT | One row, one page |
-| A | Start the game (or open the folder) |
-| X | Add or remove a favorite |
-| B | Folder up / back to home |
-| START | Settings |
-
-Settings and lists are saved in `/OpenDSi/` on the SD card.
 
 **Wi-Fi (optional):** write your network in `/OpenDSi/wifi.cfg` (`ssid=`, `pass=`), or leave it empty to use the
 DSi's own Wi-Fi settings. With Wi-Fi, the clock is set from the Internet at each boot (time zone: Central Europe

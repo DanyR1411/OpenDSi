@@ -23,7 +23,7 @@ static volatile bool exit_loop = false;
 static volatile bool boot_request = false;
 static volatile bool crash_request = false;
 static volatile bool wd7_reboot = false;
-static volatile bool hw_get, hw_set;     // DSi volume / backlight (I2C in the main loop)
+static volatile bool hw_get, hw_set, rtc_set;     // DSi volume / backlight (I2C in the main loop)
 
 static void power_button_cb(void)
 {
@@ -146,6 +146,7 @@ static void odsi_fifo_cmd(u32 value)
     }
     case ODSI_CMD_HW_GET: hw_get = true; break;
     case ODSI_CMD_HW_SET: hw_set = true; break;
+    case ODSI_CMD_RTC_SET: rtc_set = true; break;
     case ODSI_CMD_SND_RATE:                        // playback speed follows the game speed
         SCHANNEL_TIMER(0) = (u16)ODSI_MBOX->snd_timer;
         SCHANNEL_TIMER(1) = (u16)ODSI_MBOX->snd_timer;
@@ -257,6 +258,16 @@ int main(void)
             do_boot_handoff();
         if (wd7_reboot)
             systemReboot();             // ARM7: I2C reset (DSi) / power control
+        if (rtc_set) {                     // internet clock (ARM9 clock.c): local time to the RTC
+            odsi_mbox_t *m = ODSI_MBOX;
+            rtc_set = false;
+            rtcTimeAndDate t = { m->rtc.year, m->rtc.month, m->rtc.day, m->rtc.wday, m->rtc.hour, m->rtc.min, m->rtc.sec };
+            int o = enterCriticalSection();     // the clock IRQ reads the RTC too
+            int r = rtcTimeAndDateSet(&t);
+            resyncClock();
+            leaveCriticalSection(o);
+            m->rtc.done = r == 0 ? 1 : 2;
+        }
         if (hw_get && !isDSiMode()) {      // DS: only the battery-low bit (SPI, IRQs off: touch uses SPI too)
             odsi_mbox_t *m = ODSI_MBOX;
             hw_get = false;

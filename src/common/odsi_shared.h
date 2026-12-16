@@ -18,6 +18,7 @@
 #define ODSI_CMD_JINGLE     0x08  // ARM7 plays mailbox snd_src[0] once on channel 0 (UI boot jingle)
 #define ODSI_CMD_HW_GET     0x09  // ARM7 reads volume / backlight / battery into mailbox hw, sets hw.valid
 #define ODSI_CMD_HW_SET     0x0A  // DSi: ARM7 writes mailbox hw.vol (0-31) / hw.bright (0-4) over I2C
+#define ODSI_CMD_RTC_SET    0x0B  // ARM7 writes mailbox rtc (year 0-99, 24 h) to the RTC, resyncs, sets rtc.done
 
 // Mailbox in main RAM. ARM7 has no cache. ARM9 must flush the range.
 // DSi mode (16 MB): below DTCM (0x02FF4000). libnds lets the heap grow up to
@@ -103,6 +104,8 @@ typedef struct {
     // DSi volume (0-31) and backlight (0-4) of the power management chip (own cache line).
     // batt: bit 6 = read, bits 0-3 = level (DSi: 0/1/3/7/15; DS: 1 = low, 15 = ok), bit 7 = charging
     struct { volatile uint8_t vol, bright, valid, batt; } hw __attribute__((aligned(32)));
+    // Internet clock: the ARM9 writes local time here, then ODSI_CMD_RTC_SET (own cache line).
+    struct { volatile uint8_t year, month, day, wday, hour, min, sec, done; } rtc __attribute__((aligned(32)));
 } odsi_mbox_t;
 // (checked on both CPUs: the mailbox must end before the ARM7 marker line)
 _Static_assert(sizeof(odsi_mbox_t) <= ODSI_A7DIAG_OFFSET, "mailbox size");

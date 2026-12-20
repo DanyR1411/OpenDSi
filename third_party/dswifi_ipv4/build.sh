@@ -5,7 +5,8 @@
 # Output: third_party/dswifi_ipv4/lib/libdswifi9.a (used by src/Makefile.arm9).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
-source "$HERE/../../env.sh"
+# En CI (contenedor BlocksDS) BLOCKSDS ya esta definido: no usar env.sh
+if [ -z "$BLOCKSDS" ]; then source "$HERE/../../env.sh"; fi
 WORK="$(mktemp -d)"
 git clone -q https://github.com/blocksds/dswifi.git "$WORK/dswifi"
 cd "$WORK/dswifi"

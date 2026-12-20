@@ -195,7 +195,9 @@ void gba_rtc_reset(gba_t *g)
     void *ctx = c->ctx;
     memset(c, 0, sizeof(*c));
     c->now = now; c->ctx = ctx;
-    c->status = 0x40;                            // 24-hour mode, power never lost
+    c->status = 0x00;                            // 12-hour mode, power never lost
+                                                 // Emerald validates bit 6 as 12/24h
+                                                 // and expects 12h on a fresh cart.
     const u8 *p = gba_rom_page0(g);              // (no patch yet: have_orig is false)
     memcpy(c->orig, p + 0xC4, 6);
     c->have_orig = true;

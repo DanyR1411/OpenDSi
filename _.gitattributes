@@ -1,0 +1,18 @@
+# Los archivos del build deben ser LF en Linux/CI (en Windows con autocrlf
+# se convertian a CRLF y rompian make y los scripts).
+Makefile*        text eol=lf
+*.sh             text eol=lf
+*.s              text eol=lf
+*.S              text eol=lf
+*.ld             text eol=lf
+*.mem            text eol=lf
+*.specs          text eol=lf
+*.c              text eol=lf
+*.h              text eol=lf
+*.py             text eol=lf
+*.yml            text eol=lf
+*.patch          text eol=lf
+*.nds binary
+*.gba binary
+*.png binary
+*.ttf binary

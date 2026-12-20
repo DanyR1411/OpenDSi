@@ -2,25 +2,55 @@ name: Build
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write   # solo se usa para publicar el release en los tags v*
 
 jobs:
   build:
     runs-on: ubuntu-latest
     container:
+      # Imagen oficial de BlocksDS: ya trae Wonderful Toolchain (arm-none-eabi-gcc)
+      # y BlocksDS en /opt/wonderful y /opt/blocksds/core, que son los valores
+      # por defecto de src/Makefile, Makefile.arm9 y Makefile.arm7.
       image: skylyrac/blocksds:slim-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build ROM
-        run: make -C src
+      - name: Versiones del toolchain
+        run: |
+          arm-none-eabi-gcc --version | head -1 || /opt/wonderful/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc --version | head -1
+          ls /opt/blocksds/core/tools/ndstool/ndstool
 
-      - name: Upload artifact
+      # Opcional: DSWiFi solo IPv4 (-14 KB). Si falla, Makefile.arm9 usa la
+      # libreria estandar de BlocksDS y el build sigue funcionando.
+      - name: DSWiFi IPv4-only (opcional)
+        continue-on-error: true
+        run: bash third_party/dswifi_ipv4/build.sh
+
+      - name: Compilar OpenDSi.nds (release)
+        run: make -C src -j"$(nproc)"
+
+      - name: Comprobar resultado
+        run: |
+          ls -l src/OpenDSi.nds
+          test -s src/OpenDSi.nds
+
+      - name: Subir artefacto
         uses: actions/upload-artifact@v4
         with:
           name: OpenDSi-nds
           path: src/OpenDSi.nds
           if-no-files-found: error
+
+      - name: Publicar release (solo tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: src/OpenDSi.nds

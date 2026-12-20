@@ -37,7 +37,11 @@ jobs:
           # .../core/tools/ndstool/ndstool -> .../core
           BLOCKSDS_DIR="$(dirname "$(dirname "$(dirname "$NDSTOOL")")")"
           # .../toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc -> raiz de wonderful
-          WONDERFUL_DIR="$(dirname "$(dirname "$(dirname "$(dirname "$(dirname "$GCC")")")")")"
+          WONDERFUL_DIR="${GCC%/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc}"
+          if [ "$WONDERFUL_DIR" = "$GCC" ]; then
+            echo "::error::Ruta inesperada del compilador: $GCC"; exit 1
+          fi
+          test -x "$WONDERFUL_DIR/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc"
           echo "BLOCKSDS=$BLOCKSDS_DIR"
           echo "WONDERFUL_TOOLCHAIN=$WONDERFUL_DIR"
           echo "BLOCKSDS=$BLOCKSDS_DIR" >> "$GITHUB_ENV"

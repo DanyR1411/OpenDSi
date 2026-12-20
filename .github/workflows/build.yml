@@ -14,8 +14,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container:
-      # Imagen oficial de BlocksDS (trae Wonderful Toolchain y BlocksDS).
-      image: skylyrac/blocksds:slim-latest
+      # Imagen oficial de BlocksDS fijada en v1.25.0 (la version exacta con la
+      # que OpenDSi, odsi_arm9.ld y third_party/dswifi_ipv4 fueron creados).
+      # v2.x cambia el modelo de IRQ/FIFO/DSWiFi y provoca pantalla roja (hang).
+      image: skylyrac/blocksds:slim-v1.25.0
 
     steps:
       - name: Checkout

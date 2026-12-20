@@ -14,19 +14,36 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container:
-      # Imagen oficial de BlocksDS: ya trae Wonderful Toolchain (arm-none-eabi-gcc)
-      # y BlocksDS en /opt/wonderful y /opt/blocksds/core, que son los valores
-      # por defecto de src/Makefile, Makefile.arm9 y Makefile.arm7.
+      # Imagen oficial de BlocksDS (trae Wonderful Toolchain y BlocksDS).
       image: skylyrac/blocksds:slim-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Versiones del toolchain
+      # No se asume ninguna ruta: se usan las variables que ya trae la imagen
+      # y, si faltan, se buscan ndstool y arm-none-eabi-gcc en el disco.
+      - name: Detectar toolchain
         run: |
-          arm-none-eabi-gcc --version | head -1 || /opt/wonderful/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc --version | head -1
-          ls /opt/blocksds/core/tools/ndstool/ndstool
+          echo "Entorno de la imagen: BLOCKSDS='$BLOCKSDS' WONDERFUL_TOOLCHAIN='$WONDERFUL_TOOLCHAIN'"
+          ls -la /opt || true
+
+          NDSTOOL="$(find / -type f -name ndstool -perm -u+x 2>/dev/null | head -1)"
+          GCC="$(find / -type f -name arm-none-eabi-gcc 2>/dev/null | head -1)"
+          echo "ndstool encontrado: ${NDSTOOL:-NINGUNO}"
+          echo "arm-none-eabi-gcc encontrado: ${GCC:-NINGUNO}"
+          [ -n "$NDSTOOL" ] && [ -n "$GCC" ] || { echo "::error::El contenedor no trae el toolchain"; exit 1; }
+
+          # .../core/tools/ndstool/ndstool -> .../core
+          BLOCKSDS_DIR="$(dirname "$(dirname "$(dirname "$NDSTOOL")")")"
+          # .../toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc -> raiz de wonderful
+          WONDERFUL_DIR="$(dirname "$(dirname "$(dirname "$(dirname "$(dirname "$GCC")")")")")"
+          echo "BLOCKSDS=$BLOCKSDS_DIR"
+          echo "WONDERFUL_TOOLCHAIN=$WONDERFUL_DIR"
+          echo "BLOCKSDS=$BLOCKSDS_DIR" >> "$GITHUB_ENV"
+          echo "BLOCKSDSEXT=$(dirname "$BLOCKSDS_DIR")/external" >> "$GITHUB_ENV"
+          echo "WONDERFUL_TOOLCHAIN=$WONDERFUL_DIR" >> "$GITHUB_ENV"
+          "$GCC" --version | head -1
 
       # Opcional: DSWiFi solo IPv4 (-14 KB). Si falla, Makefile.arm9 usa la
       # libreria estandar de BlocksDS y el build sigue funcionando.

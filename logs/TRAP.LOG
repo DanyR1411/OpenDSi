@@ -1,0 +1,288 @@
+T=1253 SCREEN why=boot DISPCNT=00010800 DISPCNT_SUB=00010800 BG0CNT=0000 BG1CNT=0000 BG2CNT=0000 BG3CNT=1f00 MASTER_BRIGHT=0000 BLDCNT=0000 POWCNT=8203
+T=1253 PALETTE why=boot main_hash=1f8ce9da main_uniform=0 main_c0=0c42 sub_hash=1f8ce9da sub_uniform=0 sub_c0=0c42
+T=88 SCREEN why=boot DISPCNT=00010800 DISPCNT_SUB=00010800 BG0CNT=0000 BG1CNT=0000 BG2CNT=0000 BG3CNT=1f00 MASTER_BRIGHT=0000 BLDCNT=0000 POWCNT=8203
+T=88 PALETTE why=boot main_hash=1f8ce9da main_uniform=0 main_c0=0c42 sub_hash=1f8ce9da sub_uniform=0 sub_c0=0c42
+T=15101 GBA_BEGIN path=/roms/gba/Pokémon Unbound v2.1.1.1.gba
+T=15181 GBA_HEADER title=POKEMON FIRE code=BPRE size=33554432 fixed96=1 complement=1 entry=08000204
+T=19767 GBA_SAVE rtc=0 type=FLASH tag=FLASH1M_V103 tag_off=006fbe54 bytes=131072 scan_ms=4562
+T=19789 GBA_MEMPLAN rom_size=33554432 rom_cache_max=12582912 rom_fits=0 paging_needed=1
+T=19811 GBA_ANALYSIS_DONE analysis_ms=4711 next=core_run
+T=19829 GBA_NWCODE ok=1 why=ok bytes=72456 at=03700000 data=49152
+T=19909 GBA_HEAP ewram=02161800 vram=021ac000 arena=00000000 cache=0245e000 off=0,0,0
+T=19924 GBA_TIER wram_a=on mbk1=8d898581->88848081 mbk6=07b03780 mbk9=00000001 end=037b0000
+T=19933 GBA_TIER on=1 base=0371e000 words=149504
+T=19944 GBA_STUBMAP base=01007000 tseg=0 ld0=0/318/594 st0=1b8/43c/6b0 r0=80c/91c ld1=0/0/0 st1=0/0/0 r1=0/0 ldf=a30 stfe=c98 ldp=0 tx=0 end=f58
+T=19993 GBA_SAVE_LOAD path=/roms/gba/Pokémon Unbound v2.1.1.1.sav bytes=131072 loaded=0
+T=20013 GBA_RUN_BEGIN path=/roms/gba/Pokémon Unbound v2.1.1.1.gba size=33554432 frames=4294967295 cache_slots=176 cache_kb=11264 heap_top=02f61000 arm9_mhz_before=134 arm9_mhz=134 core_bytes=8192 core_at=02ff4100
+T=20044 GBA_TIER itcm_mirror=1
+T=20075 GBA_DISPCNT frame=0 value=0080 mode=0 forced_blank=1 bg=0 obj=0 pc=081e3b82
+T=20189 GBA_AUDIO start gba_period=1254 rate_hz=13378 vol=127/127 pan=127/0
+T=20457 GBA_DISPCNT frame=12 value=0000 mode=0 forced_blank=0 bg=0 obj=0 pc=080009f0
+T=20781 GBA_DISPCNT frame=13 value=0140 mode=0 forced_blank=0 bg=1 obj=0 pc=080009f0
+T=21537 GBA_FRAME frame=60 real_ms=1494 fps_x10=401 dispcnt=0140 bldcnt=0000 bldy=00 pc=0800089c instructions=1466961 spin_skipped=677217 page_misses=22 miss_ms=343 render_ms=31 poll_ms=6 frame_cb_ms=511 xl_blocks=0 xl_ms=0
+T=22540 GBA_FRAME frame=120 real_ms=2497 fps_x10=480 dispcnt=0140 bldcnt=0000 bldy=00 pc=0800089c instructions=1756788 spin_skipped=677217 page_misses=22 miss_ms=343 render_ms=45 poll_ms=16 frame_cb_ms=1290 xl_blocks=0 xl_ms=0
+T=23784 GBA_FRAME frame=180 real_ms=3741 fps_x10=481 dispcnt=0140 bldcnt=0000 bldy=00 pc=03007d42 instructions=2690505 spin_skipped=677217 page_misses=28 miss_ms=400 render_ms=56 poll_ms=24 frame_cb_ms=2030 xl_blocks=0 xl_ms=0
+T=24293 GBA_DISPCNT frame=192 value=0000 mode=0 forced_blank=0 bg=0 obj=0 pc=080009f0
+T=24354 GBA_DISPCNT frame=193 value=1040 mode=0 forced_blank=0 bg=0 obj=1 pc=080009f0
+T=24518 GBA_DISPCNT frame=198 value=5040 mode=0 forced_blank=0 bg=0 obj=1 pc=08000af8
+T=24549 GBA_DISPCNT frame=199 value=5840 mode=0 forced_blank=0 bg=8 obj=1 pc=080013dc
+T=25441 GBA_FRAME frame=240 real_ms=5398 fps_x10=444 dispcnt=5840 bldcnt=0000 bldy=00 pc=0800089c instructions=5400482 spin_skipped=677217 page_misses=41 miss_ms=683 render_ms=81 poll_ms=49 frame_cb_ms=2096 xl_blocks=0 xl_ms=0
+T=26395 GBA_FRAME frame=300 real_ms=6352 fps_x10=472 dispcnt=5840 bldcnt=0000 bldy=00 pc=0800089c instructions=8558741 spin_skipped=677217 page_misses=42 miss_ms=723 render_ms=92 poll_ms=69 frame_cb_ms=2190 xl_blocks=0 xl_ms=0
+T=27430 GBA_FRAME frame=360 real_ms=7387 fps_x10=487 dispcnt=5840 bldcnt=0000 bldy=00 pc=0800089c instructions=11792636 spin_skipped=677217 page_misses=44 miss_ms=794 render_ms=104 poll_ms=90 frame_cb_ms=2348 xl_blocks=0 xl_ms=0
+T=27566 GBA_DISPCNT frame=369 value=5c40 mode=0 forced_blank=0 bg=c obj=1 pc=080013dc
+T=28397 GBA_FRAME frame=420 real_ms=8354 fps_x10=502 dispcnt=5c40 bldcnt=3f44 bldy=00 pc=0800089c instructions=14241390 spin_skipped=677217 page_misses=45 miss_ms=806 render_ms=116 poll_ms=101 frame_cb_ms=2635 xl_blocks=0 xl_ms=0
+T=29398 GBA_FRAME frame=480 real_ms=9355 fps_x10=513 dispcnt=5c40 bldcnt=0000 bldy=00 pc=0800089c instructions=16415951 spin_skipped=677217 page_misses=45 miss_ms=806 render_ms=130 poll_ms=113 frame_cb_ms=3096 xl_blocks=0 xl_ms=0
+T=30420 GBA_FRAME frame=540 real_ms=10377 fps_x10=520 dispcnt=5c40 bldcnt=3f50 bldy=00 pc=0800089c instructions=18680847 spin_skipped=677217 page_misses=46 miss_ms=842 render_ms=146 poll_ms=121 frame_cb_ms=3499 xl_blocks=0 xl_ms=0
+T=31407 GBA_M4A_OFF frame=600
+T=31407 GBA_FRAME frame=600 real_ms=11364 fps_x10=527 dispcnt=5c40 bldcnt=3f50 bldy=00 pc=0800089c instructions=21677787 spin_skipped=677217 page_misses=47 miss_ms=876 render_ms=163 poll_ms=142 frame_cb_ms=3740 xl_blocks=0 xl_ms=0
+T=32424 GBA_FRAME frame=660 real_ms=12381 fps_x10=533 dispcnt=5c40 bldcnt=3f54 bldy=00 pc=0800089c instructions=24428152 spin_skipped=677217 page_misses=47 miss_ms=876 render_ms=181 poll_ms=165 frame_cb_ms=4105 xl_blocks=0 xl_ms=0
+T=32788 GBA_DISPCNT frame=681 value=5840 mode=0 forced_blank=0 bg=8 obj=1 pc=080013dc
+T=33282 GBA_DISPCNT frame=707 value=1040 mode=0 forced_blank=0 bg=0 obj=1 pc=03003588
+T=33318 GBA_AUDIO start gba_period=627 rate_hz=26757 vol=127/127 pan=127/0
+T=33570 GBA_DISPCNT frame=710 value=1640 mode=0 forced_blank=0 bg=6 obj=1 pc=080009fc
+T=33647 GBA_DISPCNT frame=711 value=1240 mode=0 forced_blank=0 bg=2 obj=1 pc=080013dc
+T=33771 GBA_FRAME frame=720 real_ms=13728 fps_x10=524 dispcnt=1240 bldcnt=0000 bldy=00 pc=0800089c instructions=26535575 spin_skipped=695418 page_misses=55 miss_ms=1067 render_ms=207 poll_ms=174 frame_cb_ms=4576 xl_blocks=0 xl_ms=0
+T=34458 GBA_DISPCNT frame=756 value=1640 mode=0 forced_blank=0 bg=6 obj=1 pc=089d9158
+T=34853 GBA_FRAME frame=780 real_ms=14810 fps_x10=526 dispcnt=1640 bldcnt=0000 bldy=00 pc=0800089c instructions=31070938 spin_skipped=695418 page_misses=60 miss_ms=1205 render_ms=220 poll_ms=192 frame_cb_ms=4645 xl_blocks=0 xl_ms=0
+T=35742 GBA_DISPCNT frame=833 value=1740 mode=0 forced_blank=0 bg=7 obj=1 pc=089d9158
+T=35872 GBA_FRAME frame=840 real_ms=15829 fps_x10=530 dispcnt=1740 bldcnt=0000 bldy=00 pc=0800089c instructions=35172813 spin_skipped=695418 page_misses=60 miss_ms=1205 render_ms=233 poll_ms=212 frame_cb_ms=4896 xl_blocks=0 xl_ms=0
+T=36874 GBA_FRAME frame=900 real_ms=16831 fps_x10=534 dispcnt=1740 bldcnt=0000 bldy=00 pc=0800089c instructions=39260680 spin_skipped=695418 page_misses=60 miss_ms=1205 render_ms=245 poll_ms=226 frame_cb_ms=5143 xl_blocks=0 xl_ms=0
+T=37207 GBA_DISPCNT frame=918 value=1340 mode=0 forced_blank=0 bg=3 obj=1 pc=089d9158
+T=37739 GBA_DISPCNT frame=951 value=9340 mode=0 forced_blank=0 bg=3 obj=1 pc=089d9158
+T=37913 GBA_FRAME frame=960 real_ms=17870 fps_x10=537 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=43740542 spin_skipped=695418 page_misses=60 miss_ms=1205 render_ms=259 poll_ms=239 frame_cb_ms=5254 xl_blocks=0 xl_ms=0
+T=38913 GBA_FRAME frame=1020 real_ms=18870 fps_x10=540 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=48825848 spin_skipped=695418 page_misses=60 miss_ms=1205 render_ms=271 poll_ms=266 frame_cb_ms=5301 xl_blocks=0 xl_ms=0
+T=40032 GBA_FRAME frame=1080 real_ms=19989 fps_x10=540 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=54272032 spin_skipped=695418 page_misses=62 miss_ms=1257 render_ms=281 poll_ms=286 frame_cb_ms=5344 xl_blocks=0 xl_ms=0
+T=41082 GBA_FRAME frame=1140 real_ms=21039 fps_x10=541 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=59549201 spin_skipped=695418 page_misses=62 miss_ms=1257 render_ms=295 poll_ms=305 frame_cb_ms=5400 xl_blocks=0 xl_ms=0
+T=42122 GBA_FRAME frame=1200 real_ms=22079 fps_x10=543 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=64766647 spin_skipped=695418 page_misses=62 miss_ms=1257 render_ms=306 poll_ms=332 frame_cb_ms=5451 xl_blocks=0 xl_ms=0
+T=43176 GBA_FRAME frame=1260 real_ms=23133 fps_x10=544 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=70156871 spin_skipped=695418 page_misses=62 miss_ms=1257 render_ms=319 poll_ms=357 frame_cb_ms=5510 xl_blocks=0 xl_ms=0
+T=44199 GBA_FRAME frame=1320 real_ms=24156 fps_x10=546 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=75387650 spin_skipped=695418 page_misses=62 miss_ms=1257 render_ms=334 poll_ms=375 frame_cb_ms=5557 xl_blocks=0 xl_ms=0
+T=45281 GBA_FRAME frame=1380 real_ms=25238 fps_x10=546 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=80621989 spin_skipped=695418 page_misses=62 miss_ms=1257 render_ms=348 poll_ms=397 frame_cb_ms=5671 xl_blocks=0 xl_ms=0
+T=46304 GBA_FRAME frame=1440 real_ms=26261 fps_x10=548 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=85806135 spin_skipped=695418 page_misses=63 miss_ms=1268 render_ms=358 poll_ms=418 frame_cb_ms=5745 xl_blocks=0 xl_ms=0
+T=47306 GBA_FRAME frame=1500 real_ms=27263 fps_x10=550 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=90911744 spin_skipped=695418 page_misses=63 miss_ms=1268 render_ms=370 poll_ms=439 frame_cb_ms=5869 xl_blocks=0 xl_ms=0
+T=48326 GBA_FRAME frame=1560 real_ms=28283 fps_x10=551 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=96069783 spin_skipped=695418 page_misses=63 miss_ms=1268 render_ms=385 poll_ms=461 frame_cb_ms=5948 xl_blocks=0 xl_ms=0
+T=49530 GBA_FRAME frame=1620 real_ms=29487 fps_x10=549 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=101370974 spin_skipped=695418 page_misses=68 miss_ms=1408 render_ms=397 poll_ms=488 frame_cb_ms=6016 xl_blocks=0 xl_ms=0
+T=50511 GBA_FRAME frame=1680 real_ms=30468 fps_x10=551 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=106315525 spin_skipped=695418 page_misses=69 miss_ms=1417 render_ms=408 poll_ms=517 frame_cb_ms=6068 xl_blocks=0 xl_ms=0
+T=52105 GBA_FRAME frame=1740 real_ms=32062 fps_x10=542 dispcnt=9340 bldcnt=0081 bldy=0d pc=03007d1e instructions=112106603 spin_skipped=695418 page_misses=70 miss_ms=1428 render_ms=424 poll_ms=539 frame_cb_ms=6142 xl_blocks=0 xl_ms=0
+T=52315 GBA_DISPCNT frame=1745 value=0000 mode=0 forced_blank=0 bg=0 obj=0 pc=03003588
+T=52353 GBA_DISPCNT frame=1746 value=3040 mode=0 forced_blank=0 bg=0 obj=1 pc=03003588
+T=52482 GBA_DISPCNT frame=1748 value=3140 mode=0 forced_blank=0 bg=1 obj=1 pc=080009f0
+T=53302 GBA_FRAME frame=1800 real_ms=33259 fps_x10=541 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=114750472 spin_skipped=695418 page_misses=75 miss_ms=1495 render_ms=442 poll_ms=558 frame_cb_ms=6513 xl_blocks=0 xl_ms=0
+T=54302 GBA_FRAME frame=1860 real_ms=34259 fps_x10=542 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=116250823 spin_skipped=695418 page_misses=75 miss_ms=1495 render_ms=454 poll_ms=573 frame_cb_ms=7138 xl_blocks=0 xl_ms=0
+T=88 SCREEN why=boot DISPCNT=00010800 DISPCNT_SUB=00010800 BG0CNT=0000 BG1CNT=0000 BG2CNT=0000 BG3CNT=1f00 MASTER_BRIGHT=0000 BLDCNT=0000 POWCNT=8203
+T=88 PALETTE why=boot main_hash=1f8ce9da main_uniform=0 main_c0=0c42 sub_hash=1f8ce9da sub_uniform=0 sub_c0=0c42
+T=10791 GBA_BEGIN path=/roms/gba/Pokémon Unbound v2.1.1.1.gba
+T=10879 GBA_HEADER title=POKEMON FIRE code=BPRE size=33554432 fixed96=1 complement=1 entry=08000204
+T=15455 GBA_SAVE rtc=0 type=FLASH tag=FLASH1M_V103 tag_off=006fbe54 bytes=131072 scan_ms=4551
+T=15482 GBA_MEMPLAN rom_size=33554432 rom_cache_max=12582912 rom_fits=0 paging_needed=1
+T=15513 GBA_ANALYSIS_DONE analysis_ms=4722 next=core_run
+T=15538 GBA_NWCODE ok=1 why=ok bytes=72456 at=03700000 data=49152
+T=15630 GBA_HEAP ewram=02161800 vram=021ac000 arena=00000000 cache=0245e000 off=0,0,0
+T=15656 GBA_TIER wram_a=on mbk1=8d898581->88848081 mbk6=07b03780 mbk9=00000001 end=037b0000
+T=15682 GBA_TIER on=1 base=0371e000 words=149504
+T=15705 GBA_STUBMAP base=01007000 tseg=0 ld0=0/318/594 st0=1b8/43c/6b0 r0=80c/91c ld1=0/0/0 st1=0/0/0 r1=0/0 ldf=a30 stfe=c98 ldp=0 tx=0 end=f58
+T=15777 GBA_SAVE_LOAD path=/roms/gba/Pokémon Unbound v2.1.1.1.sav bytes=131072 loaded=0
+T=15800 GBA_RUN_BEGIN path=/roms/gba/Pokémon Unbound v2.1.1.1.gba size=33554432 frames=4294967295 cache_slots=176 cache_kb=11264 heap_top=02f61000 arm9_mhz_before=134 arm9_mhz=134 core_bytes=8192 core_at=02ff4100
+T=15827 GBA_TIER itcm_mirror=1
+T=15859 GBA_DISPCNT frame=0 value=0080 mode=0 forced_blank=1 bg=0 obj=0 pc=081e3b82
+T=15973 GBA_AUDIO start gba_period=1254 rate_hz=13378 vol=127/127 pan=127/0
+T=16321 GBA_DISPCNT frame=12 value=0000 mode=0 forced_blank=0 bg=0 obj=0 pc=080009f0
+T=16658 GBA_DISPCNT frame=13 value=0140 mode=0 forced_blank=0 bg=1 obj=0 pc=080009f0
+T=17408 GBA_FRAME frame=60 real_ms=1581 fps_x10=379 dispcnt=0140 bldcnt=0000 bldy=00 pc=0800089c instructions=1466961 spin_skipped=677217 page_misses=22 miss_ms=341 render_ms=28 poll_ms=11 frame_cb_ms=575 xl_blocks=0 xl_ms=0
+T=18411 GBA_FRAME frame=120 real_ms=2584 fps_x10=464 dispcnt=0140 bldcnt=0000 bldy=00 pc=0800089c instructions=1756788 spin_skipped=677217 page_misses=22 miss_ms=341 render_ms=47 poll_ms=13 frame_cb_ms=1361 xl_blocks=0 xl_ms=0
+T=19671 GBA_FRAME frame=180 real_ms=3844 fps_x10=468 dispcnt=0140 bldcnt=0000 bldy=00 pc=03007d42 instructions=2690601 spin_skipped=677217 page_misses=28 miss_ms=398 render_ms=58 poll_ms=18 frame_cb_ms=2118 xl_blocks=0 xl_ms=0
+T=20181 GBA_DISPCNT frame=192 value=0000 mode=0 forced_blank=0 bg=0 obj=0 pc=080009f0
+T=20260 GBA_DISPCNT frame=193 value=1040 mode=0 forced_blank=0 bg=0 obj=1 pc=080009f0
+T=20417 GBA_DISPCNT frame=198 value=5040 mode=0 forced_blank=0 bg=0 obj=1 pc=08000af8
+T=20462 GBA_DISPCNT frame=199 value=5840 mode=0 forced_blank=0 bg=8 obj=1 pc=080013dc
+T=21347 GBA_FRAME frame=240 real_ms=5520 fps_x10=434 dispcnt=5840 bldcnt=0000 bldy=00 pc=0800089c instructions=5400578 spin_skipped=677217 page_misses=41 miss_ms=679 render_ms=78 poll_ms=29 frame_cb_ms=2179 xl_blocks=0 xl_ms=0
+T=21618 GBA_AUDIO start gba_period=627 rate_hz=26757 vol=127/127 pan=127/0
+T=21619 GBA_DISPCNT frame=247 value=1040 mode=0 forced_blank=0 bg=0 obj=1 pc=080009f0
+T=21948 GBA_DISPCNT frame=250 value=1640 mode=0 forced_blank=0 bg=6 obj=1 pc=080009f0
+T=22049 GBA_DISPCNT frame=251 value=1240 mode=0 forced_blank=0 bg=2 obj=1 pc=080009f0
+T=22874 GBA_DISPCNT frame=296 value=1640 mode=0 forced_blank=0 bg=6 obj=1 pc=080009f0
+T=22973 GBA_DISPCNT frame=298 value=1340 mode=0 forced_blank=0 bg=3 obj=1 pc=080009f0
+T=23044 GBA_FRAME frame=300 real_ms=7217 fps_x10=415 dispcnt=1340 bldcnt=0000 bldy=00 pc=0800089c instructions=9413860 spin_skipped=686589 page_misses=56 miss_ms=1067 render_ms=101 poll_ms=41 frame_cb_ms=2277 xl_blocks=0 xl_ms=0
+T=23077 GBA_DISPCNT frame=300 value=9340 mode=0 forced_blank=0 bg=3 obj=1 pc=080009f0
+T=24110 GBA_FRAME frame=360 real_ms=8283 fps_x10=434 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=14572285 spin_skipped=686589 page_misses=56 miss_ms=1067 render_ms=115 poll_ms=60 frame_cb_ms=2334 xl_blocks=0 xl_ms=0
+T=25272 GBA_FRAME frame=420 real_ms=9445 fps_x10=444 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=19421512 spin_skipped=686589 page_misses=61 miss_ms=1201 render_ms=129 poll_ms=77 frame_cb_ms=2398 xl_blocks=0 xl_ms=0
+T=26333 GBA_FRAME frame=480 real_ms=10506 fps_x10=456 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=24636588 spin_skipped=686589 page_misses=62 miss_ms=1211 render_ms=141 poll_ms=89 frame_cb_ms=2486 xl_blocks=0 xl_ms=0
+T=27989 GBA_FRAME frame=540 real_ms=12162 fps_x10=444 dispcnt=9340 bldcnt=0081 bldy=0d pc=08006cc0 instructions=30632841 spin_skipped=686589 page_misses=63 miss_ms=1222 render_ms=156 poll_ms=106 frame_cb_ms=2541 xl_blocks=0 xl_ms=0
+T=28082 GBA_DISPCNT frame=542 value=0000 mode=0 forced_blank=0 bg=0 obj=0 pc=080009f0
+T=28126 GBA_DISPCNT frame=543 value=3040 mode=0 forced_blank=0 bg=0 obj=1 pc=080009f0
+T=28273 GBA_DISPCNT frame=545 value=3140 mode=0 forced_blank=0 bg=1 obj=1 pc=080009f0
+T=29179 GBA_M4A_OFF frame=600
+T=29179 GBA_FRAME frame=600 real_ms=13352 fps_x10=449 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=33092438 spin_skipped=686589 page_misses=68 miss_ms=1305 render_ms=173 poll_ms=115 frame_cb_ms=2969 xl_blocks=0 xl_ms=0
+T=30182 GBA_FRAME frame=660 real_ms=14355 fps_x10=459 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=34601851 spin_skipped=686589 page_misses=68 miss_ms=1305 render_ms=190 poll_ms=123 frame_cb_ms=3596 xl_blocks=0 xl_ms=0
+T=31186 GBA_FRAME frame=720 real_ms=15359 fps_x10=468 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=36211103 spin_skipped=686589 page_misses=69 miss_ms=1335 render_ms=214 poll_ms=127 frame_cb_ms=4158 xl_blocks=0 xl_ms=0
+T=32188 GBA_FRAME frame=780 real_ms=16361 fps_x10=476 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=37776512 spin_skipped=686589 page_misses=69 miss_ms=1335 render_ms=235 poll_ms=136 frame_cb_ms=4755 xl_blocks=0 xl_ms=0
+T=33191 GBA_FRAME frame=840 real_ms=17364 fps_x10=483 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=39379581 spin_skipped=686589 page_misses=69 miss_ms=1335 render_ms=260 poll_ms=147 frame_cb_ms=5378 xl_blocks=0 xl_ms=0
+T=34194 GBA_FRAME frame=900 real_ms=18367 fps_x10=490 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=40974099 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=277 poll_ms=151 frame_cb_ms=5990 xl_blocks=0 xl_ms=0
+T=35213 GBA_FRAME frame=960 real_ms=19386 fps_x10=495 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=42474450 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=290 poll_ms=159 frame_cb_ms=6647 xl_blocks=0 xl_ms=0
+T=36199 GBA_FRAME frame=1020 real_ms=20372 fps_x10=500 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=43983863 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=309 poll_ms=166 frame_cb_ms=7269 xl_blocks=0 xl_ms=0
+T=37219 GBA_FRAME frame=1080 real_ms=21392 fps_x10=504 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=45493276 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=323 poll_ms=174 frame_cb_ms=7929 xl_blocks=0 xl_ms=0
+T=38222 GBA_FRAME frame=1140 real_ms=22395 fps_x10=509 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=46993627 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=339 poll_ms=186 frame_cb_ms=8577 xl_blocks=0 xl_ms=0
+T=39225 GBA_FRAME frame=1200 real_ms=23398 fps_x10=512 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=48503040 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=355 poll_ms=193 frame_cb_ms=9221 xl_blocks=0 xl_ms=0
+T=40228 GBA_FRAME frame=1260 real_ms=24401 fps_x10=516 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=50012453 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=370 poll_ms=204 frame_cb_ms=9870 xl_blocks=0 xl_ms=0
+T=41231 GBA_FRAME frame=1320 real_ms=25404 fps_x10=519 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=51512804 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=384 poll_ms=210 frame_cb_ms=10515 xl_blocks=0 xl_ms=0
+T=42234 GBA_FRAME frame=1380 real_ms=26406 fps_x10=522 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=53022217 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=400 poll_ms=218 frame_cb_ms=11163 xl_blocks=0 xl_ms=0
+T=43237 GBA_FRAME frame=1440 real_ms=27410 fps_x10=525 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=54531630 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=416 poll_ms=222 frame_cb_ms=11810 xl_blocks=0 xl_ms=0
+T=44239 GBA_FRAME frame=1500 real_ms=28412 fps_x10=527 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=56031981 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=431 poll_ms=230 frame_cb_ms=12457 xl_blocks=0 xl_ms=0
+T=45242 GBA_FRAME frame=1560 real_ms=29415 fps_x10=530 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=57541394 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=446 poll_ms=233 frame_cb_ms=13101 xl_blocks=0 xl_ms=0
+T=46246 GBA_FRAME frame=1620 real_ms=30419 fps_x10=532 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=59050807 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=460 poll_ms=242 frame_cb_ms=13746 xl_blocks=0 xl_ms=0
+T=47248 GBA_FRAME frame=1680 real_ms=31421 fps_x10=534 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=60551158 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=475 poll_ms=253 frame_cb_ms=14394 xl_blocks=0 xl_ms=0
+T=48251 GBA_FRAME frame=1740 real_ms=32424 fps_x10=536 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=62060571 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=490 poll_ms=259 frame_cb_ms=15039 xl_blocks=0 xl_ms=0
+T=49255 GBA_FRAME frame=1800 real_ms=33428 fps_x10=538 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=63569984 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=507 poll_ms=269 frame_cb_ms=15690 xl_blocks=0 xl_ms=0
+T=50274 GBA_FRAME frame=1860 real_ms=34447 fps_x10=539 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=65070335 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=521 poll_ms=275 frame_cb_ms=16352 xl_blocks=0 xl_ms=0
+T=51277 GBA_FRAME frame=1920 real_ms=35450 fps_x10=541 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=66579748 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=536 poll_ms=284 frame_cb_ms=17000 xl_blocks=0 xl_ms=0
+T=52280 GBA_FRAME frame=1980 real_ms=36453 fps_x10=543 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=68089162 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=552 poll_ms=290 frame_cb_ms=17648 xl_blocks=0 xl_ms=0
+T=53283 GBA_FRAME frame=2040 real_ms=37456 fps_x10=544 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=69589513 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=570 poll_ms=298 frame_cb_ms=18299 xl_blocks=0 xl_ms=0
+T=54285 GBA_FRAME frame=2100 real_ms=38458 fps_x10=546 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=71098926 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=586 poll_ms=306 frame_cb_ms=18947 xl_blocks=0 xl_ms=0
+T=55289 GBA_FRAME frame=2160 real_ms=39462 fps_x10=547 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=72608339 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=599 poll_ms=313 frame_cb_ms=19593 xl_blocks=0 xl_ms=0
+T=56291 GBA_FRAME frame=2220 real_ms=40464 fps_x10=548 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=74108690 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=614 poll_ms=323 frame_cb_ms=20240 xl_blocks=0 xl_ms=0
+T=57294 GBA_FRAME frame=2280 real_ms=41467 fps_x10=549 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=75618103 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=630 poll_ms=334 frame_cb_ms=20888 xl_blocks=0 xl_ms=0
+T=58298 GBA_FRAME frame=2340 real_ms=42471 fps_x10=550 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=77127516 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=648 poll_ms=343 frame_cb_ms=21538 xl_blocks=0 xl_ms=0
+T=59300 GBA_FRAME frame=2400 real_ms=43473 fps_x10=552 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=78627867 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=664 poll_ms=350 frame_cb_ms=22185 xl_blocks=0 xl_ms=0
+T=60303 GBA_FRAME frame=2460 real_ms=44476 fps_x10=553 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=80137280 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=681 poll_ms=360 frame_cb_ms=22835 xl_blocks=0 xl_ms=0
+T=61307 GBA_FRAME frame=2520 real_ms=45480 fps_x10=554 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=81646693 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=699 poll_ms=368 frame_cb_ms=23483 xl_blocks=0 xl_ms=0
+T=62309 GBA_FRAME frame=2580 real_ms=46482 fps_x10=555 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=83147044 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=715 poll_ms=376 frame_cb_ms=24132 xl_blocks=0 xl_ms=0
+T=63312 GBA_FRAME frame=2640 real_ms=47485 fps_x10=555 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=84656457 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=732 poll_ms=383 frame_cb_ms=24782 xl_blocks=0 xl_ms=0
+T=64315 GBA_FRAME frame=2700 real_ms=48488 fps_x10=556 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=86165870 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=744 poll_ms=392 frame_cb_ms=25429 xl_blocks=0 xl_ms=0
+T=65334 GBA_FRAME frame=2760 real_ms=49507 fps_x10=557 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=87666221 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=760 poll_ms=399 frame_cb_ms=26095 xl_blocks=0 xl_ms=0
+T=66337 GBA_FRAME frame=2820 real_ms=50510 fps_x10=558 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=89175634 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=776 poll_ms=407 frame_cb_ms=26737 xl_blocks=0 xl_ms=0
+T=67341 GBA_FRAME frame=2880 real_ms=51514 fps_x10=559 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=90685047 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=792 poll_ms=418 frame_cb_ms=27386 xl_blocks=0 xl_ms=0
+T=68343 GBA_FRAME frame=2940 real_ms=52516 fps_x10=559 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=92185398 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=804 poll_ms=425 frame_cb_ms=28029 xl_blocks=0 xl_ms=0
+T=69346 GBA_FRAME frame=3000 real_ms=53519 fps_x10=560 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=93694811 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=822 poll_ms=436 frame_cb_ms=28678 xl_blocks=0 xl_ms=0
+T=70350 GBA_FRAME frame=3060 real_ms=54523 fps_x10=561 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=95204224 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=837 poll_ms=441 frame_cb_ms=29325 xl_blocks=0 xl_ms=0
+T=71352 GBA_FRAME frame=3120 real_ms=55525 fps_x10=561 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=96704575 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=851 poll_ms=451 frame_cb_ms=29973 xl_blocks=0 xl_ms=0
+T=72355 GBA_FRAME frame=3180 real_ms=56528 fps_x10=562 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=98213989 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=865 poll_ms=456 frame_cb_ms=30621 xl_blocks=0 xl_ms=0
+T=73358 GBA_FRAME frame=3240 real_ms=57531 fps_x10=563 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=99723402 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=880 poll_ms=459 frame_cb_ms=31267 xl_blocks=0 xl_ms=0
+T=74378 GBA_FRAME frame=3300 real_ms=58551 fps_x10=563 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=101223753 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=896 poll_ms=465 frame_cb_ms=31933 xl_blocks=0 xl_ms=0
+T=75381 GBA_FRAME frame=3360 real_ms=59554 fps_x10=564 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=102733166 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=909 poll_ms=469 frame_cb_ms=32578 xl_blocks=0 xl_ms=0
+T=76388 GBA_FRAME frame=3420 real_ms=60561 fps_x10=564 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=104242579 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=925 poll_ms=481 frame_cb_ms=33233 xl_blocks=0 xl_ms=0
+T=77386 GBA_FRAME frame=3480 real_ms=61559 fps_x10=565 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=105739784 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=943 poll_ms=483 frame_cb_ms=33881 xl_blocks=0 xl_ms=0
+T=78389 GBA_FRAME frame=3540 real_ms=62562 fps_x10=565 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=107249200 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=959 poll_ms=496 frame_cb_ms=34528 xl_blocks=0 xl_ms=0
+T=79393 GBA_FRAME frame=3600 real_ms=63566 fps_x10=566 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=108758613 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=973 poll_ms=502 frame_cb_ms=35176 xl_blocks=0 xl_ms=0
+T=80395 GBA_FRAME frame=3660 real_ms=64568 fps_x10=566 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=110258964 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=989 poll_ms=513 frame_cb_ms=35825 xl_blocks=0 xl_ms=0
+T=81398 GBA_FRAME frame=3720 real_ms=65571 fps_x10=567 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=111768377 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1007 poll_ms=521 frame_cb_ms=36472 xl_blocks=0 xl_ms=0
+T=82402 GBA_FRAME frame=3780 real_ms=66575 fps_x10=567 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=113277790 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1024 poll_ms=529 frame_cb_ms=37121 xl_blocks=0 xl_ms=0
+T=83404 GBA_FRAME frame=3840 real_ms=67577 fps_x10=568 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=114778141 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1042 poll_ms=533 frame_cb_ms=37773 xl_blocks=0 xl_ms=0
+T=84407 GBA_FRAME frame=3900 real_ms=68580 fps_x10=568 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=116287554 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1057 poll_ms=539 frame_cb_ms=38420 xl_blocks=0 xl_ms=0
+T=85410 GBA_FRAME frame=3960 real_ms=69583 fps_x10=569 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=117796967 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1072 poll_ms=550 frame_cb_ms=39070 xl_blocks=0 xl_ms=0
+T=86413 GBA_FRAME frame=4020 real_ms=70586 fps_x10=569 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=119297318 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1088 poll_ms=553 frame_cb_ms=39719 xl_blocks=0 xl_ms=0
+T=87416 GBA_FRAME frame=4080 real_ms=71589 fps_x10=569 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=120806731 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1103 poll_ms=562 frame_cb_ms=40369 xl_blocks=0 xl_ms=0
+T=88419 GBA_FRAME frame=4140 real_ms=72592 fps_x10=570 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=122316144 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1116 poll_ms=567 frame_cb_ms=41017 xl_blocks=0 xl_ms=0
+T=89422 GBA_FRAME frame=4200 real_ms=73595 fps_x10=570 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=123816495 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1132 poll_ms=577 frame_cb_ms=41667 xl_blocks=0 xl_ms=0
+T=90425 GBA_FRAME frame=4260 real_ms=74598 fps_x10=571 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=125325908 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1147 poll_ms=583 frame_cb_ms=42314 xl_blocks=0 xl_ms=0
+T=91445 GBA_FRAME frame=4320 real_ms=75618 fps_x10=571 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=126835322 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1165 poll_ms=592 frame_cb_ms=42981 xl_blocks=0 xl_ms=0
+T=92447 GBA_FRAME frame=4380 real_ms=76620 fps_x10=571 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=128335673 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1180 poll_ms=599 frame_cb_ms=43631 xl_blocks=0 xl_ms=0
+T=93450 GBA_FRAME frame=4440 real_ms=77623 fps_x10=571 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=129845086 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1195 poll_ms=609 frame_cb_ms=44278 xl_blocks=0 xl_ms=0
+T=94454 GBA_FRAME frame=4500 real_ms=78627 fps_x10=572 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=131354499 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1214 poll_ms=617 frame_cb_ms=44930 xl_blocks=0 xl_ms=0
+T=95456 GBA_FRAME frame=4560 real_ms=79629 fps_x10=572 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=132854850 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1229 poll_ms=623 frame_cb_ms=45579 xl_blocks=0 xl_ms=0
+T=96459 GBA_FRAME frame=4620 real_ms=80632 fps_x10=572 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=134364263 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1245 poll_ms=635 frame_cb_ms=46229 xl_blocks=0 xl_ms=0
+T=97462 GBA_FRAME frame=4680 real_ms=81635 fps_x10=573 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=135873676 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1258 poll_ms=641 frame_cb_ms=46875 xl_blocks=0 xl_ms=0
+T=98465 GBA_FRAME frame=4740 real_ms=82638 fps_x10=573 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=137374027 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1273 poll_ms=653 frame_cb_ms=47524 xl_blocks=0 xl_ms=0
+T=99468 GBA_FRAME frame=4800 real_ms=83641 fps_x10=573 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=138883440 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1286 poll_ms=660 frame_cb_ms=48170 xl_blocks=0 xl_ms=0
+T=100488 GBA_FRAME frame=4860 real_ms=84661 fps_x10=574 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=140392853 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1302 poll_ms=670 frame_cb_ms=48834 xl_blocks=0 xl_ms=0
+T=101490 GBA_FRAME frame=4920 real_ms=85663 fps_x10=574 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=141893204 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1317 poll_ms=675 frame_cb_ms=49483 xl_blocks=0 xl_ms=0
+T=102493 GBA_FRAME frame=4980 real_ms=86666 fps_x10=574 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=143402617 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1331 poll_ms=684 frame_cb_ms=50127 xl_blocks=0 xl_ms=0
+T=103497 GBA_FRAME frame=5040 real_ms=87670 fps_x10=574 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=144912030 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1348 poll_ms=690 frame_cb_ms=50777 xl_blocks=0 xl_ms=0
+T=104499 GBA_FRAME frame=5100 real_ms=88672 fps_x10=575 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=146412381 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1361 poll_ms=698 frame_cb_ms=51423 xl_blocks=0 xl_ms=0
+T=105502 GBA_FRAME frame=5160 real_ms=89675 fps_x10=575 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=147921794 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1378 poll_ms=705 frame_cb_ms=52073 xl_blocks=0 xl_ms=0
+T=106506 GBA_FRAME frame=5220 real_ms=90679 fps_x10=575 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=149431207 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1394 poll_ms=711 frame_cb_ms=52721 xl_blocks=0 xl_ms=0
+T=107508 GBA_FRAME frame=5280 real_ms=91681 fps_x10=575 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=150931558 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1409 poll_ms=725 frame_cb_ms=53370 xl_blocks=0 xl_ms=0
+T=108511 GBA_FRAME frame=5340 real_ms=92684 fps_x10=576 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=152440971 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1425 poll_ms=730 frame_cb_ms=54018 xl_blocks=0 xl_ms=0
+T=109514 GBA_FRAME frame=5400 real_ms=93687 fps_x10=576 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=153950384 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1438 poll_ms=740 frame_cb_ms=54667 xl_blocks=0 xl_ms=0
+T=110517 GBA_FRAME frame=5460 real_ms=94690 fps_x10=576 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=155450736 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1455 poll_ms=747 frame_cb_ms=55318 xl_blocks=0 xl_ms=0
+T=111520 GBA_FRAME frame=5520 real_ms=95693 fps_x10=576 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=156960149 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1468 poll_ms=757 frame_cb_ms=55963 xl_blocks=0 xl_ms=0
+T=112523 GBA_FRAME frame=5580 real_ms=96696 fps_x10=577 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=158469562 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1484 poll_ms=766 frame_cb_ms=56614 xl_blocks=0 xl_ms=0
+T=113542 GBA_FRAME frame=5640 real_ms=97715 fps_x10=577 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=159969913 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1497 poll_ms=774 frame_cb_ms=57277 xl_blocks=0 xl_ms=0
+T=114545 GBA_FRAME frame=5700 real_ms=98718 fps_x10=577 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=161479326 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1517 poll_ms=783 frame_cb_ms=57928 xl_blocks=0 xl_ms=0
+T=115549 GBA_FRAME frame=5760 real_ms=99722 fps_x10=577 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=162988739 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1534 poll_ms=789 frame_cb_ms=58574 xl_blocks=0 xl_ms=0
+T=116551 GBA_FRAME frame=5820 real_ms=100724 fps_x10=577 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=164489090 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1550 poll_ms=796 frame_cb_ms=59224 xl_blocks=0 xl_ms=0
+T=117554 GBA_FRAME frame=5880 real_ms=101727 fps_x10=578 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=165998503 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1564 poll_ms=801 frame_cb_ms=59874 xl_blocks=0 xl_ms=0
+T=118558 GBA_FRAME frame=5940 real_ms=102730 fps_x10=578 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=167507916 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1578 poll_ms=811 frame_cb_ms=60522 xl_blocks=0 xl_ms=0
+T=119560 GBA_FRAME frame=6000 real_ms=103733 fps_x10=578 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=169008267 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1597 poll_ms=816 frame_cb_ms=61172 xl_blocks=0 xl_ms=0
+T=120563 GBA_FRAME frame=6060 real_ms=104736 fps_x10=578 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=170517680 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1612 poll_ms=828 frame_cb_ms=61820 xl_blocks=0 xl_ms=0
+T=121566 GBA_FRAME frame=6120 real_ms=105739 fps_x10=578 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=172027093 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1627 poll_ms=836 frame_cb_ms=62471 xl_blocks=0 xl_ms=0
+T=122569 GBA_FRAME frame=6180 real_ms=106742 fps_x10=578 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=173527444 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1642 poll_ms=841 frame_cb_ms=63118 xl_blocks=0 xl_ms=0
+T=123572 GBA_FRAME frame=6240 real_ms=107745 fps_x10=579 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=175036857 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1657 poll_ms=853 frame_cb_ms=63767 xl_blocks=0 xl_ms=0
+T=124575 GBA_FRAME frame=6300 real_ms=108748 fps_x10=579 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=176546270 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1671 poll_ms=860 frame_cb_ms=64417 xl_blocks=0 xl_ms=0
+T=125578 GBA_FRAME frame=6360 real_ms=109750 fps_x10=579 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=178046621 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1690 poll_ms=868 frame_cb_ms=65069 xl_blocks=0 xl_ms=0
+T=126580 GBA_FRAME frame=6420 real_ms=110753 fps_x10=579 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=179556034 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1705 poll_ms=874 frame_cb_ms=65715 xl_blocks=0 xl_ms=0
+T=127584 GBA_FRAME frame=6480 real_ms=111757 fps_x10=579 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=181065447 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1720 poll_ms=887 frame_cb_ms=66361 xl_blocks=0 xl_ms=0
+T=128603 GBA_FRAME frame=6540 real_ms=112776 fps_x10=579 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=182565798 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1738 poll_ms=890 frame_cb_ms=67029 xl_blocks=0 xl_ms=0
+T=129606 GBA_FRAME frame=6600 real_ms=113779 fps_x10=580 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=184075212 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1753 poll_ms=894 frame_cb_ms=67678 xl_blocks=0 xl_ms=0
+T=130609 GBA_FRAME frame=6660 real_ms=114782 fps_x10=580 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=185584625 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1770 poll_ms=902 frame_cb_ms=68328 xl_blocks=0 xl_ms=0
+T=131612 GBA_FRAME frame=6720 real_ms=115785 fps_x10=580 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=187084976 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1782 poll_ms=912 frame_cb_ms=68974 xl_blocks=0 xl_ms=0
+T=132615 GBA_FRAME frame=6780 real_ms=116788 fps_x10=580 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=188594389 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1797 poll_ms=922 frame_cb_ms=69624 xl_blocks=0 xl_ms=0
+T=133618 GBA_FRAME frame=6840 real_ms=117791 fps_x10=580 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=190103802 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1811 poll_ms=930 frame_cb_ms=70272 xl_blocks=0 xl_ms=0
+T=134621 GBA_FRAME frame=6900 real_ms=118794 fps_x10=580 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=191604153 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1826 poll_ms=941 frame_cb_ms=70923 xl_blocks=0 xl_ms=0
+T=135624 GBA_FRAME frame=6960 real_ms=119797 fps_x10=580 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=193113566 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1840 poll_ms=946 frame_cb_ms=71569 xl_blocks=0 xl_ms=0
+T=136627 GBA_FRAME frame=7020 real_ms=120800 fps_x10=581 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=194622979 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1858 poll_ms=956 frame_cb_ms=72218 xl_blocks=0 xl_ms=0
+T=137650 GBA_FRAME frame=7080 real_ms=121823 fps_x10=581 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=196123330 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1874 poll_ms=965 frame_cb_ms=72888 xl_blocks=0 xl_ms=0
+T=138632 GBA_FRAME frame=7140 real_ms=122805 fps_x10=581 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=197629597 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1891 poll_ms=977 frame_cb_ms=73518 xl_blocks=0 xl_ms=0
+T=139636 GBA_FRAME frame=7200 real_ms=123809 fps_x10=581 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=199139013 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1907 poll_ms=983 frame_cb_ms=74170 xl_blocks=0 xl_ms=0
+T=140638 GBA_FRAME frame=7260 real_ms=124811 fps_x10=581 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=200639364 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1919 poll_ms=994 frame_cb_ms=74816 xl_blocks=0 xl_ms=0
+T=141658 GBA_FRAME frame=7320 real_ms=125831 fps_x10=581 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=202148777 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1936 poll_ms=1005 frame_cb_ms=75484 xl_blocks=0 xl_ms=0
+T=142661 GBA_FRAME frame=7380 real_ms=126834 fps_x10=581 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=203658190 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1950 poll_ms=1010 frame_cb_ms=76131 xl_blocks=0 xl_ms=0
+T=143664 GBA_FRAME frame=7440 real_ms=127837 fps_x10=581 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=205158541 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1964 poll_ms=1023 frame_cb_ms=76780 xl_blocks=0 xl_ms=0
+T=144667 GBA_FRAME frame=7500 real_ms=128840 fps_x10=582 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=206667954 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1978 poll_ms=1028 frame_cb_ms=77426 xl_blocks=0 xl_ms=0
+T=145670 GBA_FRAME frame=7560 real_ms=129843 fps_x10=582 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=208177367 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=1995 poll_ms=1041 frame_cb_ms=78079 xl_blocks=0 xl_ms=0
+T=146673 GBA_FRAME frame=7620 real_ms=130846 fps_x10=582 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=209677718 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=2010 poll_ms=1047 frame_cb_ms=78729 xl_blocks=0 xl_ms=0
+T=147676 GBA_FRAME frame=7680 real_ms=131849 fps_x10=582 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=211187131 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=2027 poll_ms=1055 frame_cb_ms=79377 xl_blocks=0 xl_ms=0
+T=148679 GBA_FRAME frame=7740 real_ms=132852 fps_x10=582 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=212696545 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=2045 poll_ms=1061 frame_cb_ms=80027 xl_blocks=0 xl_ms=0
+T=149681 GBA_FRAME frame=7800 real_ms=133854 fps_x10=582 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=214196896 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=2060 poll_ms=1072 frame_cb_ms=80673 xl_blocks=0 xl_ms=0
+T=150684 GBA_FRAME frame=7860 real_ms=134857 fps_x10=582 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=215706309 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=2078 poll_ms=1080 frame_cb_ms=81324 xl_blocks=0 xl_ms=0
+T=151688 GBA_FRAME frame=7920 real_ms=135861 fps_x10=582 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=217215722 spin_skipped=686589 page_misses=70 miss_ms=1348 render_ms=2091 poll_ms=1085 frame_cb_ms=81970 xl_blocks=0 xl_ms=0
+T=105 SCREEN why=boot DISPCNT=00010800 DISPCNT_SUB=00010800 BG0CNT=0000 BG1CNT=0000 BG2CNT=0000 BG3CNT=1f00 MASTER_BRIGHT=0000 BLDCNT=0000 POWCNT=8203
+T=105 PALETTE why=boot main_hash=1f8ce9da main_uniform=0 main_c0=0c42 sub_hash=1f8ce9da sub_uniform=0 sub_c0=0c42
+T=16909 GBA_BEGIN path=/roms/gba/Pokémon Unbound v2.1.1.1.gba
+T=17027 GBA_HEADER title=POKEMON FIRE code=BPRE size=33554432 fixed96=1 complement=1 entry=08000204
+T=21602 GBA_SAVE rtc=0 type=FLASH tag=FLASH1M_V103 tag_off=006fbe54 bytes=131072 scan_ms=4550
+T=21625 GBA_MEMPLAN rom_size=33554432 rom_cache_max=12582912 rom_fits=0 paging_needed=1
+T=21646 GBA_ANALYSIS_DONE analysis_ms=4738 next=core_run
+T=21676 GBA_NWCODE ok=1 why=ok bytes=72456 at=03700000 data=49152
+T=21768 GBA_HEAP ewram=02161800 vram=021ac000 arena=00000000 cache=0245e000 off=0,0,0
+T=21803 GBA_TIER wram_a=on mbk1=8d898581->88848081 mbk6=07b03780 mbk9=00000001 end=037b0000
+T=21833 GBA_TIER on=1 base=0371e000 words=149504
+T=21856 GBA_STUBMAP base=01007000 tseg=0 ld0=0/318/594 st0=1b8/43c/6b0 r0=80c/91c ld1=0/0/0 st1=0/0/0 r1=0/0 ldf=a30 stfe=c98 ldp=0 tx=0 end=f58
+T=21923 GBA_SAVE_LOAD path=/roms/gba/Pokémon Unbound v2.1.1.1.sav bytes=131072 loaded=0
+T=21946 GBA_RUN_BEGIN path=/roms/gba/Pokémon Unbound v2.1.1.1.gba size=33554432 frames=4294967295 cache_slots=176 cache_kb=11264 heap_top=02f61000 arm9_mhz_before=134 arm9_mhz=134 core_bytes=8192 core_at=02ff4100
+T=21978 GBA_TIER itcm_mirror=1
+T=22010 GBA_DISPCNT frame=0 value=0080 mode=0 forced_blank=1 bg=0 obj=0 pc=081e3b82
+T=22124 GBA_AUDIO start gba_period=1254 rate_hz=13378 vol=127/127 pan=127/0
+T=22394 GBA_DISPCNT frame=12 value=0000 mode=0 forced_blank=0 bg=0 obj=0 pc=080009f0
+T=22733 GBA_DISPCNT frame=13 value=0140 mode=0 forced_blank=0 bg=1 obj=0 pc=080009f0
+T=23493 GBA_FRAME frame=60 real_ms=1515 fps_x10=396 dispcnt=0140 bldcnt=0000 bldy=00 pc=0800089c instructions=1466961 spin_skipped=677217 page_misses=22 miss_ms=344 render_ms=28 poll_ms=5 frame_cb_ms=507 xl_blocks=0 xl_ms=0
+T=24496 GBA_FRAME frame=120 real_ms=2518 fps_x10=476 dispcnt=0140 bldcnt=0000 bldy=00 pc=0800089c instructions=1756866 spin_skipped=677217 page_misses=22 miss_ms=344 render_ms=41 poll_ms=15 frame_cb_ms=1287 xl_blocks=0 xl_ms=0
+T=25739 GBA_FRAME frame=180 real_ms=3761 fps_x10=478 dispcnt=0140 bldcnt=0000 bldy=00 pc=03007d42 instructions=2690645 spin_skipped=677217 page_misses=28 miss_ms=400 render_ms=58 poll_ms=21 frame_cb_ms=2031 xl_blocks=0 xl_ms=0
+T=26255 GBA_DISPCNT frame=192 value=0000 mode=0 forced_blank=0 bg=0 obj=0 pc=080009f0
+T=26328 GBA_DISPCNT frame=193 value=1040 mode=0 forced_blank=0 bg=0 obj=1 pc=080009f0
+T=26486 GBA_DISPCNT frame=198 value=5040 mode=0 forced_blank=0 bg=0 obj=1 pc=08000af8
+T=26517 GBA_DISPCNT frame=199 value=5840 mode=0 forced_blank=0 bg=8 obj=1 pc=080013dc
+T=27406 GBA_FRAME frame=240 real_ms=5428 fps_x10=442 dispcnt=5840 bldcnt=0000 bldy=00 pc=0800089c instructions=5400622 spin_skipped=677217 page_misses=41 miss_ms=685 render_ms=79 poll_ms=35 frame_cb_ms=2103 xl_blocks=0 xl_ms=0
+T=27984 GBA_AUDIO start gba_period=627 rate_hz=26757 vol=127/127 pan=127/0
+T=27985 GBA_DISPCNT frame=264 value=1040 mode=0 forced_blank=0 bg=0 obj=1 pc=080009f0
+T=28264 GBA_DISPCNT frame=267 value=1640 mode=0 forced_blank=0 bg=6 obj=1 pc=080009f0
+T=28342 GBA_DISPCNT frame=268 value=1240 mode=0 forced_blank=0 bg=2 obj=1 pc=080009f0
+T=28916 GBA_FRAME frame=300 real_ms=6938 fps_x10=432 dispcnt=1240 bldcnt=0000 bldy=00 pc=0800089c instructions=9063563 spin_skipped=682548 page_misses=52 miss_ms=1007 render_ms=103 poll_ms=52 frame_cb_ms=2267 xl_blocks=0 xl_ms=0
+T=29261 GBA_DISPCNT frame=313 value=1640 mode=0 forced_blank=0 bg=6 obj=1 pc=080009f0
+T=30024 GBA_FRAME frame=360 real_ms=8046 fps_x10=447 dispcnt=1640 bldcnt=0000 bldy=00 pc=0800089c instructions=13529057 spin_skipped=682548 page_misses=56 miss_ms=1122 render_ms=123 poll_ms=64 frame_cb_ms=2402 xl_blocks=0 xl_ms=0
+T=30356 GBA_DISPCNT frame=378 value=1340 mode=0 forced_blank=0 bg=3 obj=1 pc=080009f0
+T=30412 GBA_DISPCNT frame=379 value=9340 mode=0 forced_blank=0 bg=3 obj=1 pc=080009f0
+T=31132 GBA_FRAME frame=420 real_ms=9154 fps_x10=458 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=18067883 spin_skipped=682548 page_misses=57 miss_ms=1134 render_ms=139 poll_ms=78 frame_cb_ms=2540 xl_blocks=0 xl_ms=0
+T=32135 GBA_FRAME frame=480 real_ms=10157 fps_x10=472 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=22927286 spin_skipped=682548 page_misses=57 miss_ms=1134 render_ms=155 poll_ms=100 frame_cb_ms=2676 xl_blocks=0 xl_ms=0
+T=33383 GBA_FRAME frame=540 real_ms=11405 fps_x10=473 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=28400123 spin_skipped=682548 page_misses=63 miss_ms=1279 render_ms=161 poll_ms=111 frame_cb_ms=2762 xl_blocks=0 xl_ms=0
+T=34423 GBA_M4A_OFF frame=600
+T=34424 GBA_FRAME frame=600 real_ms=12446 fps_x10=482 dispcnt=9340 bldcnt=0081 bldy=0d pc=0800089c instructions=33969206 spin_skipped=682548 page_misses=63 miss_ms=1279 render_ms=180 poll_ms=126 frame_cb_ms=2819 xl_blocks=0 xl_ms=0
+T=35602 GBA_DISPCNT frame=626 value=0000 mode=0 forced_blank=0 bg=0 obj=0 pc=080009f0
+T=35651 GBA_DISPCNT frame=627 value=3040 mode=0 forced_blank=0 bg=0 obj=1 pc=080009f0
+T=35779 GBA_DISPCNT frame=629 value=3140 mode=0 forced_blank=0 bg=1 obj=1 pc=080009f0
+T=36284 GBA_FRAME frame=660 real_ms=14306 fps_x10=461 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=38503192 spin_skipped=682548 page_misses=72 miss_ms=1445 render_ms=209 poll_ms=139 frame_cb_ms=3049 xl_blocks=0 xl_ms=0
+T=37290 GBA_FRAME frame=720 real_ms=15312 fps_x10=470 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=40056493 spin_skipped=682548 page_misses=73 miss_ms=1475 render_ms=228 poll_ms=149 frame_cb_ms=3588 xl_blocks=0 xl_ms=0
+T=38291 GBA_FRAME frame=780 real_ms=16313 fps_x10=478 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=41661507 spin_skipped=682548 page_misses=73 miss_ms=1475 render_ms=249 poll_ms=158 frame_cb_ms=4186 xl_blocks=0 xl_ms=0
+T=39296 GBA_FRAME frame=840 real_ms=17318 fps_x10=485 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=43183318 spin_skipped=682548 page_misses=73 miss_ms=1475 render_ms=262 poll_ms=166 frame_cb_ms=4800 xl_blocks=0 xl_ms=0
+T=40295 GBA_FRAME frame=900 real_ms=18317 fps_x10=491 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=44787280 spin_skipped=682548 page_misses=73 miss_ms=1475 render_ms=287 poll_ms=174 frame_cb_ms=5408 xl_blocks=0 xl_ms=0
+T=41298 GBA_FRAME frame=960 real_ms=19320 fps_x10=496 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=46396669 spin_skipped=682548 page_misses=74 miss_ms=1489 render_ms=306 poll_ms=181 frame_cb_ms=6016 xl_blocks=0 xl_ms=0
+T=42303 GBA_FRAME frame=1020 real_ms=20325 fps_x10=501 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=48781617 spin_skipped=682548 page_misses=74 miss_ms=1489 render_ms=329 poll_ms=187 frame_cb_ms=6503 xl_blocks=0 xl_ms=0
+T=43306 GBA_FRAME frame=1080 real_ms=21328 fps_x10=506 dispcnt=3140 bldcnt=00ff bldy=07 pc=0800089c instructions=51480798 spin_skipped=682548 page_misses=74 miss_ms=1489 render_ms=356 poll_ms=192 frame_cb_ms=7033 xl_blocks=0 xl_ms=0

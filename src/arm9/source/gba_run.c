@@ -714,11 +714,14 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     gbav_start(g);
     gbaa_begin(g);
 
-    // Cartridge clock: test runs follow emulated time (same values as the Mac
-    // reference), play uses the DSi clock.
+    // Cartridge clock: test runs follow emulated time only when SIIRTC_V is
+    // detected (same values as the Mac reference). Play mode always attaches
+    // the RTC so FireRed/CFRU romhacks without SIIRTC_V (e.g. Pokemon Unbound)
+    // still get a working clock using the DSi time; ROM bytes at 0xC4-0xC9
+    // stay untouched until the game enables GPIO control (0x080000C8 bit 0).
     static gba_rtc_t rtc_state;
     g->rtc = NULL;
-    if (gba_cart_rtc) {
+    if (gba_cart_rtc || play) {
         rtc_state.now = play ? clock_now : NULL;
         g->rtc = &rtc_state;
     }

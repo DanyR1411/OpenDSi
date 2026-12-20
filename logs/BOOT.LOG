@@ -1,0 +1,262 @@
+T=668 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=149 arm9_scfg_ext=8307b100
+T=668 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=668 HEAP start=0213ffa8 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=1019 NET state=disabled reason=no_host_cfg
+T=1019 BOOT_DONE boot_ms=1019 menu_ms=969
+T=3142 UI intro_draw_max_ms=15 at_f=37 frames_over_15ms=0 of 88
+T=9915 NET quiet=1 state=8
+T=51 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=45 arm9_scfg_ext=8307b100
+T=52 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=52 HEAP start=0213efd8 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=88 NET state=scan mode=dsi ssid=wfc_saved init_ms=27
+T=88 BOOT_DONE boot_ms=88 menu_ms=55
+T=1976 UI intro_draw_max_ms=16 at_f=39 frames_over_15ms=1 of 88
+T=6088 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-69 security=3 group=4 pair=4 auth=2
+T=6113 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-53 security=3 group=4 pair=4 auth=2
+T=6135 NET_AP ssid="DanyR-Wifi2" len=11 channel=8 rssi=-31 security=3 group=4 pair=4 auth=2
+T=6171 NET_AP ssid="!!" len=2 channel=8 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6193 NET_AP ssid="" len=0 channel=8 rssi=-77 security=0 group=1 pair=1 auth=0
+T=6223 NET_AP ssid="" len=0 channel=8 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6244 NET_AP ssid="" len=0 channel=6 rssi=-79 security=3 group=4 pair=4 auth=2
+T=6266 NET_AP ssid="DAHUA_3U9D72" len=12 channel=6 rssi=-75 security=3 group=4 pair=4 auth=2
+T=6297 NET_AP ssid="REDMI 15C" len=9 channel=8 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6342 NET_AP ssid="" len=0 channel=6 rssi=-79 security=3 group=4 pair=4 auth=2
+T=6366 NET state=assoc ssid=wfc_saved aps_seen=10
+T=7793 NET state=associated ip=192.168.0.101 gateway=192.168.0.1 assoc_ms=1395
+T=7896 CLOCK state=synced utc=1797791166 local=2026-12-20_19:26:06 tz=60 dst=eu wait_ms=5792
+T=9395 NET quiet=1 state=6
+T=9665 NET state=paused
+T=65194 AFTERRUN reboot ok=1
+T=75 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=51 arm9_scfg_ext=8307b100
+T=76 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=76 HEAP start=0213efd8 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=104 NET state=scan mode=dsi ssid=wfc_saved init_ms=20
+T=104 BOOT_DONE boot_ms=104 menu_ms=79
+T=1976 UI intro_draw_max_ms=16 at_f=39 frames_over_15ms=1 of 88
+T=6105 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-52 security=3 group=4 pair=4 auth=2
+T=6130 NET_AP ssid="" len=0 channel=6 rssi=-75 security=3 group=4 pair=4 auth=2
+T=6157 NET_AP ssid="DAHUA_3U9D72" len=12 channel=6 rssi=-75 security=3 group=4 pair=4 auth=2
+T=6195 NET_AP ssid="DanyR-Wifi2" len=11 channel=8 rssi=-32 security=3 group=4 pair=4 auth=2
+T=6216 NET_AP ssid="!!" len=2 channel=8 rssi=-76 security=3 group=4 pair=4 auth=2
+T=6240 NET_AP ssid="" len=0 channel=8 rssi=-76 security=0 group=1 pair=1 auth=0
+T=6261 NET_AP ssid="" len=0 channel=8 rssi=-76 security=3 group=4 pair=4 auth=2
+T=6294 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-73 security=3 group=4 pair=4 auth=2
+T=6316 NET state=assoc ssid=wfc_saved aps_seen=8
+T=6606 NET state=associated ip=192.168.0.101 gateway=192.168.0.1 assoc_ms=268
+T=8681 CLOCK state=synced utc=1797791246 local=2026-12-20_19:27:26 tz=60 dst=eu wait_ms=6567
+T=11654 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=1
+T=19711 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=2
+T=27752 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=3
+T=47440 NET quiet=1 state=6
+T=47710 NET state=paused
+T=53 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=45 arm9_scfg_ext=8307b100
+T=53 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=53 HEAP start=0213efd8 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=87 NET state=scan mode=dsi ssid=wfc_saved init_ms=24
+T=88 BOOT_DONE boot_ms=88 menu_ms=58
+T=1843 UI intro_draw_max_ms=15 at_f=37 frames_over_15ms=0 of 88
+T=6088 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-72 security=3 group=4 pair=4 auth=2
+T=6114 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-51 security=3 group=4 pair=4 auth=2
+T=6147 NET_AP ssid="DAHUA_3U9D72" len=12 channel=6 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6221 NET_AP ssid="" len=0 channel=6 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6243 NET_AP ssid="DanyR-Wifi2" len=11 channel=8 rssi=-30 security=3 group=4 pair=4 auth=2
+T=6266 NET_AP ssid="" len=0 channel=8 rssi=-74 security=0 group=1 pair=1 auth=0
+T=6287 NET_AP ssid="" len=0 channel=8 rssi=-75 security=3 group=4 pair=4 auth=2
+T=6314 NET_AP ssid="!!" len=2 channel=8 rssi=-79 security=3 group=4 pair=4 auth=2
+T=6336 NET state=assoc ssid=wfc_saved aps_seen=8
+T=6758 NET state=associated ip=192.168.0.101 gateway=192.168.0.1 assoc_ms=383
+T=6926 CLOCK state=synced utc=1797791362 local=2026-12-20_19:29:22 tz=60 dst=eu wait_ms=4951
+T=11872 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=1
+T=19929 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=2
+T=71 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=63 arm9_scfg_ext=8307b100
+T=71 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=71 HEAP start=0213efd8 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=104 NET state=scan mode=dsi ssid=wfc_saved init_ms=23
+T=104 BOOT_DONE boot_ms=104 menu_ms=76
+T=1859 UI intro_draw_max_ms=16 at_f=39 frames_over_15ms=1 of 88
+T=6105 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-71 security=3 group=4 pair=4 auth=2
+T=6136 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-50 security=3 group=4 pair=4 auth=2
+T=6163 NET_AP ssid="" len=0 channel=8 rssi=-72 security=3 group=4 pair=4 auth=2
+T=6190 NET_AP ssid="DanyR-Wifi2" len=11 channel=8 rssi=-33 security=3 group=4 pair=4 auth=2
+T=6225 NET_AP ssid="!!" len=2 channel=8 rssi=-75 security=3 group=4 pair=4 auth=2
+T=6256 NET_AP ssid="" len=0 channel=8 rssi=-75 security=0 group=1 pair=1 auth=0
+T=6277 NET_AP ssid="" len=0 channel=6 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6313 NET_AP ssid="Los Gonzalez" len=12 channel=6 rssi=-79 security=3 group=4 pair=4 auth=2
+T=6335 NET_AP ssid="" len=0 channel=6 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6371 NET state=assoc ssid=wfc_saved aps_seen=9
+T=6707 NET state=associated ip=192.168.0.101 gateway=192.168.0.1 assoc_ms=298
+T=6776 CLOCK state=synced utc=1797793389 local=2026-12-20_20:03:09 tz=60 dst=eu wait_ms=4780
+T=11823 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=1
+T=15421 NET quiet=1 state=6
+T=15683 NET state=paused
+T=87 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=69 arm9_scfg_ext=8307b100
+T=87 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=87 HEAP start=0213efd8 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=121 NET state=scan mode=dsi ssid=wfc_saved init_ms=24
+T=121 BOOT_DONE boot_ms=121 menu_ms=92
+T=1909 UI intro_draw_max_ms=15 at_f=38 frames_over_15ms=0 of 88
+T=6122 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-50 security=3 group=4 pair=4 auth=2
+T=6149 NET_AP ssid="DanyR-Wifi2" len=11 channel=8 rssi=-39 security=3 group=4 pair=4 auth=2
+T=6176 NET_AP ssid="" len=0 channel=8 rssi=160 security=0 group=1 pair=1 auth=0
+T=6197 NET state=assoc ssid=wfc_saved aps_seen=3
+T=8631 NET state=associated ip=192.168.0.101 gateway=192.168.0.1 assoc_ms=2401
+T=10289 NET quiet=1 state=6
+T=10568 NET state=paused
+T=10725 CLOCK state=no_answer
+T=157 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=69 arm9_scfg_ext=8307b100
+T=157 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=157 HEAP start=0213efd8 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=188 NET state=scan mode=dsi ssid=wfc_saved init_ms=21
+T=188 BOOT_DONE boot_ms=188 menu_ms=162
+T=1960 UI intro_draw_max_ms=15 at_f=37 frames_over_15ms=0 of 88
+T=6205 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-74 security=3 group=4 pair=4 auth=2
+T=6236 NET_AP ssid="" len=0 channel=8 rssi=-76 security=3 group=4 pair=4 auth=2
+T=6266 NET_AP ssid="DanyR-Wifi2" len=11 channel=8 rssi=-36 security=3 group=4 pair=4 auth=2
+T=6299 NET_AP ssid="!!" len=2 channel=8 rssi=-74 security=3 group=4 pair=4 auth=2
+T=6320 NET_AP ssid="" len=0 channel=8 rssi=-73 security=0 group=1 pair=1 auth=0
+T=6345 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-44 security=3 group=4 pair=4 auth=2
+T=6410 NET state=assoc ssid=wfc_saved aps_seen=6
+T=6723 NET state=associated ip=192.168.0.101 gateway=192.168.0.1 assoc_ms=278
+T=6795 CLOCK state=synced utc=1797795343 local=2026-12-20_20:35:43 tz=60 dst=eu wait_ms=4690
+T=11771 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=1
+T=19812 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=2
+T=27852 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=3
+T=84050 NET state=rejoin reason=connect_timeouts n=10
+T=84081 NET state=retry reason=rejoin try=1 wait_ms=5000 wd_s=180 dead_s=83 quiet=0
+T=95115 NET_AP ssid="DanyR-Wifi2" len=11 channel=8 rssi=-45 security=3 group=4 pair=4 auth=2
+T=95141 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-44 security=3 group=4 pair=4 auth=2
+T=95163 NET_AP ssid="" len=0 channel=6 rssi=-78 security=3 group=4 pair=4 auth=2
+T=95196 NET_AP ssid="" len=0 channel=8 rssi=-76 security=0 group=1 pair=1 auth=0
+T=95218 NET_AP ssid="" len=0 channel=8 rssi=-75 security=3 group=4 pair=4 auth=2
+T=95260 NET_AP ssid="!!" len=2 channel=8 rssi=-75 security=3 group=4 pair=4 auth=2
+T=95282 NET_AP ssid="Los Gonzalez" len=12 channel=6 rssi=-79 security=3 group=4 pair=4 auth=2
+T=95305 NET_AP ssid="" len=0 channel=6 rssi=-79 security=3 group=4 pair=4 auth=2
+T=95332 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-79 security=3 group=4 pair=4 auth=2
+T=95360 NET state=assoc ssid=wfc_saved aps_seen=9
+T=95684 NET state=associated ip=192.168.0.101 gateway=192.168.0.1 assoc_ms=302
+T=59 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=51 arm9_scfg_ext=8307b100
+T=59 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=59 HEAP start=0213efd8 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=88 NET state=scan mode=dsi ssid=wfc_saved init_ms=18
+T=88 BOOT_DONE boot_ms=88 menu_ms=64
+T=1809 UI intro_draw_max_ms=16 at_f=39 frames_over_15ms=1 of 88
+T=6088 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-52 security=3 group=4 pair=4 auth=2
+T=6110 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-69 security=3 group=4 pair=4 auth=2
+T=6154 NET_AP ssid="!!" len=2 channel=8 rssi=-69 security=3 group=4 pair=4 auth=2
+T=6185 NET_AP ssid="" len=0 channel=8 rssi=-69 security=0 group=1 pair=1 auth=0
+T=6207 NET_AP ssid="DanyR-Wifi2" len=11 channel=8 rssi=-35 security=3 group=4 pair=4 auth=2
+T=6228 NET_AP ssid="" len=0 channel=8 rssi=-67 security=3 group=4 pair=4 auth=2
+T=6259 NET state=assoc ssid=wfc_saved aps_seen=6
+T=6391 NET quiet=1 state=4
+T=6673 NET state=paused
+T=91935 CLOCK state=no_wifi
+T=59 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=51 arm9_scfg_ext=8307b100
+T=59 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=59 HEAP start=0213efd8 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=88 NET state=scan mode=dsi ssid=wfc_saved init_ms=19
+T=88 BOOT_DONE boot_ms=88 menu_ms=64
+T=1843 UI intro_draw_max_ms=15 at_f=37 frames_over_15ms=0 of 88
+T=6088 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6118 NET_AP ssid="DanyR-Wifi2" len=11 channel=8 rssi=-32 security=3 group=4 pair=4 auth=2
+T=6163 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-50 security=3 group=4 pair=4 auth=2
+T=6185 NET_AP ssid="" len=0 channel=8 rssi=-73 security=0 group=1 pair=1 auth=0
+T=6218 NET_AP ssid="!!" len=2 channel=8 rssi=-71 security=3 group=4 pair=4 auth=2
+T=6239 NET_AP ssid="" len=0 channel=8 rssi=-71 security=3 group=4 pair=4 auth=2
+T=6261 NET state=assoc ssid=wfc_saved aps_seen=6
+T=7761 NET state=associated ip=192.168.0.101 gateway=192.168.0.1 assoc_ms=1464
+T=9981 CLOCK state=synced utc=1797795915 local=2026-12-20_20:45:15 tz=60 dst=eu wait_ms=7940
+T=12261 NET quiet=1 state=6
+T=12524 NET state=paused
+T=109 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=51 arm9_scfg_ext=8307b100
+T=109 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=109 HEAP start=0213efd8 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=138 NET state=scan mode=dsi ssid=wfc_saved init_ms=19
+T=138 BOOT_DONE boot_ms=138 menu_ms=114
+T=1926 UI intro_draw_max_ms=16 at_f=39 frames_over_15ms=1 of 88
+T=6155 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-68 security=3 group=4 pair=4 auth=2
+T=6191 NET_AP ssid="" len=0 channel=6 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6213 NET_AP ssid="DAHUA_3U9D72" len=12 channel=6 rssi=-79 security=3 group=4 pair=4 auth=2
+T=6241 NET_AP ssid="!!" len=2 channel=8 rssi=-75 security=3 group=4 pair=4 auth=2
+T=6264 NET_AP ssid="DanyR-Wifi2" len=11 channel=8 rssi=-34 security=3 group=4 pair=4 auth=2
+T=6286 NET_AP ssid="" len=0 channel=8 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6322 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-61 security=3 group=4 pair=4 auth=2
+T=6351 NET_AP ssid="" len=0 channel=6 rssi=-79 security=3 group=4 pair=4 auth=2
+T=6373 NET_AP ssid="" len=0 channel=6 rssi=-77 security=3 group=4 pair=4 auth=2
+T=6395 NET_AP ssid="" len=0 channel=8 rssi=-75 security=0 group=1 pair=1 auth=0
+T=6417 NET_AP ssid="Los Gonzalez" len=12 channel=6 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6439 NET state=assoc ssid=wfc_saved aps_seen=11
+T=6774 NET state=associated ip=192.168.0.101 gateway=192.168.0.1 assoc_ms=281
+T=6846 CLOCK state=synced utc=1797796360 local=2026-12-20_20:52:40 tz=60 dst=eu wait_ms=4733
+T=11822 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=1
+T=19914 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=2
+T=28019 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=3
+T=32970 NDS_BEGIN path=/roms/nds/Rytmik (Europe, Australia).nds dry_run=0 dsi_mode=1
+T=33016 NDS_HEADER title=RYTMIK code=KRKV unit=03 arm9=02004800@02004000+6a560 arm7=02380000@02380000+25664 hdr_crc=f490/f490 logo_crc=cf56 file_size=12987392
+T=33053 NDS_CLASS kind=retail unit=TWL secure_area=encrypted modcrypt=1
+T=33081 NDS_FAIL stage=classify reason=secure_area_encrypted_no_decryptor
+T=36669 NDS_BEGIN path=/roms/nds/Rytmik (Europe, Australia).nds dry_run=0 dsi_mode=1
+T=36717 NDS_HEADER title=RYTMIK code=KRKV unit=03 arm9=02004800@02004000+6a560 arm7=02380000@02380000+25664 hdr_crc=f490/f490 logo_crc=cf56 file_size=12987392
+T=36752 NDS_CLASS kind=retail unit=TWL secure_area=encrypted modcrypt=1
+T=36775 NDS_FAIL stage=classify reason=secure_area_encrypted_no_decryptor
+T=60287 NET quiet=1 state=5
+T=60548 NET state=paused
+T=634 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=166 arm9_scfg_ext=8307b100
+T=634 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=634 HEAP start=0213ffa8 limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=1253 NET state=scan mode=dsi ssid=wfc_saved init_ms=34
+T=1253 BOOT_DONE boot_ms=1253 menu_ms=1002
+T=59 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=51 arm9_scfg_ext=8307b100
+T=59 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=59 HEAP start=0213efdc limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=88 NET state=scan mode=dsi ssid=wfc_saved init_ms=19
+T=88 BOOT_DONE boot_ms=88 menu_ms=64
+T=1843 UI intro_draw_max_ms=15 at_f=37 frames_over_15ms=0 of 88
+T=6088 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-47 security=3 group=4 pair=4 auth=2
+T=6125 NET_AP ssid="DanyR-Wifi2" len=11 channel=7 rssi=-30 security=3 group=4 pair=4 auth=2
+T=6156 NET_AP ssid="!!" len=2 channel=9 rssi=-71 security=3 group=4 pair=4 auth=2
+T=6180 NET_AP ssid="" len=0 channel=9 rssi=-72 security=0 group=1 pair=1 auth=0
+T=6211 NET_AP ssid="" len=0 channel=9 rssi=-73 security=3 group=4 pair=4 auth=2
+T=6233 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-72 security=3 group=4 pair=4 auth=2
+T=6256 NET state=assoc ssid=wfc_saved aps_seen=6
+T=14796 NET quiet=1 state=4
+T=15064 NET state=paused
+T=53 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=45 arm9_scfg_ext=8307b100
+T=53 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=53 HEAP start=0213efdc limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=88 NET state=scan mode=dsi ssid=wfc_saved init_ms=25
+T=88 BOOT_DONE boot_ms=88 menu_ms=58
+T=1826 UI intro_draw_max_ms=15 at_f=38 frames_over_15ms=0 of 88
+T=6106 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-55 security=3 group=4 pair=4 auth=2
+T=6128 NET_AP ssid="DanyR-Wifi2" len=11 channel=7 rssi=-29 security=3 group=4 pair=4 auth=2
+T=6883 NET_AP ssid="!!" len=2 channel=9 rssi=-75 security=3 group=4 pair=4 auth=2
+T=6912 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-69 security=3 group=4 pair=4 auth=2
+T=6934 NET_AP ssid="" len=0 channel=9 rssi=-75 security=3 group=4 pair=4 auth=2
+T=6956 NET_AP ssid="" len=0 channel=9 rssi=-76 security=0 group=1 pair=1 auth=0
+T=6986 NET state=assoc ssid=wfc_saved aps_seen=6
+T=8211 NET state=associated ip=192.168.0.100 gateway=192.168.0.1 assoc_ms=1203
+T=10303 CLOCK state=synced utc=1797799276 local=2026-12-20_21:41:16 tz=60 dst=eu wait_ms=8341
+T=10496 NET quiet=1 state=6
+T=10768 NET state=paused
+T=65 BOOT version=0.4.0 mode=DSi sd=1 sd_init_ms=57 arm9_scfg_ext=8307b100
+T=65 CP15 c1=0005707d (bit 14: round-robin cache replacement)
+T=65 HEAP start=0213efdc limit_was=02ff4000 limit=02f80000 mailbox=02f80000 reduce_rc=0
+T=104 NET state=scan mode=dsi ssid=wfc_saved init_ms=29
+T=104 BOOT_DONE boot_ms=104 menu_ms=70
+T=1843 UI intro_draw_max_ms=15 at_f=37 frames_over_15ms=0 of 88
+T=6105 NET_AP ssid="DanyR-Wifi" len=10 channel=3 rssi=-54 security=3 group=4 pair=4 auth=2
+T=6130 NET_AP ssid="DAHUA_3U9D72" len=12 channel=6 rssi=-79 security=3 group=4 pair=4 auth=2
+T=6163 NET_AP ssid="" len=0 channel=6 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6198 NET_AP ssid="DanyR-Wifi2" len=11 channel=7 rssi=-30 security=3 group=4 pair=4 auth=2
+T=6227 NET_AP ssid="" len=0 channel=9 rssi=-71 security=3 group=4 pair=4 auth=2
+T=6249 NET_AP ssid="!!" len=2 channel=9 rssi=-70 security=3 group=4 pair=4 auth=2
+T=6282 NET_AP ssid="Flia Gomez" len=10 channel=2 rssi=-70 security=3 group=4 pair=4 auth=2
+T=6304 NET_AP ssid="" len=0 channel=6 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6337 NET_AP ssid="Los Gonzalez" len=12 channel=6 rssi=-79 security=3 group=4 pair=4 auth=2
+T=6364 NET_AP ssid="" len=0 channel=9 rssi=-71 security=0 group=1 pair=1 auth=0
+T=6395 NET_AP ssid="REDMI 15C" len=9 channel=10 rssi=-78 security=3 group=4 pair=4 auth=2
+T=6417 NET state=assoc ssid=wfc_saved aps_seen=11
+T=6740 NET state=associated ip=192.168.0.100 gateway=192.168.0.1 assoc_ms=280
+T=6809 CLOCK state=synced utc=1797799653 local=2026-12-20_21:47:33 tz=60 dst=eu wait_ms=4822
+T=11788 NET state=connect_failed host=192.168.100.32 port=7777 errno=116 try=1
+T=16610 NET quiet=1 state=6
+T=16886 NET state=paused

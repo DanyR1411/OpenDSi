@@ -88,6 +88,7 @@ bool gba_analyze(const char *path, gba_result_t *r)
     size_t keep = 0;
     uint32_t t_scan = tm_ms();
     r->save_type = "NONE";
+    int after_save = 0;
     while (buf) {
         tm_fs_busy = true;
         size_t n = fread(buf + keep, 1, 32768, f);
@@ -118,9 +119,9 @@ bool gba_analyze(const char *path, gba_result_t *r)
         keep = len < 16 ? len : 16;
         memmove(buf, buf + len - keep, keep);
         crash_main_beat++;   // long loop: keep the watchdog quiet
-        // Only stop early once both the save tag and the clock tag are found.
-        // SIIRTC_V can sit well past the save tag (e.g. Emerald/romhacks).
-        if (r->save_found && r->rtc)
+        // The clock library's tag usually sits next to the save tag: one more block.
+        // (Play mode enables the RTC regardless, so avoid scanning 25+ MB extra on SD.)
+        if (r->save_found && (r->rtc || after_save++))
             break;
     }
     free(buf);

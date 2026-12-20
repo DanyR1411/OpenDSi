@@ -813,6 +813,8 @@ void net_poll(void)
 }
 
 bool net_linked(void) { return st == NS_LINKED; }
+// Joined an access point (Internet may work even when the debug host is not reachable).
+bool net_online(void) { return st >= NS_CONNECT && st <= NS_LINKED && Wifi_AssocStatus() == ASSOCSTATUS_ASSOCIATED; }
 
 bool net_failed_or_waiting(void) { return st == NS_RETRY || st == NS_FAILED || st == NS_OFF; }
 bool net_off_or_failed(void) { return st == NS_FAILED || st == NS_OFF; }

@@ -3,16 +3,16 @@
 // the top screen, logs progress to TRAP.LOG, and keeps the watchdog and the
 // Wi-Fi link alive. This is a diagnostic run, not full-speed play.
 #include <nds.h>
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "../../common/odsi_shared.h"
 #include "../../gbacore/gba.h"
 #include "crash.h"
+
+static void run_long_beat(void) { crash_main_beat++; }
 #include "gba_run.h"
 #include "gba_video.h"
 #include "gba_audio.h"
@@ -33,6 +33,8 @@ typedef struct {
     u32 misses;
     u32 miss_ms;
     u32 t0;
+    u32 win_ms, min_x10;        // 60-frame windows: last end, slowest fps x10
+    u32 f0;                     // first frame of this run (savestate: its frame; else 0)
     u32 last_dispcnt;
     u32 dispcnt_logged;
     u32 forced_blank_frames;
@@ -41,7 +43,7 @@ typedef struct {
     bool user_stop;
     bool play;                  // interactive (gba_play)
     char save_path[260];
-    u32 save_bytes, save_crc, save_quiet;
+    u32 save_bytes, save_crc, save_quiet, save_wait; // save_wait: quiet frames before a write (60; 600 after a failed write)
     u32 play_t0;                // real ms at frame 0
     u32 last_vbl, waits, late, refill;  // frame lock: DS VBlank of the last frame, frames that waited / were late
 } run_t;
@@ -56,6 +58,7 @@ static run_t *R;
 #endif
 
 bool jita_init(gba_t *g);
+void jita_mirror(bool begin);
 bool jita_alloc(void);
 bool gba_jita_on = true;   // block translator, ARM + Thumb (TEST_LOG 1i, 1j), exact
 #ifdef ODSI_DEV
@@ -89,7 +92,10 @@ static u32 prof_ticks(void) { return (u32)cpuGetTiming(); }
 
 // Core state in DTCM (1-cycle data RAM, no main-RAM bus traffic for the
 // registers, I/O, palette, OAM and page table). Large memories: main RAM.
-static gba_t gba_core DTCM_BSS;
+// v150a: own section, linked first in .sbss (odsi_arm9.ld) and 256-byte aligned: the emitter's
+// written-page marks need g & 0xFF == 0 (xlate.c rm_ok). A 1-byte DTCM variable linked before it
+// (gba_core at 0x02FF4008) turned rm_ok off: a9sim est +12.8 % mean, 1943 +99 % (TEST_LOG v150a).
+static gba_t gba_core __attribute__((section(".sbss.gbacore"), aligned(256)));
 _Static_assert(sizeof(gba_t) <= 8 * 1024, "gba_t too large for DTCM");
 
 // The GBA run gets its own 32 KB stack in main RAM. DMA to I/O syncs
@@ -97,7 +103,10 @@ _Static_assert(sizeof(gba_t) <= 8 * 1024, "gba_t too large for DTCM");
 // recursion overflowed the 8.6 KB DTCM stack into the core struct (Lazarus,
 // frame ~1930: crash in dma_run, sp inside gba_core; TEST_LOG 1r).
 #define RUN_STACK_BYTES (32 * 1024)
-#define DTCM_MIN_ROOM (4 * 1024)    // 2x the measured core-only depth on DTCM (GBA_STACK dtcm_used: 2,028 B)
+#define DTCM_MIN_ROOM (3 * 1024)    // 1.5x the measured core-only depth on DTCM (GBA_STACK dtcm_used: 2,028 B).
+                                    // v148r: was 4 KB; batch runs have ~3.8 KB, so EVERY run went to the main-RAM
+                                    // aux stack (v148q: DTCM use 256 B, -7 % exact). Watermark guard: crash.c.
+u32 gba_stackmode;                  // STACKMODE n: 0 = 3 KB threshold (default), 1 = old 4 KB, 2 = all on DTCM (no aux)
 typedef struct { gba_t *g; u32 frames; u64 max_ins; } run_args_t;
 static void run_entry(void *arg) { run_args_t *a = arg; gba_run(a->g, a->frames, a->max_ins); }
 __attribute__((naked, target("arm"), noinline))
@@ -117,6 +126,7 @@ static void call_on_stack(void *arg, void (*fn)(void *), void *sp_top)
 // RAM. Host probe: the deepest core-only chain is two levels of sound-DMA
 // recursion (dma_run -> write -> sync -> tick -> snd_timer -> dma_run).
 static u8 *aux_top;          // top of the aux stack, NULL = core already on it
+static u8 *run_stack;        // aux stack (RUN_STACK_BYTES), allocated before the ROM cache (v148t)
 static bool on_aux;
 typedef struct { void *ctx; u32 arg; u8 *ret; } cb_args_t;
 #define ON_AUX(fn, c, a, rettype) do {                                     \
@@ -162,7 +172,7 @@ static u8 *page_miss_body(void *ctx, u32 page)
     return dst;
 }
 
-GBA_NW static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
+GBA_NWS(on_io) static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
 {
     run_t *r = ctx;
     if ((addr & 0x3FF) == 0 && (value & 0xFFFF) != r->last_dispcnt) {
@@ -179,55 +189,94 @@ GBA_NW static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
 
 static void on_swi(void *ctx, u32 num, u32 pc) { (void)ctx; (void)num; (void)pc; }
 
-static u32 save_size(gba_t *g, int type)
+static u32 save_size(int type)
 {
     switch (type) {
     case GBA_SAVE_FLASH128: return 128 * 1024;
     case GBA_SAVE_FLASH64: return 64 * 1024;
     case GBA_SAVE_SRAM: return 32 * 1024;
-    case GBA_SAVE_EEPROM: return gba_eeprom_save_bytes(g);
+    case GBA_SAVE_EEPROM: return 8 * 1024;              // 512 B chips use the first 512 bytes
     default: return 0;
     }
 }
 
+// v152c (review R1): the .sav is replaced, never truncated in place. The new
+// image goes to <save>.new (complete and closed), the old .sav becomes
+// <save>.old, the .new becomes the .sav, then the .old goes. A stop at any step
+// leaves one complete image: save_load takes the .sav, else the .new (only
+// complete ones have the full size), else the .old.
+static void save_side(char *out, size_t n, const char *save_path, const char *ext)
+{
+    snprintf(out, n, "%s%s", save_path, ext);
+}
+
+static bool save_replace(run_t *r)
+{
+    char nw[sizeof(r->save_path) + 4], old[sizeof(r->save_path) + 4];
+    save_side(nw, sizeof(nw), r->save_path, ".new");
+    save_side(old, sizeof(old), r->save_path, ".old");
+    FILE *f = fopen(nw, "wb");
+    if (!f) return false;
+    size_t n = fwrite(r->g->sram, 1, r->save_bytes, f);
+    if ((fclose(f) != 0) | (n != r->save_bytes)) { remove(nw); return false; }
+    remove(old);                                        // left by an earlier stop (rename does not replace)
+    bool had = rename(r->save_path, old) == 0;          // no .sav yet: first save
+    if (rename(nw, r->save_path) != 0) {
+        if (had) rename(old, r->save_path);
+        return false;
+    }
+    if (had) remove(old);
+    return true;
+}
+
+// Read the save into SRAM (the caller filled it with 0xFF). A shorter file
+// (512-byte EEPROM, other tools) fills the start; a longer one gives its start.
+// Returns the bytes read.
+static size_t save_load(run_t *r)
+{
+    FILE *f = fopen(r->save_path, "rb");
+    if (!f) {                                           // stopped inside save_replace: recover
+        char side[sizeof(r->save_path) + 4];
+        static const char *const ext[2] = { ".new", ".old" };
+        for (int k = 0; k < 2 && !f; k++) {
+            save_side(side, sizeof(side), r->save_path, ext[k]);
+            FILE *s = fopen(side, "rb");
+            if (!s) continue;
+            bool whole = fseek(s, 0, SEEK_END) == 0 && ftell(s) == (long)r->save_bytes;
+            fclose(s);
+            if ((whole || k) && rename(side, r->save_path) == 0) {
+                TRAPLOG("GBA_SAVE_RECOVER", "from=%s", side);
+                f = fopen(r->save_path, "rb");
+            }
+        }
+        if (!f) return 0;
+    }
+    size_t got = fread(r->g->sram, 1, r->save_bytes, f);
+    fclose(f);
+    return got;
+}
+
 // Write the .sav if its content changed since the last load/write.
-static void save_flush(run_t *r)
+__attribute__((noinline)) static bool save_flush(run_t *r)   // (v152e: not inlined into on_frame_body: its hot slot)
 {
     gba_t *g = r->g;
     g->save_dirty = 0;
     r->save_quiet = 0;
-    if (!r->save_bytes) return;
-    if (g->save_type == GBA_SAVE_EEPROM) {
-        u32 sz = gba_eeprom_save_bytes(g);
-        if (sz) r->save_bytes = sz;
-    }
+    if (!r->save_bytes) return true;
     u32 crc = odsi_crc32(0, g->sram, r->save_bytes);
-    if (crc == r->save_crc) return;
+    if (crc == r->save_crc) return true;
     u32 t = tm_ms();
-    char tmp[268];
-    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", r->save_path);
-    bool ok = false;
-    int err = 0;
-    if (tn < 0 || (size_t)tn >= sizeof(tmp)) {
-        err = ENAMETOOLONG;
-    } else {
-        FILE *f = fopen(tmp, "wb");
-        size_t n = f ? fwrite(g->sram, 1, r->save_bytes, f) : 0;
-        if (f && fclose(f) != 0) { n = 0; if (!err) err = errno; }
-        if (n == r->save_bytes) {
-            remove(r->save_path);
-            if (rename(tmp, r->save_path) == 0) ok = true;
-            else err = errno;   // keep tmp for recovery
-        } else {
-            if (!err) err = f ? EIO : errno;
-            remove(tmp);
-        }
-    }
+    bool ok = save_replace(r);
     if (ok) r->save_crc = crc;
-    TRAPLOG("GBA_SAVE_WRITE", "path=%s bytes=%lu ok=%d crc=%08lx ms=%lu err=%d", r->save_path,
-            (unsigned long)r->save_bytes, ok, (unsigned long)crc, (unsigned long)(tm_ms() - t), err);
+    else r->save_quiet = 1;                             // retry after 600 quiet frames (a full or locked card: no stall each second)
+    r->save_wait = ok ? 60 : 600;
+    TRAPLOG("GBA_SAVE_WRITE", "path=%s bytes=%lu ok=%d crc=%08lx ms=%lu", r->save_path,
+            (unsigned long)r->save_bytes, ok, (unsigned long)crc, (unsigned long)(tm_ms() - t));
+    return ok;
 }
 
+char gba_state_file[128];       // savestate to load before the run ("": none; main.c batch)
+u32 gba_measure_from;           // autorun MEASURE n: fps from GBA frame n (multiple of 60; the frames before warm the translator)
 #ifdef ODSI_DEV
 const char *gba_shot_frames;   // SHOTS autorun: ",600,1200,"
 u32 gba_crash_at;              // CRASHAT autorun: data abort test at this GBA frame (DEV)
@@ -237,10 +286,8 @@ u32 gba_mh_lo, gba_mh_hi;      // MEMHASH2 lo hi: per frame, per region
 u32 gba_iwdump, gba_ewdump;                // IWDUMP frame
 u32 gba_tr_lo, gba_tr_hi;      // TRACEW lo hi: IRQ/spin/native trace
 u32 gba_iprof_lo, gba_iprof_hi;   // IPROF lo hi [window]
-#ifdef ODSI_DEV
-u32 gba_romslots;                 // DEV ROMSLOTS n: ROM cache limited to n pages (0 = all)
-#endif
 u32 gba_iprof_win;
+u32 gba_iprof_res[24][2], gba_iprof_res_n, gba_iprof_res_cls[3], gba_iprof_auto;   // last IPROF result (batch output)
 u32 gba_xl_thr;                // XLHOT n (0 = default)
 bool gba_main_stack;           // MAINSTACK: whole run on the main-RAM stack (A/B)
 #endif
@@ -286,7 +333,7 @@ static void play_frame(run_t *r, u32 frame)
     }
     // Save: write when the game has not touched the chip for 60 frames.
     if (g->save_dirty) { g->save_dirty = 0; r->save_quiet = 1; }
-    else if (r->save_quiet && ++r->save_quiet > 60) save_flush(r);
+    else if (r->save_quiet && ++r->save_quiet > r->save_wait) save_flush(r);
     // Frame lock to the DS screen (59.83 Hz, GBA 59.73 Hz: audio rate control
     // absorbs the 0.17 %). Early: sleep until the next VBlank (CPU halted,
     // other threads run). Late (a VBlank already passed): no wait, and no
@@ -311,9 +358,14 @@ static void on_trace(void *ctx, int kind, u32 a, u32 b, u32 c)
         TRAPLOG("TRC", "f=%lu k=%d a=%08lx b=%lu c=%lu", (unsigned long)f, kind, (unsigned long)a, (unsigned long)b, (unsigned long)c);
 }
 
+u32 gba_romslots;                 // ROMSLOTS n (DEV) / SLOTS n (release, v148p): ROM cache limited to n pages (0 = all)
+u32 gba_heap_info[12];                  // ewram, vram, arena, cache, slots, heap end, ring, psg, run stack, slot table, DTCM room, stack path (0 DTCM+aux, 1 all aux, 2 all DTCM)
+u32 gba_heapoff[3];                     // v148l: arena, block table, ROM cache: offset in a 4 KB page (autorun HEAPOFF a,t,c)
+static u8 *cache_raw;
+
 static void on_frame_body(void *ctx, u32 frame);
 static void on_frame_aux(void *a) { cb_args_t *c = a; on_frame_body(c->ctx, c->arg); }
-GBA_NW static void on_frame(void *ctx, u32 frame)
+GBA_NWS(on_frame) static void on_frame(void *ctx, u32 frame)
 {
     if (aux_top && !on_aux) {
         cb_args_t ca = { ctx, frame, NULL };
@@ -323,6 +375,18 @@ GBA_NW static void on_frame(void *ctx, u32 frame)
         return;
     }
     on_frame_body(ctx, frame);
+}
+
+// MEASURE n: the fps of the result count from frame n (translator warm).
+GBA_COLD static void measure_restart(run_t *r)
+{
+    r->t0 = tm_ms();
+    r->f0 = r->g->frames;
+    r->win_ms = 0;
+    r->min_x10 = 0;
+#ifdef ODSI_DEV
+    { extern void jita_rates(void *fp, int reset); jita_rates(NULL, 1); }   // DEV: dispatcher counters from here
+#endif
 }
 
 static void on_frame_body(void *ctx, u32 frame)
@@ -369,6 +433,7 @@ static void on_frame_body(void *ctx, u32 frame)
 #ifdef ODSI_IPROF
     if (frame == gba_iprof_hi && gba_iprof_lo) {
         extern u64 gba_iprof_cls[4];
+        for (int k = 0; k < 3; k++) gba_iprof_res_cls[k] = (u32)gba_iprof_cls[k];   // batchpcs.txt (GBA_IPROF)
         TRAPLOG("IPROF_CLS", "after_break=%llu after_native=%llu other=%llu",
                 (unsigned long long)gba_iprof_cls[0], (unsigned long long)gba_iprof_cls[1], (unsigned long long)gba_iprof_cls[2]);
         extern u32 gba_bus_cnt[2][16];
@@ -390,9 +455,10 @@ static void on_frame_body(void *ctx, u32 frame)
                         : bi < 0x20480 ? 0x02000000 + ((bi - 0x20080) << 8) : bi == 0x20480 ? 0
                         : gba_iprof_win + ((bi - 0x20481) << 1);
                 TRAPLOG("IPROF", "pc=%08lx count=%lu", (unsigned long)pcb, (unsigned long)best);
+                gba_iprof_res[k][0] = pcb; gba_iprof_res[k][1] = best; gba_iprof_res_n = k + 1;
                 g->iprof[bi] = 0;
             }
-            free(g->iprof); g->iprof = NULL; gba_iprof_lo = 0;
+            free(g->iprof); g->iprof = NULL;   // lo stays: the next batch ROM profiles too
         }
     }
 #endif
@@ -402,6 +468,9 @@ static void on_frame_body(void *ctx, u32 frame)
                 (unsigned long)odsi_crc32(0, g->ewram, GBA_EWRAM_SIZE), (unsigned long)odsi_crc32(0, g->iwram, GBA_IWRAM_SIZE),
                 (unsigned long)odsi_crc32(0, g->io, sizeof(g->io)), (unsigned long)odsi_crc32(0, g->pal, sizeof(g->pal)),
                 (unsigned long)odsi_crc32(0, g->vram, GBA_VRAM_SIZE), (unsigned long)odsi_crc32(0, g->oam, sizeof(g->oam)));
+        TRAPLOG("GBA_MH2C", "frame=%lu cyc=%llu ins=%llu pend=%lu ipend=%lu pc=%08lx vc=%lu lc=%lu",
+                (unsigned long)frame, (unsigned long long)g->cycles, (unsigned long long)g->instructions,
+                (unsigned long)g->tick_pending, (unsigned long)g->ins_pending, (unsigned long)g->r[15], (unsigned long)g->vcount, (unsigned long)g->line_cycle);
     }
     if (gba_memhash && frame % 60 == 0) {               // MEMHASH: divergence search vs the Mac core
         u32 h = 0;
@@ -425,7 +494,13 @@ static void on_frame_body(void *ctx, u32 frame)
     }
 #endif
     if (frame % 60 == 0) {
+        if (__builtin_expect(frame == gba_measure_from, 0)) measure_restart(r);   // after the warm-up: time from here
         u32 ms = tm_ms() - r->t0;
+        if (frame >= r->f0 + 120 && ms > r->win_ms) {
+            u32 w = 600000u / (ms - r->win_ms);
+            if (!r->min_x10 || w < r->min_x10) r->min_x10 = w;
+        }
+        r->win_ms = ms;
         TRAPLOG("GBA_FRAME", "frame=%lu real_ms=%lu fps_x10=%lu dispcnt=%04x bldcnt=%04x bldy=%02x "
                 "pc=%08lx instructions=%llu spin_skipped=%llu page_misses=%lu miss_ms=%lu "
                 "render_ms=%lu poll_ms=%lu frame_cb_ms=%lu xl_blocks=%lu xl_ms=%lu",
@@ -488,8 +563,48 @@ static u64 clock_now(void *ctx)
     return t > 946684800 ? (u64)(t - 946684800) : 0;
 }
 
+GBA_COLD static u32 state_rd(void *ctx, void *dst, u32 n) { return (u32)fread(dst, 1, n, (FILE *)ctx); }
+// Savestate before the run (BATCH1 lists): false = not loaded (run ends).
+GBA_COLD static bool state_begin(run_t *r, gba_run_result_t *out)
+{
+    gba_t *g = r->g;
+    FILE *sf = fopen(gba_state_file, "rb");
+    u32 sn = 0;
+    if (sf) { fseek(sf, 0, SEEK_END); sn = (u32)ftell(sf); fseek(sf, 0, SEEK_SET); }
+    int rc = sf ? gba_state_load_fn(g, state_rd, sf) : -9;
+    if (sf) fclose(sf);
+    TRAPLOG("GBA_STATE_LOAD", "file=%s bytes=%lu result=%d frame=%lu", gba_state_file, (unsigned long)sn, rc,
+            (unsigned long)g->frames);
+    if (!rc) { r->f0 = g->frames; return true; }
+    snprintf(out->reason, sizeof(out->reason), "state_load_%d", rc);
+    gbav_stop();
+    gbaa_end();
+    gba_mem_free(g);
+    free(r->slot_page);
+    fclose(r->f);
+    return false;
+}
+
+// HANG report (crash.c): the GBA state at the hang (cold; SD log only).
+GBA_COLD static void gba_hang_state(void)
+{
+    gba_t *g = &gba_core;
+    CRASHLOG("GBA_HANG", "frame=%lu pc=%08lx cpsr=%08lx sp=%08lx irqsp=%08lx halted=%d in_dma=%d cycles=%lu tick_pending=%lu next_event=%lu "
+             "line_cycle=%lu vcount=%lu irq_lazy=%u ie=%04x if=%04x ime=%u dma=%04x,%04x,%04x,%04x dmacnt=%lu,%lu,%lu,%lu",
+             (unsigned long)g->frames, (unsigned long)g->r[15], (unsigned long)g->cpsr, (unsigned long)g->r[13], (unsigned long)g->bank_r13[2],
+             (int)g->halted, (int)g->in_dma, (unsigned long)(u32)g->cycles, (unsigned long)g->tick_pending, (unsigned long)g->next_event,
+             (unsigned long)g->line_cycle, (unsigned long)g->vcount, (unsigned)g->irq_lazy,
+             IO16(g, 0x200), IO16(g, 0x202), (unsigned)IO16(g, 0x208),
+             IO16(g, 0xBA), IO16(g, 0xC6), IO16(g, 0xD2), IO16(g, 0xDE),
+             (unsigned long)g->dma_cnt[0], (unsigned long)g->dma_cnt[1], (unsigned long)g->dma_cnt[2], (unsigned long)g->dma_cnt[3]);
+    {   extern char __sbss_end[]; const u32 *gw = (const u32 *)(((uintptr_t)__sbss_end + 3) & ~3u);
+        CRASHLOG("GBA_HANG_STACK", "guard=%s (BROKEN: the DTCM stack ran into gba_core, the values above are unreliable)", gw[0] == 0x57AC57ACu && gw[1] == 0x57AC57ACu && !crash_stack_bad ? "ok" : "BROKEN"); }
+    if (R) CRASHLOG("GBA_HANG2", "dma_src0=%08lx dma_dst0=%08lx", (unsigned long)g->dma_src[0], (unsigned long)g->dma_dst[0]);
+}
+
 static bool run_common(const char *path, u32 max_frames, int save_type, bool play, gba_run_result_t *out)
 {
+    crash_hang_extra = gba_hang_state;
     memset(out, 0, sizeof(*out));
     run_t r;
     memset(&r, 0, sizeof(r));
@@ -519,22 +634,34 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
 #endif
     if (gba_jita_on && !jita_alloc())                   // translator memory first (Lazarus: 3 MB arena
         TRAPLOG("GBA_JITA", "alloc_failed=1");          // failed after the cache: 16.8 instead of ~45 fps)
+    gbaa_prealloc();                                    // v148t: audio + run stack before the ROM cache (never fail late)
+    if (!run_stack) run_stack = aligned_alloc(8, RUN_STACK_BYTES);
     if (!cache_pool) {
         cache_slots = isDSiMode() ? 200 : 12;
         while (cache_slots >= 12) {
-            cache_pool = malloc((size_t)cache_slots * PAGE);
+            u8 *cp = aligned_alloc(4096, (size_t)cache_slots * PAGE + 4096);   // v148l: fixed cache sets (HEAPOFF)
+            cache_pool = cp ? cp + (gba_heapoff[2] & 0xFE0) : NULL;
+            cache_raw = cp;
             void *reserve = cache_pool ? malloc(1024 * 1024) : NULL;   // heap for the rest of the run
             if (reserve) { free(reserve); break; }
-            free(cache_pool);
+            free(cache_raw);
             cache_pool = NULL;
             cache_slots -= 8;
         }
     }
     r.slots = cache_slots;
-#ifdef ODSI_DEV
-    if (gba_romslots >= 4 && gba_romslots < r.slots) r.slots = gba_romslots;   // ROMSLOTS n: test ROM page misses
-#endif
+    if (gba_romslots >= 4 && gba_romslots < r.slots) r.slots = gba_romslots;   // ROMSLOTS / SLOTS n: test ROM page misses, slot count
     r.cache = cache_pool;
+    {   extern char *fake_heap_end;
+        void *probe = malloc(16);                       // heap end now: the free heap after the run's blocks
+        gba_heap_info[0] = (u32)(uintptr_t)(r.g ? r.g->ewram : 0); gba_heap_info[1] = (u32)(uintptr_t)(r.g ? r.g->vram : 0);
+        gba_heap_info[3] = (u32)(uintptr_t)cache_pool; gba_heap_info[4] = r.slots;
+        gba_heap_info[5] = (u32)((uintptr_t)fake_heap_end - (uintptr_t)probe);
+        free(probe); }
+    {   extern u32 *jita_arena_lo;                      // v148l: heap placement in the log (cache sets differ per build)
+        TRAPLOG("GBA_HEAP", "ewram=%08lx vram=%08lx arena=%08lx cache=%08lx off=%lx,%lx,%lx", (unsigned long)(uintptr_t)(r.g ? r.g->ewram : 0),
+                (unsigned long)(uintptr_t)(r.g ? r.g->vram : 0), (unsigned long)(uintptr_t)jita_arena_lo, (unsigned long)(uintptr_t)cache_pool,
+                (unsigned long)gba_heapoff[0], (unsigned long)gba_heapoff[1], (unsigned long)gba_heapoff[2]); }
     r.slot_page = malloc(sizeof(int) * r.slots);
     if (!r.g || !r.cache || !r.slot_page) {
         snprintf(out->reason, sizeof(out->reason), "out_of_memory");
@@ -568,19 +695,18 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     r.last_dispcnt = 0xFFFFFFFF;
     r.play = play;
     if (play) {
-        r.save_bytes = save_size(g, save_type);
+        r.save_bytes = save_size(save_type);
 #ifdef ODSI_DEV
         if (gba_no_save) r.save_bytes = 0;              // tests: never touch the player's .sav
 #endif
         const char *dot = strrchr(path, '.');
         int stem = dot ? (int)(dot - path) : (int)strlen(path);
         snprintf(r.save_path, sizeof(r.save_path), "%.*s.sav", stem, path);
-        FILE *sf = r.save_bytes ? fopen(r.save_path, "rb") : NULL;
-        size_t got = sf ? fread(g->sram, 1, r.save_bytes, sf) : 0;
-        if (sf) fclose(sf);
+        r.save_wait = 60;
+        size_t got = r.save_bytes ? save_load(&r) : 0;
         r.save_crc = odsi_crc32(0, g->sram, r.save_bytes);
-        TRAPLOG("GBA_SAVE_LOAD", "path=%s bytes=%lu loaded=%lu type=%d", r.save_path,
-                (unsigned long)r.save_bytes, (unsigned long)got, save_type);
+        TRAPLOG("GBA_SAVE_LOAD", "path=%s bytes=%lu loaded=%lu", r.save_path,
+                (unsigned long)r.save_bytes, (unsigned long)got);
     }
 
     // Top screen: the DS 2D engine shows the GBA picture. The console comes
@@ -597,8 +723,11 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
         g->rtc = &rtc_state;
     }
     gba_reset(g);
+    if (gba_state_file[0] && !state_begin(&r, out)) return false;   // savestate (batch: measure a scene, not the boot)
+    gba_long_beat = run_long_beat;      // long BIOS calls keep the watchdog quiet
     // DSi mode: ARM9 at 134 MHz for the run (restored after).
     bool old_clock = isDSiMode() ? setCpuClock(true) : false;
+    { extern u32 gba_irq_count, gba_dbg_breaks; gba_irq_count = 0; gba_dbg_breaks = 0; }
     TRAPLOG("GBA_RUN_BEGIN", "path=%s size=%lu frames=%lu cache_slots=%d cache_kb=%d heap_top=%08lx "
             "arm9_mhz_before=%d arm9_mhz=%d core_bytes=%u core_at=%08lx",
             path, (unsigned long)size, (unsigned long)max_frames, r.slots, r.slots * 64,
@@ -615,8 +744,10 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     r.t0 = tm_ms();
     r.play_t0 = r.t0;
     r.last_vbl = gbav_vblanks;
-    static u8 *run_stack;
-    if (!run_stack) run_stack = aligned_alloc(8, RUN_STACK_BYTES);
+    u32 stack_used = 0;
+    {   void *gbaa_bufs(int i);
+        gba_heap_info[6] = (u32)(uintptr_t)gbaa_bufs(0); gba_heap_info[7] = (u32)(uintptr_t)gbaa_bufs(1);
+        gba_heap_info[8] = (u32)(uintptr_t)run_stack; gba_heap_info[9] = (u32)(uintptr_t)r.slot_page; }
     run_args_t ra = { g, max_frames, 0xFFFFFFFFFFFFull };
 #ifdef ODSI_DEV
     if (run_stack) for (u32 *p = (u32 *)run_stack; p < (u32 *)(run_stack + RUN_STACK_BYTES); p++) *p = 0x57AC57ACu;
@@ -626,18 +757,31 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     extern char __sbss_end[];
     u32 sp_now; asm volatile("mov %0, sp" : "=r"(sp_now));
     u32 dtcm_room = sp_now - (u32)(uintptr_t)__sbss_end;
-#ifdef ODSI_DEV
     u32 *dlo = (u32 *)(((uintptr_t)__sbss_end + 3) & ~3u), *dhi = (u32 *)((sp_now - 256) & ~3u);
-    for (u32 *p = dlo; p < dhi; p++) *p = 0x57AC57ACu;
+    for (u32 *p = dlo; p < dhi; p++) *p = 0x57AC57ACu;  // stack watermark + guard (crash.c watchdog tick), release too
+    crash_stack_bad = false;
+    crash_stack_guard = dlo;
+#ifdef ODSI_DEV
     if (gba_main_stack) dtcm_room = 0;                   // A/B: whole run on main RAM
 #endif
-    if (run_stack && dtcm_room >= DTCM_MIN_ROOM) {
+    u32 need = gba_stackmode == 1 ? 4096 : DTCM_MIN_ROOM;
+    gba_heap_info[10] = dtcm_room;
+    gba_heap_info[11] = !run_stack || gba_stackmode == 2 ? 2 : dtcm_room >= need ? 0 : 1;
+    if (gba_jita_on) jita_mirror(true);
+    if (gba_heap_info[11] == 2) gba_run(g, max_frames, 0xFFFFFFFFFFFFull);
+    else if (dtcm_room >= need) {
         aux_top = run_stack + RUN_STACK_BYTES;
         run_entry(&ra);
         aux_top = NULL;
-    } else if (run_stack) call_on_stack(&ra, run_entry, run_stack + RUN_STACK_BYTES);
-    else gba_run(g, max_frames, 0xFFFFFFFFFFFFull);
+    } else call_on_stack(&ra, run_entry, run_stack + RUN_STACK_BYTES);
+    if (gba_jita_on) jita_mirror(false);
     tm_defer(false);
+    {   // DTCM stack use of the run (release too: batch column)
+        u32 *d = dlo;
+        while (d < dhi && *d == 0x57AC57ACu) d++;
+        stack_used = sp_now - (u32)(uintptr_t)d;
+        crash_stack_guard = NULL;
+    }
 #ifdef ODSI_DEV
     {
         (void)paint_lo; (void)paint_hi; (void)wm_stack;
@@ -652,8 +796,9 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
 #endif
     gbav_stop();
     gbaa_end();
+    bool saved = true;
     if (play) {
-        save_flush(&r);
+        saved = save_flush(&r);
         TRAPLOG("GBA_PACING", "frames_waited=%lu frames_late=%lu frames_refill=%lu",
                 (unsigned long)r.waits, (unsigned long)r.late, (unsigned long)r.refill);
     }
@@ -737,13 +882,13 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
         extern u32 gbav_pc_tier, gbav_pc_arena;
         TRAPLOG("GBA_PCS_NATIVE", "arena=%lu tier=%lu", (unsigned long)gbav_pc_arena, (unsigned long)gbav_pc_tier);
 #ifdef ODSI_DEV
-        extern u32 gbav_pc_ar[8192 + 1792];
+        extern u32 gbav_pc_ar[8192 + 2560];
         extern u32 jita_tier_lo;
         extern u32 jita_block_at(u32 host, u32 *start);
         extern u32 *jita_arena_lo;
         for (int k = 0; k < 24; k++) {
             u32 best = 0, bi = 0;
-            for (u32 i = 0; i < 8192 + 1792; i++) if (gbav_pc_ar[i] > best) { best = gbav_pc_ar[i]; bi = i; }
+            for (u32 i = 0; i < 8192 + 2560; i++) if (gbav_pc_ar[i] > best) { best = gbav_pc_ar[i]; bi = i; }
             if (!best) break;
             u32 host = bi < 8192 ? (u32)(uintptr_t)jita_arena_lo + (bi << 8) : jita_tier_lo + ((bi - 8192) << 8), st = 0;
             u32 key = jita_block_at(host + 128, &st);
@@ -759,18 +904,34 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
     out->frames = g->frames;
     out->instructions = g->instructions;
     out->real_ms = ms;
-    out->fps_x10 = ms ? (u32)(g->frames * 10000ull / ms) : 0;
+    out->fps_x10 = ms ? (u32)((g->frames - r.f0) * 10000ull / ms) : 0;   // frames run here (not those of a savestate)
     out->stop = g->stop;
     out->stop_pc = g->stop_pc;
     out->page_misses = r.misses;
-    snprintf(out->reason, sizeof(out->reason), "%s", r.user_stop ? "user_stop" : stop_name(g->stop));
+    out->state_crc = (u32)state_crc(g);
+    out->min_fps_x10 = r.min_x10;
+    out->fast = 0;                                      // fast mode removed (2026-12-13): exact only; columns kept
+    out->cpu_x10 = 1000;
+    out->want_x10 = 1000;
+    snprintf(out->reason, sizeof(out->reason), "%s", crash_stack_bad ? "stack_overflow" : r.user_stop ? "user_stop" : stop_name(g->stop));
+    if (!saved) snprintf(out->reason, sizeof(out->reason), "save_write_failed");   // v152c (review R1)
+    out->stack_used = stack_used;
     extern u32 jita_stub_hi;
     { extern void jita_tier_log(void); if (gba_jita_on) jita_tier_log(); }   // NWRAM tier use (release too)
+#ifdef ODSI_DEV
+    if (g->stop != STOP_FRAMES) { extern void jita_ring_dump(void); if (gba_jita_on) jita_ring_dump(); }
+#endif
+#ifdef ODSI_DEV
+    { extern u32 gba_irq_count;
+    TRAPLOG("GBA_IRQST", "ie=%04x if=%04x ime=%u stat=%04x tmctl=%04x,%04x,%04x,%04x dmactl=%04x,%04x,%04x,%04x irqs=%lu",
+            IO16(g, 0x200), IO16(g, 0x202), (unsigned)IO16(g, 0x208), IO16(g, 0x004), IO16(g, 0x102), IO16(g, 0x106),
+            IO16(g, 0x10A), IO16(g, 0x10E), IO16(g, 0xBA), IO16(g, 0xC6), IO16(g, 0xD2), IO16(g, 0xDE), (unsigned long)gba_irq_count); }
+#endif
     TRAPLOG("GBA_RUN_END", "stop=%s pc=%08lx opcode=%08lx thumb=%lu text=\"%s\" frames=%lu "
             "instructions=%llu spin_skipped=%llu real_ms=%lu fps_x10=%lu mips_x10=%lu page_misses=%lu "
             "miss_ms=%lu render_ms=%lu poll_ms=%lu frame_cb_ms=%lu forced_blank_frames=%lu "
             "halt_ms=%lu halts=%lu sync_ms=%lu events=%lu state_crc=%08lx cycles=%llu "
-            "xl=%d itcm_stubs_end=%08lx",
+            "xl=%d itcm_stubs_end=%08lx fast=%lu cpu_x10=%lu over=%lu",
             out->reason, (unsigned long)g->stop_pc, (unsigned long)g->stop_opcode,
             (unsigned long)((g->cpsr >> 5) & 1), g->stop_text, (unsigned long)g->frames,
             (unsigned long long)g->instructions, (unsigned long long)g->spin_skipped,
@@ -782,7 +943,8 @@ static bool run_common(const char *path, u32 max_frames, int save_type, bool pla
             (unsigned long)(g->prof_halt / (BUS_CLOCK / 1000)), (unsigned long)g->prof_halts,
             (unsigned long)(g->prof_sync / (BUS_CLOCK / 1000)), (unsigned long)g->prof_events,
             (unsigned long)state_crc(g), (unsigned long long)g->cycles,
-            gba_jita_on, (unsigned long)jita_stub_hi);   // 0: stubs in main RAM (slow)
+            gba_jita_on, (unsigned long)jita_stub_hi,   // 0: stubs in main RAM (slow)
+            (unsigned long)out->fast, (unsigned long)out->cpu_x10, (unsigned long)out->over);
 
     fclose(r.f);
     if (r.g)
@@ -849,6 +1011,29 @@ static u32 cal_loop(u32 n)
 
 void gba_core_bench(void)
 {
+#ifdef ODSI_EDGE_TESTS
+    // Synthetic GBA code. Compare the hot loop with and without translation.
+    static const u32 mirror[] = {
+        0xe5810000, 0xe1a00000, 0xe1a00000, 0xe1a00000, // str r0,[r1], 3 nops
+        0xe3a02001, 0xe0844002, 0xe5813000, 0xeafffff7  // mov, add, restore, b
+    };
+    static const u32 limit[] = {0xe2844001,0xe2844001,0xe2844001,0xeafffffb};
+    for (int test=0; test<2; test++) for (int jit=0; jit<2; jit++) {
+        gba_t *g=&gba_core;
+        memset(g,0,sizeof(*g));
+        if (!gba_mem_alloc(g)) return;
+        gba_reset(g);
+        if (jit && !jita_init(g)) return;
+        memcpy(g->iwram,test ? limit : mirror,test ? sizeof(limit) : sizeof(mirror));
+        g->r[15]=0x03000000;
+        g->r[0]=0xe3a02002; g->r[1]=0x03008010; g->r[3]=0xe3a02001;
+        gba_run(g,10,test ? 159999 : 160000);
+        TRAPLOG("EDGE", "test=%d jit=%d n=%llu r4=%lu pc=%08lx",test,jit,
+                (unsigned long long)g->instructions,(unsigned long)g->r[4],(unsigned long)g->r[15]);
+        gba_mem_free(g);
+    }
+    return;
+#endif
     core_bench_one("arm_mixer", 1000000, false, false, true);
     core_bench_one("thumb_irq_on", 1000000, false, false, false);
     for (int off = 0; off < 2; off++) {
@@ -874,5 +1059,5 @@ bool gba_run_probe(const char *path, u32 max_frames, int save_type, gba_run_resu
 bool gba_play(const char *path, int save_type, u32 max_frames, gba_run_result_t *out)
 {
     run_common(path, max_frames, save_type, true, out);
-    return out->stop == STOP_FRAMES;                    // exit by the player, no fault
+    return out->stop == STOP_FRAMES && strcmp(out->reason, "save_write_failed");   // exit by the player, no fault, save written
 }

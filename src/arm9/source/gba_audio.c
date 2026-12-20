@@ -25,10 +25,11 @@ u32 gbaa_volume_pct = 100;
 #define RING 8192                       // samples per channel (power of 2)
 #define LAT 1800                        // write lead (about 135 ms at 13379 Hz): absorbs SD page loads
 
-static s8 *ring;                        // [2][RING]
+static s8 *ring GBA_DTCMB;               // v150g: DTCM                        // [2][RING]
+void *gbaa_bufs(int i);                 // v148q: ring / psg_buf address (GBA_HEAP log)
 static gba_t *ag;
-static bool started;
-static u32 wpos[2];                     // samples written (absolute)
+static bool started GBA_DTCMB;
+static u32 wpos[2] GBA_DTCMB;            // v150h: DTCM                     // samples written (absolute)
 static u32 ds_period;                   // DS channel timer period now (16.76 MHz ticks)
 static u32 ds_nominal;                  // period at the GBA sample rate
 static u64 played_fp;                   // samples played, 16.16 fixed point
@@ -47,7 +48,7 @@ static u32 psg_notes, psg_cmds;
 #define PSG_BUF_NOISE  (32 + PSG_NOISE7_LEN + 4)            // word aligned
 #define PSG_BUF_SIZE   (PSG_BUF_NOISE + PSG_NOISE15_LEN)
 
-GBA_NW static void psg_send(const psg_out_t out[4])
+GBA_NWS(psg_send) static void psg_send(const psg_out_t out[4])
 {
     odsi_mbox_t *m = ODSI_MBOX;
     for (int c = 0; c < 4; c++) {
@@ -88,8 +89,11 @@ static void psg_update(void)
     }
 }
 
-static void psg_begin(void)
+// v148t: called before the ROM cache takes the heap (gba_run.c), so these
+// buffers never fail late (v148r bench: SHOTS AUTO left no room -> no PSG sound).
+void gbaa_prealloc(void)
 {
+    if (!ring) ring = aligned_alloc(32, 2 * RING);
     if (!psg_buf) {
         psg_buf = aligned_alloc(32, (PSG_BUF_SIZE + 31) & ~31);
         if (!psg_buf) return;
@@ -98,6 +102,12 @@ static void psg_begin(void)
         psg_noise(psg_buf + PSG_BUF_NOISE, PSG_NOISE15_LEN, false);
         DC_FlushRange(psg_buf, PSG_BUF_SIZE);
     }
+}
+
+static void psg_begin(void)
+{
+    if (!psg_buf) gbaa_prealloc();
+    if (!psg_buf) return;
     odsi_mbox_t *m = ODSI_MBOX;
     m->psg_wave_src = (u32)(uintptr_t)(psg_buf + PSG_BUF_WAVE);
     m->psg_noise_src[0] = (u32)(uintptr_t)(psg_buf + PSG_BUF_NOISE);
@@ -165,7 +175,7 @@ static void start(void)
             m->snd_vol[0], m->snd_vol[1], m->snd_pan[0], m->snd_pan[1]);
 }
 
-GBA_NW void gbaa_sample(void *ctx, int ch, s8 v)
+GBA_NWS(gbaa_sample) void gbaa_sample(void *ctx, int ch, s8 v)
 {
     (void)ctx;
     if (!started) {
@@ -253,3 +263,5 @@ bool gbaa_wants_more(void)
 {
     return started && last_lead < LAT;
 }
+
+void *gbaa_bufs(int i) { return i ? (void *)psg_buf : (void *)ring; }

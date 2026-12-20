@@ -13,6 +13,7 @@ void net_shutdown(void);
 void net_pause(void);     // radio off while a game runs
 void net_resume(void);    // radio on, join again
 bool net_linked(void);
+bool net_online(void);
 bool net_settled(void);
 bool net_failed_or_waiting(void);
 void net_set_quiet(bool on);     // true: start no Wi-Fi join (SD-heavy work)  // retry wait, failed or off  // no Wi-Fi scan or join in progress

@@ -98,6 +98,118 @@ SECTIONS
 
     .text :   /* ALIGN (4): */
     {
+        /* HOT_MAIN_BEGIN (src/tools/hotlayout.py: do not edit by hand) */
+        __hot_main_start = .;
+        . = ALIGN(32); __hm_0 = .; *libgcc.a:_udivsi3.o(.text) . = MAX(., __hm_0 + 0x240);
+        . = ALIGN(32); __hm_1 = .; *libgcc.a:_divsi3.o(.text) . = MAX(., __hm_1 + 0x280);
+        . = ALIGN(32); __hm_2 = .; *libgcc.a:_udivmoddi4.o(.text) . = MAX(., __hm_2 + 0x1e0);
+        . = ALIGN(32); __hm_3 = .; *(.text.gbaa_frame) . = MAX(., __hm_3 + 0x360);
+        . = ALIGN(32); __hm_4 = .; *(.text.rd32) . = MAX(., __hm_4 + 0x60);
+        . = ALIGN(32); __hm_5 = .; *(.text.page_miss) . = MAX(., __hm_5 + 0x140);
+        . = ALIGN(32); __hm_6 = .; *(.text.script_keys) . = MAX(., __hm_6 + 0x300);
+        . = ALIGN(32); __hm_7 = .; *(.text.on_frame_body) . = MAX(., __hm_7 + 0x320);
+        . = ALIGN(32); __hm_8 = .; *(.text.psg_frame) . = MAX(., __hm_8 + 0x460);
+        . = ALIGN(32); __hm_9 = .; *(.text.gbav_stop) . = MAX(., __hm_9 + 0xc0);
+        . = ALIGN(32); __hm_10 = .; *(.text.E) . = MAX(., __hm_10 + 0xa0);
+        . = ALIGN(32); __hm_11 = .; *(.text.classify) . = MAX(., __hm_11 + 0x420);
+        . = ALIGN(32); __hm_12 = .; *(.text.rom_thumb) . = MAX(., __hm_12 + 0xa0);
+        . = ALIGN(32); __hm_13 = .; *(.text.slots_evict) . = MAX(., __hm_13 + 0x100);
+        . = ALIGN(32); __hm_14 = .; *(.text.bad_gen) . = MAX(., __hm_14 + 0x80);
+        . = ALIGN(32); __hm_15 = .; *(.text.xl_timer_ctl) . = MAX(., __hm_15 + 0x180);
+        . = ALIGN(32); __hm_16 = .; *(.text.reach) . = MAX(., __hm_16 + 0xe0);
+        . = ALIGN(32); __hm_17 = .; *(.text.cart_read16) . = MAX(., __hm_17 + 0xc0);
+        . = ALIGN(32); __hm_18 = .; *(.text.plain_span) . = MAX(., __hm_18 + 0x160);
+        . = ALIGN(32); __hm_19 = .; *(.text.do_swi) . = MAX(., __hm_19 + 0x120);
+        . = ALIGN(32); __hm_20 = .; *(.text.rot_read32) . = MAX(., __hm_20 + 0x100);
+        . = ALIGN(32); __hm_21 = .; *(.text.lz77) . = MAX(., __hm_21 + 0x320);
+        . = ALIGN(32); __hm_22 = .; *(.text.gba_hle_swi) . = MAX(., __hm_22 + 0xe20);
+        . = ALIGN(32); __hm_23 = .; *(.text.cothread_yield_irq) . = MAX(., __hm_23 + 0xe0);
+        . = ALIGN(32); __hm_24 = .; *(.text.cothread_start) . = MAX(., __hm_24 + 0x1a0);
+        . = ALIGN(32); __hm_25 = .; *(.text.timerStart) . = MAX(., __hm_25 + 0xa0);
+        . = ALIGN(32); __hm_26 = .; *(.text.timerStop) . = MAX(., __hm_26 + 0x80);
+        . = ALIGN(32); __hm_27 = .; *(.text.cpuStartTiming) . = MAX(., __hm_27 + 0xa0);
+        . = ALIGN(32); __hm_28 = .; *(.text.cpuGetTiming) . = MAX(., __hm_28 + 0x80);
+        . = ALIGN(32); __hm_29 = .; *(.text.irqSet) . = MAX(., __hm_29 + 0xe0);
+        . = ALIGN(32); __hm_30 = .; *(.text.strtoul) . = MAX(., __hm_30 + 0x180);
+        . = ALIGN(32);
+        __hot_main_end = .;
+        /* HOT_MAIN_END */
+        /* WARM_PIN_BEGIN (src/tools/warmpin.py: do not edit by hand) */
+        __wp_0_pad = (0x3bc - ABSOLUTE(.)) & 0x7FF; . = . + __wp_0_pad; *(.text.call_on_stack .text.unlikely.call_on_stack) /* 0x3bc */
+        __wp_1_pad = (0x3d4 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_1_pad; *(.text.on_swi .text.unlikely.on_swi) /* 0x3d4 */
+        __wp_2_pad = (0x3d8 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_2_pad; *(.text.state_crc .text.unlikely.state_crc) /* 0x3d8 */
+        __wp_3_pad = (0x46c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_3_pad; *(.text.run_entry .text.unlikely.run_entry) /* 0x46c */
+        __wp_4_pad = (0x47c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_4_pad; *(.text.clock_now .text.unlikely.clock_now) /* 0x47c */
+        __wp_5_pad = (0x4b0 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_5_pad; *(.text.prof_ticks .text.unlikely.prof_ticks) /* 0x4b0 */
+        __wp_6_pad = (0x4b8 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_6_pad; *(.text.on_poll .text.unlikely.on_poll) /* 0x4b8 */
+        __wp_7_pad = (0x4d4 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_7_pad; *(.text.save_flush .text.unlikely.save_flush) /* 0x4d4 */
+        __wp_8_pad = (0x59c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_8_pad; *(.text.run_common .text.unlikely.run_common) /* 0x59c */
+        __wp_9_pad = (0x4b4 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_9_pad; *(.text.on_frame_aux .text.unlikely.on_frame_aux) /* 0x4b4 */
+        __wp_10_pad = (0x3c0 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_10_pad; *(.text.src_ptr .text.unlikely.src_ptr) /* 0x3c0 */
+        __wp_11_pad = (0x3fc - ABSOLUTE(.)) & 0x7FF; . = . + __wp_11_pad; *(.text.rom_arm .text.unlikely.rom_arm) /* 0x3fc */
+        __wp_12_pad = (0x450 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_12_pad; *(.text.emit_tx .text.unlikely.emit_tx) /* 0x450 */
+        __wp_13_pad = (0x534 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_13_pad; *(.text.slot_note .text.unlikely.slot_note) /* 0x534 */
+        __wp_14_pad = (0x5c0 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_14_pad; *(.text.rd_drop .text.unlikely.rd_drop) /* 0x5c0 */
+        __wp_15_pad = (0x60c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_15_pad; *(.text.xl_dyn_fill .text.unlikely.xl_dyn_fill) /* 0x60c */
+        __wp_16_pad = (0x658 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_16_pad; *(.text.xl_dma_store .text.unlikely.xl_dma_store) /* 0x658 */
+        __wp_17_pad = (0x69c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_17_pad; *(.text.xl_dma_ok .text.unlikely.xl_dma_ok) /* 0x69c */
+        __wp_18_pad = (0x098 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_18_pad; *(.text.tier_room .text.unlikely.tier_room) /* 0x98 */
+        __wp_19_pad = (0x02c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_19_pad; *(.text.trefill_k.constprop.0 .text.unlikely.trefill_k.constprop.0) /* 0x2c */
+        __wp_20_pad = (0x088 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_20_pad; *(.text.ldr_const.constprop.2 .text.unlikely.ldr_const.constprop.2) /* 0x88 */
+        __wp_21_pad = (0x0d4 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_21_pad; *(.text.src_reg .text.unlikely.src_reg) /* 0xd4 */
+        __wp_22_pad = (0x140 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_22_pad; *(.text.exit_dyn .text.unlikely.exit_dyn) /* 0x140 */
+        __wp_23_pad = (0x2ec - ABSOLUTE(.)) & 0x7FF; . = . + __wp_23_pad; *(.text.ldr_const.constprop.1 .text.unlikely.ldr_const.constprop.1) /* 0x2ec */
+        __wp_24_pad = (0x334 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_24_pad; *(.text.ldr_const.constprop.0 .text.unlikely.ldr_const.constprop.0) /* 0x334 */
+        __wp_25_pad = (0x37c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_25_pad; *(.text.exit_to.constprop.0 .text.unlikely.exit_to.constprop.0) /* 0x37c */
+        __wp_26_pad = (0x38c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_26_pad; *(.text.exit_link .text.unlikely.exit_link) /* 0x38c */
+        __wp_27_pad = (0x414 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_27_pad; *(.text.exit_branch.constprop.0 .text.unlikely.exit_branch.constprop.0) /* 0x414 */
+        __wp_28_pad = (0x444 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_28_pad; *(.text.emit_const .text.unlikely.emit_const) /* 0x444 */
+        __wp_29_pad = (0x478 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_29_pad; *(.text.add_tex .text.unlikely.add_tex) /* 0x478 */
+        __wp_30_pad = (0x4bc - ABSOLUTE(.)) & 0x7FF; . = . + __wp_30_pad; *(.text.tier_move .text.unlikely.tier_move) /* 0x4bc */
+        __wp_31_pad = (0x758 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_31_pad; *(.text.jita_tier_log .text.unlikely.jita_tier_log) /* 0x758 */
+        __wp_32_pad = (0x7dc - ABSOLUTE(.)) & 0x7FF; . = . + __wp_32_pad; *(.text.jita_alloc .text.unlikely.jita_alloc) /* 0x7dc */
+        __wp_33_pad = (0x050 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_33_pad; *(.text.jita_init .text.unlikely.jita_init) /* 0x50 */
+        __wp_34_pad = (0x530 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_34_pad; *(.text.gba_analyze .text.unlikely.gba_analyze) /* 0x530 */
+        __wp_35_pad = (0x0c8 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_35_pad; *(.text.ee_write_bit .text.unlikely.ee_write_bit) /* 0xc8 */
+        __wp_36_pad = (0x0ec - ABSOLUTE(.)) & 0x7FF; . = . + __wp_36_pad; *(.text.rom_load .text.unlikely.rom_load) /* 0xec */
+        __wp_37_pad = (0x168 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_37_pad; *(.text.cart_write16 .text.unlikely.cart_write16) /* 0x168 */
+        __wp_38_pad = (0x1b0 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_38_pad; *(.text.ee_split.constprop.0 .text.unlikely.ee_split.constprop.0) /* 0x1b0 */
+        __wp_39_pad = (0x208 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_39_pad; *(.text.ee_command .text.unlikely.ee_command) /* 0x208 */
+        __wp_40_pad = (0x3ec - ABSOLUTE(.)) & 0x7FF; . = . + __wp_40_pad; *(.text.ee_read_bit .text.unlikely.ee_read_bit) /* 0x3ec */
+        __wp_41_pad = (0x44c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_41_pad; *(.text.gba_mem_alloc .text.unlikely.gba_mem_alloc) /* 0x44c */
+        __wp_42_pad = (0x684 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_42_pad; *(.text.gba_mem_free .text.unlikely.gba_mem_free) /* 0x684 */
+        __wp_43_pad = (0x6bc - ABSOLUTE(.)) & 0x7FF; . = . + __wp_43_pad; *(.text.gba_dma_reset .text.unlikely.gba_dma_reset) /* 0x6bc */
+        __wp_44_pad = (0x6d0 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_44_pad; *(.text.gba_ev_probe_dmac .text.unlikely.gba_ev_probe_dmac) /* 0x6d0 */
+        __wp_45_pad = (0x118 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_45_pad; *(.text.pipe_fetch.constprop.0 .text.unlikely.pipe_fetch.constprop.0) /* 0x118 */
+        __wp_46_pad = (0x164 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_46_pad; *(.text.pipe_guard.constprop.0 .text.unlikely.pipe_guard.constprop.0) /* 0x164 */
+        __wp_47_pad = (0x184 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_47_pad; *(.text.gba_reset .text.unlikely.gba_reset) /* 0x184 */
+        __wp_48_pad = (0x648 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_48_pad; *(.text.gba_soft_reset .text.unlikely.gba_soft_reset) /* 0x648 */
+        __wp_49_pad = (0x6bc - ABSOLUTE(.)) & 0x7FF; . = . + __wp_49_pad; *(.text.to_regs .text.unlikely.to_regs) /* 0x6bc */
+        __wp_50_pad = (0x1b0 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_50_pad; *(.text.cpu_set .text.unlikely.cpu_set) /* 0x1b0 */
+        __wp_51_pad = (0x388 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_51_pad; *(.text.diff_unfilter.constprop.0 .text.unlikely.diff_unfilter.constprop.0) /* 0x388 */
+        __wp_52_pad = (0x598 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_52_pad; *(.text.__aeabi_memmove .text.unlikely.__aeabi_memmove) /* 0x598 */
+        __wp_53_pad = (0x5b4 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_53_pad; *(.text.__aeabi_memset .text.unlikely.__aeabi_memset) /* 0x5b4 */
+        __wp_54_pad = (0x5d8 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_54_pad; *(.text.__aeabi_memset8 .text.unlikely.__aeabi_memset8) /* 0x5d8 */
+        __wp_55_pad = (0x5e8 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_55_pad; *(.text.__ndsabi_lwordset4 .text.unlikely.__ndsabi_lwordset4) /* 0x5e8 */
+        __wp_56_pad = (0x660 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_56_pad; *(.text.memset .text.unlikely.memset) /* 0x660 */
+        __wp_57_pad = (0x67c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_57_pad; *(.text.__aeabi_memcpy .text.unlikely.__aeabi_memcpy) /* 0x67c */
+        __wp_58_pad = (0x6b4 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_58_pad; *(.text.__aeabi_memcpy8 .text.unlikely.__aeabi_memcpy8) /* 0x6b4 */
+        __wp_59_pad = (0x720 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_59_pad; *(.text.__ndsabi_memcpy2 .text.unlikely.__ndsabi_memcpy2) /* 0x720 */
+        __wp_60_pad = (0x758 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_60_pad; *(.text.memcpy .text.unlikely.memcpy) /* 0x758 */
+        __wp_61_pad = (0x56c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_61_pad; *(.text.scanKeys .text.unlikely.scanKeys) /* 0x56c */
+        __wp_62_pad = (0x638 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_62_pad; *(.text.keysHeld .text.unlikely.keysHeld) /* 0x638 */
+        __wp_63_pad = (0x644 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_63_pad; *(.text.keysDown .text.unlikely.keysDown) /* 0x644 */
+        __wp_64_pad = (0x650 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_64_pad; *(.text.keysDownRepeat .text.unlikely.keysDownRepeat) /* 0x650 */
+        __wp_65_pad = (0x670 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_65_pad; *(.text.keysSetRepeat .text.unlikely.keysSetRepeat) /* 0x670 */
+        __wp_66_pad = (0x6a4 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_66_pad; *(.text.setTransferInputData .text.unlikely.setTransferInputData) /* 0x6a4 */
+        __wp_67_pad = (0x4f8 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_67_pad; *(.text.cothread_create .text.unlikely.cothread_create) /* 0x4f8 */
+        __wp_68_pad = (0x574 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_68_pad; *(.text.cothread_yield .text.unlikely.cothread_yield) /* 0x574 */
+        __wp_69_pad = (0x594 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_69_pad; *(.text.__ndsabi_coro_make_noctx .text.unlikely.__ndsabi_coro_make_noctx) /* 0x594 */
+        __wp_70_pad = (0x5bc - ABSOLUTE(.)) & 0x7FF; . = . + __wp_70_pad; *(.text.irqInit .text.unlikely.irqInit) /* 0x5bc */
+        __wp_71_pad = (0x604 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_71_pad; *(.text.dmaStopSafe .text.unlikely.dmaStopSafe) /* 0x604 */
+        __wp_72_pad = (0x660 - ABSOLUTE(.)) & 0x7FF; . = . + __wp_72_pad; *(.text.__ndsabi_coro_yield .text.unlikely.__ndsabi_coro_yield) /* 0x660 */
+        __wp_73_pad = (0x67c - ABSOLUTE(.)) & 0x7FF; . = . + __wp_73_pad; *(.text.__ndsabi_coro_pop_noctx .text.unlikely.__ndsabi_coro_pop_noctx) /* 0x67c */
+        /* WARM_PIN_END */
         *(EXCLUDE_FILE(*.itcm* *.twl*) .text)
         *(EXCLUDE_FILE(*.itcm* *.twl*) .stub)
         *(EXCLUDE_FILE(*.itcm* *.twl*) .text.*)
@@ -107,7 +219,25 @@ SECTIONS
         *(.glue_7)
         *(.glue_7t)
         . = ALIGN(4);  /* REQUIRED. LD is flaky without it. */
+        /* OpenDSi v144: cold main-RAM code (GBA_COLD: tests, savestates) in a
+           fixed 4 KB area at the end: new cold code does not move the hot code
+           before it, and all after it moves by exactly 4 KB (same cache sets). */
+        /* v152e: the NDS boot stub (copied into ITCM before it runs: nds_loader.c;
+           before the cold pad: it does not move the cold area) */
+        __boot9_lo = .;
+        KEEP(*(.boot9))
+        . = ALIGN(4);
+        __boot9_hi = .;
+        /* v152e: the cold area (and the main-RAM veneers after .coldtail) at the v152a I-cache
+           sets (address mod 2 KB): code growth before it does not move the veneers' sets. */
+        __cold_pad = (0x4d8 - ABSOLUTE(.)) & 0x7FF; . = . + __cold_pad;
+        __cold_start = .;
+        *(.coldtail)
+        . = ALIGN(4);
+        __cold_end = .;
+        . = __cold_start + 0x1000;
     } >ewram :main = 0xff
+    ASSERT(__cold_end <= __cold_start + 0x1000, "OpenDSi: .coldtail is over 4 KB (raise the area by 4 KB)")
 
     .fini           :
     {
@@ -116,8 +246,16 @@ SECTIONS
 
     __text_end = . ;
 
-    .rodata :
+    /* v148h: fixed cache sets for the hot constant tables. .rodata starts on a
+       2 KB boundary (the D-cache way) with the GBA core's and the translator's
+       tables first, so code growth before them cannot move their sets
+       (v148f: +0xB0 here cost 1.3 % in exact mode, layoutcheck did not see it). */
+    .rodata ALIGN(2048) :
     {
+        . = . + 1136;   /* v148k: core tables on the v148e cache sets (A/B: v148h placement -1 %) */
+        __rodata_hot = ABSOLUTE(.);
+        *gbacore/*.c.o(.rodata .rodata.*)
+        *source/xlate.c.o(.rodata .rodata.*)
         *(EXCLUDE_FILE(*.twl*) .rodata)
         *all.rodata*(*)
         *(EXCLUDE_FILE(*.twl*) .roda)
@@ -214,9 +352,12 @@ SECTIONS
         . = ALIGN(4);   /* REQUIRED. LD is flaky without it. */
     } >ewram :main = 0xff
 
-    .data ALIGN(4) :
+    .data ALIGN(2048) :   /* v148h: fixed cache sets for the initialised data (was ALIGN(4)) */
     {
         __data_start = ABSOLUTE(.);
+        . = . + 592;    /* v148k: v148e cache sets */
+        *gbacore/*.c.o(.data .data.*)        /* v148i: core and translator data first */
+        *source/xlate.c.o(.data .data.*)
         *(EXCLUDE_FILE(*.twl*) .data)
         *(EXCLUDE_FILE(*.twl*) .data.*)
         *(EXCLUDE_FILE(*.twl*) .gnu.linkonce.d*)
@@ -242,11 +383,86 @@ SECTIONS
     .nwram :
     {
         __nwram_start = ABSOLUTE(.);
+        /* NW_BEGIN (src/tools/hotlayout.py: do not edit by hand) */
+        . = ALIGN(32); __nw_0 = .; *(.nwram.text.odsi_xl_io) . = MAX(., __nw_0 + 0xc0);
+        . = ALIGN(32); __nw_1 = .; *(.nwram.text.psg_send) . = MAX(., __nw_1 + 0xc0);
+        . = ALIGN(32); __nw_2 = .; *(.nwram.text.gbaa_sample) . = MAX(., __nw_2 + 0x280);
+        . = ALIGN(32); __nw_3 = .; *(.nwram.text.on_io) . = MAX(., __nw_3 + 0xc0);
+        . = ALIGN(32); __nw_4 = .; *(.nwram.text.on_frame) . = MAX(., __nw_4 + 0x80);
+        . = ALIGN(32); __nw_5 = .; *(.nwram.text.stage_tiles) . = MAX(., __nw_5 + 0x340);
+        . = ALIGN(32); __nw_6 = .; *(.nwram.text.gbav_present) . = MAX(., __nw_6 + 0x3c0);
+        . = ALIGN(32); __nw_7 = .; *(.nwram.text.xl_pending) . = MAX(., __nw_7 + 0xe0);
+        . = ALIGN(32); __nw_8 = .; *(.nwram.text.xl_site_pc) . = MAX(., __nw_8 + 0x100);
+        . = ALIGN(32); __nw_9 = .; *(.nwram.text.xl_link) . = MAX(., __nw_9 + 0x100);
+        . = ALIGN(32); __nw_10 = .; *(.nwram.text.xl_cpsr_changed) . = MAX(., __nw_10 + 0xa0);
+        . = ALIGN(32); __nw_11 = .; *(.nwram.text.xv_save) . = MAX(., __nw_11 + 0xe0);
+        . = ALIGN(32); __nw_12 = .; *(.nwram.text.xl_io_high) . = MAX(., __nw_12 + 0xc0);
+        . = ALIGN(32); __nw_13 = .; *(.nwram.text.scan) . = MAX(., __nw_13 + 0xc40);
+        . = ALIGN(32); __nw_14 = .; *(.nwram.text.xv_find) . = MAX(., __nw_14 + 0x160);
+        . = ALIGN(32); __nw_15 = .; *(.nwram.text.xv_miss) . = MAX(., __nw_15 + 0x2e0);
+        . = ALIGN(32); __nw_16 = .; *(.nwram.text.xl_save_gate_ld) . = MAX(., __nw_16 + 0x160);
+        . = ALIGN(32); __nw_17 = .; *(.nwram.text.xl_save_gate_st) . = MAX(., __nw_17 + 0x160);
+        . = ALIGN(32); __nw_18 = .; *(.nwram.text.xtranslate) . = MAX(., __nw_18 + 0x2fc0);
+        . = ALIGN(32); __nw_19 = .; *(.nwram.text.samp_promote) . = MAX(., __nw_19 + 0x120);
+        . = ALIGN(32); __nw_20 = .; *(.nwram.text.xl_save_gate) . = MAX(., __nw_20 + 0x1c0);
+        . = ALIGN(32); __nw_21 = .; *(.nwram.text.gba_xl_io) . = MAX(., __nw_21 + 0x8c0);
+        . = ALIGN(32); __nw_22 = .; *(.nwram.text.jita_smc_sweep) . = MAX(., __nw_22 + 0xe0);
+        . = ALIGN(32); __nw_23 = .; *(.nwram.text.io_notify) . = MAX(., __nw_23 + 0x120);
+        . = ALIGN(32); __nw_24 = .; *(.nwram.text.lnlog_hbpal) . = MAX(., __nw_24 + 0xc0);
+        . = ALIGN(32); __nw_25 = .; *(.nwram.text.lnlog_dma) . = MAX(., __nw_25 + 0x140);
+        . = ALIGN(32); __nw_26 = .; *(.nwram.text.save_write8) . = MAX(., __nw_26 + 0x220);
+        . = ALIGN(32); __nw_27 = .; *(.nwram.text.dma_fast) . = MAX(., __nw_27 + 0xa80);
+        . = ALIGN(32); __nw_28 = .; *(.nwram.text.gba_timer_advance) . = MAX(., __nw_28 + 0x140);
+        . = ALIGN(32); __nw_29 = .; *(.nwram.text.gba_obs_dist) . = MAX(., __nw_29 + 0x240);
+        . = ALIGN(32); __nw_30 = .; *(.nwram.text.gba_vbl_dist) . = MAX(., __nw_30 + 0xa0);
+        . = ALIGN(32); __nw_31 = .; *(.nwram.text.gba_vcnt_dist) . = MAX(., __nw_31 + 0x180);
+        . = ALIGN(32); __nw_32 = .; *(.nwram.text.io_write16) . = MAX(., __nw_32 + 0x980);
+        . = ALIGN(32); __nw_33 = .; *(.nwram.text.open_bus) . = MAX(., __nw_33 + 0x220);
+        . = ALIGN(32); __nw_34 = .; *(.nwram.text.open_bus16) . = MAX(., __nw_34 + 0x60);
+        . = ALIGN(32); __nw_35 = .; *(.nwram.text.unmapped16) . = MAX(., __nw_35 + 0x60);
+        . = ALIGN(32); __nw_36 = .; *(.nwram.text.io_read_cpu) . = MAX(., __nw_36 + 0x400);
+        . = ALIGN(32); __nw_37 = .; *(.nwram.text.gba_write8) . = MAX(., __nw_37 + 0x380);
+        . = ALIGN(32); __nw_38 = .; *(.nwram.text.cond_ok) . = MAX(., __nw_38 + 0x60);
+        . = ALIGN(32); __nw_39 = .; *(.nwram.text.set_nz) . = MAX(., __nw_39 + 0x80);
+        . = ALIGN(32); __nw_40 = .; *(.nwram.text.pc_valid) . = MAX(., __nw_40 + 0x80);
+        . = ALIGN(32); __nw_41 = .; *(.nwram.text.rd32) . = MAX(., __nw_41 + 0x100);
+        . = ALIGN(32); __nw_42 = .; *(.nwram.text.wr32) . = MAX(., __nw_42 + 0xc0);
+        . = ALIGN(32); __nw_43 = .; *(.nwram.text.wr8) . = MAX(., __nw_43 + 0xc0);
+        . = ALIGN(32); __nw_44 = .; *(.nwram.text.rd8) . = MAX(., __nw_44 + 0x80);
+        . = ALIGN(32); __nw_45 = .; *(.nwram.text.wr16) . = MAX(., __nw_45 + 0xc0);
+        . = ALIGN(32); __nw_46 = .; *(.nwram.text.rd16) . = MAX(., __nw_46 + 0x100);
+        . = ALIGN(32); __nw_47 = .; *(.nwram.text.spin_vcount) . = MAX(., __nw_47 + 0x600);
+        . = ALIGN(32); __nw_48 = .; *(.nwram.text.spin_check) . = MAX(., __nw_48 + 0x1760);
+        . = ALIGN(32); __nw_49 = .; *(.nwram.text.run_arm) . = MAX(., __nw_49 + 0x2880);
+        . = ALIGN(32); __nw_50 = .; *(.nwram.text.gba_msr_cpsr) . = MAX(., __nw_50 + 0xc0);
+        . = ALIGN(32); __nw_51 = .; *(.nwram.text.sub_flags) . = MAX(., __nw_51 + 0x80);
+        . = ALIGN(32); __nw_52 = .; *(.nwram.text.gba_m4a_at) . = MAX(., __nw_52 + 0x280);
+        /* NW_END */
         *(.nwram .nwram.*)
+        . = ALIGN(32);              /* .nwtail (32-byte aligned) starts here: same distance in both copies */
+    } >nwram AT>ewram :nwram = 0xff
+    /* v144: new or grown cold NWRAM code after .nwram and its call stubs:
+       the hot code and the stubs keep their addresses. One copy (nwcode.c):
+       its load copy follows .nwram's at the same distance (ASSERT below). */
+    .nwtail :
+    {
+        *(.nwtail)
         . = ALIGN(4);
         __nwram_end = ABSOLUTE(.);
     } >nwram AT>ewram :nwram = 0xff
+    /* v150g: hot zero-init GBA/translator tables in NWRAM (cached; D-fill ~25 cycles vs ~80 in main RAM).
+       Zeroed by nwcode_init after the NWRAM mapping. The translation tier starts after it (__nwfree). */
+    .nwbss (NOLOAD) :
+    {
+        . = ALIGN(32);
+        __nwbss_start = ABSOLUTE(.);
+        *(.nwbss .nwbss.*)
+        . = ALIGN(32);
+        __nwbss_end = ABSOLUTE(.);
+        __nwfree = ABSOLUTE(.);
+    } >nwram :NONE
     __nwram_lma = LOADADDR(.nwram);
+    ASSERT(LOADADDR(.nwtail) - LOADADDR(.nwram) == ADDR(.nwtail) - ADDR(.nwram), "OpenDSi: .nwtail load copy not contiguous with .nwram")
 
     .tbss :
     {
@@ -259,7 +475,11 @@ SECTIONS
 
     __tbss_size = __tbss_end - __tbss_start ;
 
-    __bss_vma = . ;
+    /* OpenDSi v142: the BSS on a 4 KB boundary. The .nwram load copy is
+       before it: without this, each change of NWRAM code size moved all hot
+       data (dispatch tables, page generations), and with it the D-cache
+       conflicts (FE6 -1.2 % from +0x528 bytes of code, v139 -> v142). */
+    __bss_vma = ALIGN(0x1000) ;
 
     .dtcm __dtcm_data_start :
     {
@@ -289,6 +509,8 @@ SECTIONS
     {
         __sbss_start = ABSOLUTE(.);
         __sbss_start__ = ABSOLUTE(.);
+        KEEP(*(.sbss.ven_target)) /* 256 B, addressable as negative offsets from gba_core */
+        KEEP(*(.sbss.gbacore))    /* v150a: 256-byte aligned, xlate.c rm_ok rule */
         *(.sbss)
         *(.sbss.*)
         . = ALIGN(4);    /* REQUIRED. LD is flaky without it. */
@@ -299,6 +521,9 @@ SECTIONS
     {
         __bss_start = ABSOLUTE(.);
         __bss_start__ = ABSOLUTE(.);
+        . = . + 1280;   /* v148k: core BSS on the v148e cache sets (bss start mod 4 KB is fixed) */
+        *gbacore/*.c.o(.bss .bss.*)          /* v148h: core and translator BSS first: */
+        *source/xlate.c.o(.bss .bss.*)       /* frontend variables cannot move their cache sets */
         *(EXCLUDE_FILE(*.twl*) .dynbss)
         *(EXCLUDE_FILE(*.twl*) .gnu.linkonce.b*)
         *(EXCLUDE_FILE(*.twl*) .bss*)

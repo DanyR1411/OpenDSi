@@ -10,7 +10,7 @@
 
 #include "telemetry.h"
 
-extern char __nwram_start[], __nwram_end[], __nwram_lma[];
+extern char __nwram_start[], __nwram_end[], __nwram_lma[], __nwbss_start[], __nwbss_end[];
 bool nwcode_ok;                         // false: the GBA core must not run (its code is not there)
 static const char *nwcode_why = "not_run";
 
@@ -54,12 +54,14 @@ void nwcode_init(void)
     DC_FlushRange(__nwram_start, n);
     IC_InvalidateAll();
     if (memcmp(__nwram_start, __nwram_lma, n)) { nwcode_why = "copy"; return; }
+    memset(__nwbss_start, 0, (size_t)(__nwbss_end - __nwbss_start));   // v150g: hot tables (GBA_NWB)
     nwcode_ok = true;
     nwcode_why = "ok";
 }
 
 void nwcode_log(void)
 {
-    TRAPLOG("GBA_NWCODE", "ok=%d why=%s bytes=%lu at=%08lx", (int)nwcode_ok, nwcode_why,
-            (unsigned long)(__nwram_end - __nwram_start), (unsigned long)(uintptr_t)__nwram_start);
+    TRAPLOG("GBA_NWCODE", "ok=%d why=%s bytes=%lu at=%08lx data=%lu", (int)nwcode_ok, nwcode_why,
+            (unsigned long)(__nwram_end - __nwram_start), (unsigned long)(uintptr_t)__nwram_start,
+            (unsigned long)(__nwbss_end - __nwbss_start));
 }

@@ -1,6 +1,6 @@
 # OpenDSi Architecture
 
-Version: 0.1.0 (2026-11-24)
+Version: 0.1.0 (2026-11-24). Core and loader rows checked against v152 (ODSI_VERSION 0.4.0, 2026-12-14).
 Target: Nintendo DSi and DSi XL (ARM9 133 MHz, ARM7 33 MHz, 16 MB RAM).
 
 ## 1. Code Policy (Hybrid)
@@ -37,7 +37,7 @@ DSi mode (16 MB main RAM)
            │ refuses if it is above 0x02A00000 at load time)
 0x02A00000 ┼ STAGE WINDOW (4.5 MB): header 4K | argv 256 | arm9 | arm9i | arm7 | arm7i
 0x02E80000 ┼ ARM7 TWL area (BlocksDS)
-0x02F80000 ┼ MAILBOX (odsi_mbox_t) + 0x400 argv area
+0x02F80000 ┼ MAILBOX (odsi_mbox_t). The command line is in the stage window (header + 0x1000).
 0x02FF4000 ┼ ARM9 DTCM (stack)  -- loader refuses targets here
 0x02FFE000 ┼ DSi header copy (0x1000)
 0x02FFFD90 ┼ BIOS exception save area (SPSR, R12, LR)
@@ -63,6 +63,9 @@ wait state==1   <─────────────────────
 ```
 
 The stub in ITCM makes no calls into main RAM (checked in the disassembly).
+Since v152e the stub is linked in main RAM (section `.boot9`) and copied into the free ITCM
+after `__itcm_end` just before the jump. It has no calls and no absolute code addresses, so it
+runs at any address. Its ITCM space goes to the translator (stubs and hot blocks).
 
 ## 5. Loader Rules
 
@@ -91,12 +94,12 @@ open -> header (0x96, complement) -> save tag scan -> memory plan (translator fi
 | Part | Design |
 |---|---|
 | CPU | ARM7TDMI interpreter (ARM + Thumb), HLE BIOS; Thumb: computed-goto dispatch, threaded sequential tail, event countdown in a register |
-| State | core struct (regs, I/O, PAL, OAM, page table, translator hotness filter) 6.9 KB in **DTCM**; EWRAM/IWRAM/VRAM/save in main RAM |
-| Timing | events only (HBlank/line/timer/DMA as needed); `gba_tick` at events or I/O access; I/O access sets `brk` |
+| State | core struct (regs, I/O, PAL, OAM, page table, translator hotness filter) in **DTCM**; IWRAM in DSi NWRAM (IW_NWRAM; main RAM if NWRAM is not free); EWRAM/VRAM/save in main RAM |
+| Timing | events only (HBlank/line/timer/DMA as needed); the core batches cycles to the next event (event cache shared with the translator); I/O helpers either reproduce a synchronized access or return to the interpreter |
 | Spin skip | identical loop state + no write/event: whole iterations skipped up to the next (observable) event |
 | DMA | DMA into display registers (0x08-0x55) skips the event sync (state-neutral, verified) |
 | Sound | Direct Sound FIFO A/B (32 bytes), timer-driven playback, sound DMA refill (special timing) |
-| Saves | save type from the ROM tag (Flash 128/64 KB, SRAM; EEPROM not yet); 8-bit save bus semantics |
+| Saves | save type from the ROM tag (Flash 128/64 KB, SRAM, serial EEPROM: 8 KB slot, 512-byte chips use its start); 8-bit save bus semantics; the .sav is replaced through .sav.new / .sav.old, never truncated in place (v152c) |
 | Input | KEYINPUT from `g->keys` (frontend) |
 | Accuracy | jsmolka gba-tests: arm, thumb, memory, bios, flash128, flash64, sram, none pass |
 
@@ -104,14 +107,14 @@ open -> header (0x96, complement) -> save tag scan -> memory plan (translator fi
 
 | Part | Design |
 |---|---|
-| Front ends | ARM (IWRAM/EWRAM code) and Thumb (ROM and RAM); one record per instruction: an equivalent ARM instruction or a special kind (PUSH/POP/LDM/STM via one range check, BL pair, ROM literal as constant) |
+| Front ends | ARM and Thumb, from RAM and ROM; one record per instruction: an equivalent ARM instruction or a special kind (PUSH/POP/LDM/STM via one range check, BL pair, ROM literal as constant) |
 | Registers | ARM blocks: the 10 most used GBA registers in host r0-r9; Thumb blocks: fixed map r0-r7 -> r0-r7, SP -> r8, LR -> r9, shared entry/exit; r10 = counts, r11/lr scratch, r12 = g |
 | Flags | GBA NZCV in the host CPSR (the ARM9 computes the same flags for every translated instruction) |
-| Memory | stubs (in free ITCM) map IWRAM, EWRAM and loaded ROM pages, flags kept; anything else exits before the instruction |
-| Timing | extra cycles as the interpreter; a run only starts if it ends before the next event; loops check the budget at backward branches without touching the flags (computed jump) |
-| Hook | after taken branches (Thumb incl. short backward ones, ARM into RAM); a 1 KB tagged hotness filter in DTCM keeps the hook to one byte load per branch |
-| Code memory | 1 MB FIFO ring: the oldest 64 KB chunk is evicted (all blocks that overlap it are forgotten); 8 K-slot block table; translator memory is allocated before the ROM cache |
-| RAM code | source words compared at each entry (word compare); changed code is translated again |
+| Memory | stubs (in free ITCM) map IWRAM, EWRAM and loaded ROM pages, flags kept; selected video, save and I/O accesses are handled in the stubs or by `gba_xl_io`; anything else exits before the instruction. A store into the running block's own code (also through a RAM mirror: v152b) exits before the store. Code at a RAM mirror address is not translated (v152e), so the block range is canonical |
+| Timing | extra cycles as the interpreter; a sequential run can pass an event deadline, taken exits and I/O checks keep the interpreter's synchronization points; loops check the budget at backward branches without touching the flags (computed jump) |
+| Hook | after taken branches (Thumb incl. short backward ones, ARM into RAM) and `jit_resume` after interpreter breaks; a 1 KB tagged hotness filter in DTCM keeps the hook to one byte load per branch |
+| Code memory | 2 MB FIFO ring in main RAM: the oldest 64 KB chunk is evicted (all blocks that overlap it are forgotten); hot blocks move to a tier in NWRAM; 8 K-slot block table; translator memory is allocated before the ROM cache |
+| RAM code | page marks and generations skip the source compare when no store touched the page; else source words compared at entry; changed code uses a saved variant or is translated again (a periodic sweep can clear refusals) |
 
 **Exactness rule.** The interpreter is the reference. `tools/gbaprobe/check.sh` (FireRed/Seaglass 300/1800 frames, paged and flat), `frbench.sh` (FireRed gameplay, 656b1297), `lzbench.sh` (Lazarus gameplay, 1cee621f) and the DSi state CRC must match. DEV tools for divergences: `MEMHASH`, `MEMHASH2`, `IWDUMP`, `TRACEW`, `XLMASK`, phase sampler, `IPROF` (TEST_LOG 1q-1s).
 
@@ -171,6 +174,11 @@ port=7777
 ssid=        (optional: else the DSi saved Wi-Fi settings are used)
 pass=
 ```
+
+Trust model: the link is a development tool. It starts only if `/OpenDSi/host.cfg`
+exists (the release package has none). The DSi only dials out; it opens no port. The
+protocol has no authentication: whoever answers at host:port can read, write and remove
+SD files and start code. Use it only on a trusted network (review S1, 2026-12-14).
 
 Closed loop:
 ```

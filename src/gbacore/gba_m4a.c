@@ -34,6 +34,12 @@
 
 static u32 m4a_copy[M4A_WORDS];         // the matched code (cheap re-check)
 static bool m4a_seen;
+static u32 m4a_no_a[2], m4a_no_sum[2];   // v149h: recent non-loop blocks (address, word sum)
+#ifdef ODSI_DEV
+u32 gba_m4a_nocache;                      // A/B M4ANOCACHE (before v149h)
+#else
+#define gba_m4a_nocache 0
+#endif
 
 static u32 crc32_words(const u32 *w, int n)
 {
@@ -46,19 +52,26 @@ static u32 crc32_words(const u32 *w, int n)
 }
 
 // Is the loop at IWRAM address o (its outer head)?
-GBA_NW bool gba_m4a_at(const gba_t *g, u32 o)
+GBA_NWS(gba_m4a_at) bool gba_m4a_at(const gba_t *g, u32 o)
 {
     if ((o >> 24) != 3 || (o & 3)) return false;
     u32 off = o & 0x7FFF;
     if (off + M4A_WORDS * 4 > 0x8000 || off < END_OFF) return false;
     const u32 *p = (const u32 *)&g->iwram[off];
     if (p[0] != 0xE5956000u) return false;              // ldr r6,[r5]
+    // v149h: a block with the same first word that is not the loop: remember it (address and
+    // a rotate-xor sum of the words), not the bitwise CRC again (Jimmy Neutron: ~2900 ARM9
+    // instructions per call). A wrong "no" only loses speed (the block runs translated).
+    u32 sum = 0;
+    for (int i = 0; i < M4A_WORDS; i++) sum = ((sum << 5) | (sum >> 27)) ^ p[i];
+    u32 k = (o >> 2) & 1;
+    if (m4a_no_a[k] == o && m4a_no_sum[k] == sum && !gba_m4a_nocache) return false;
     if (m4a_seen) {                                     // word compare (libc memcmp: one byte per step)
         u32 d = 0;
         for (int i = 0; i < M4A_WORDS; i++) d |= p[i] ^ m4a_copy[i];
         if (!d) return true;
     }
-    if (crc32_words(p, M4A_WORDS) != M4A_CRC) return false;
+    if (crc32_words(p, M4A_WORDS) != M4A_CRC) { m4a_no_a[k] = o; m4a_no_sum[k] = sum; return false; }
     memcpy(m4a_copy, p, sizeof(m4a_copy));
     m4a_seen = true;
     return true;
@@ -92,7 +105,7 @@ static inline u32 mul_m(u32 v)
     return 4u - ((u32)__builtin_clz(v | 0xFF) >> 3);
 }
 
-GBA_NW static inline u32 sub_flags(u32 a, u32 b)          // NZCV of a - b
+GBA_NWS(sub_flags) static inline u32 sub_flags(u32 a, u32 b)          // NZCV of a - b
 {
     u32 r = a - b;
     return (r & 0x80000000u) | (r == 0 ? 0x40000000u : 0) | (a >= b ? 0x20000000u : 0)
@@ -373,7 +386,7 @@ static u32 m4a_check(gba_t *g, u32 pc, u32 avail, u32 left, u32 *n_out, u32 *x_o
 #if defined(ARM9) && defined(__NDS__)
 __attribute__((optimize("Os")))     // ITCM: size first (the stubs share the tail)
 #endif
-GBA_M4AFAST u32 gba_m4a_fast(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n_out, u32 *x_out)
+GBA_M4AMIX u32 gba_m4a_fast(gba_t *g, u32 pc, int at, u32 avail, u32 left, u32 *n_out, u32 *x_out)
 {
     *n_out = 0;
     *x_out = 0;

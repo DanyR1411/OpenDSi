@@ -1,3 +1,4 @@
+#include <execinfo.h>
 #include <time.h>
 // OpenDSi GBA boot probe (Mac host build). Clean-room code.
 // Usage: gbaprobe <rom.gba> [frames] [io_trace_limit]
@@ -57,7 +58,10 @@ static u8 *host_miss(void *ctx, u32 page)
     int s = clock_hand;
     clock_hand = (clock_hand + 1) % PSLOTS;
     if (slot_page[s] >= 0) pg_g->rom_pages[slot_page[s]] = NULL;
-    memcpy(slots[s], backing + ((u64)page << 16), 65536);
+    u64 off = (u64)page << 16, n = off < pg_g->rom_size ? pg_g->rom_size - off : 0;   // last page of an odd-size ROM: part
+    if (n > 65536) n = 65536;
+    memset(slots[s], 0, 65536);
+    memcpy(slots[s], backing + off, n);
     slot_page[s] = (int)page;
     pg_g->rom_pages[page] = slots[s];
     page_misses++;
@@ -95,7 +99,7 @@ static const char *io_name(u32 off)
 static int linew_on;
 static u32 linew_n, linew_frames, linew_lastf = ~0u, linew_reg[0x2B], linew_dmaf, linew_dmareg[0x2B];
 extern u32 gba_iorh[0x200], gba_iorh_on;
-extern u32 gba_sck_pc[64], gba_sck_n[64], gba_sck_on;
+extern u32 gba_sck_pc[64], gba_sck_n[64], gba_sck_on, gba_svb[8];
 static u32 ioh_lo, ioh_hi, ioh_n[0x400], ioh_pc[0x400];  // IOHIST=lo,hi: I/O writes per register in frames [lo, hi)
 static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
 {
@@ -105,6 +109,9 @@ static void on_io(void *ctx, u32 addr, u32 value, int size, u32 pc)
     if (ioh_hi && p->g->frames >= ioh_lo && p->g->frames < ioh_hi) { ioh_n[off & ~1u]++; ioh_pc[off & ~1u] = pc; }
     if (ioh_hi && p->g->frames == ioh_lo && getenv("IOHLOG"))     // IOHLOG: every write of the first window frame
         printf("IOWW line=%u cyc=%u pc=%08x off=%03x size=%d value=%08x\n", p->g->vcount, p->g->line_cycle, pc, off, size, value);
+    static int iew = -1; if (iew < 0) iew = getenv("IEWLOG") != NULL;   // IEWLOG: every IE/IME and DMA-control write
+    if (iew && (off == 0x200 || off == 0x208 || ((off == 0x0BA || off == 0x0C6 || off == 0x0D2 || off == 0x0DE) && size == 2) || ((off == 0x0B8 || off == 0x0C4 || off == 0x0D0 || off == 0x0DC) && size == 4)))
+        printf("IEW frame=%u pc=%08x off=%03x size=%d value=%08x\n", p->g->frames, pc, off, size, value);
     if (linew_on && off < 0x56 && p->g->vcount < 160) {
         linew_n++;
         linew_reg[off >> 1]++;
@@ -215,6 +222,7 @@ static u32 hash(const u8 *d, size_t n)
     return h;
 }
 
+static unsigned pr_changes, pr_frames;            // PICRATE
 static uLong fbh_crc; static unsigned long long fbh_ns; static unsigned fbh_n;
 
 static u32 tr_lo, tr_hi;
@@ -228,6 +236,12 @@ static const char *key_script;
 #ifdef GBA_CACHESIM
 extern int gba_csim_on; void gba_cachesim_report(u32 frames); static u32 csim_from, csim_frames;
 #endif
+static u32 snd_hash[2] = { 2166136261u, 2166136261u }, snd_cnt[2];   // SNDHASH: played FIFO samples per channel
+static void on_sample_h(void *ctx, int ch, s8 v)
+{
+    (void)ctx; snd_hash[ch & 1] = (snd_hash[ch & 1] ^ (u8)v) * 16777619u; snd_cnt[ch & 1]++;
+    static FILE *df; if (!df && getenv("SNDDUMP")) df = fopen(getenv("SNDDUMP"), "wb"); if (df && !(ch & 1)) fputc((u8)v, df);
+}
 static void on_frame(void *ctx, u32 frame)
 {
     gba_iorh_on = ioh_hi && frame >= ioh_lo && frame < ioh_hi;
@@ -251,6 +265,16 @@ static void on_frame(void *ctx, u32 frame)
         fbh_ns += (t1.tv_sec - t0.tv_sec) * 1000000000ull + (t1.tv_nsec - t0.tv_nsec);
         fbh_n++;
         fbh_crc = crc32(fbh_crc, (const Bytef *)fbh, sizeof(fbh));
+    }
+    // PICRATE=lo,hi: render frames lo..hi-1 and count those whose picture differs
+    // from the frame before (the game's own picture rate in that window).
+    static int pr_lo = -2, pr_hi;
+    if (pr_lo == -2) { const char *e = getenv("PICRATE"); pr_lo = e ? atoi(e) : -1; pr_hi = e && strchr(e, ',') ? atoi(strchr(e, ',') + 1) : 0; }
+    if (pr_lo >= 0 && frame >= (u32)pr_lo && frame < (u32)pr_hi) {
+        static u16 pb[2][240 * 160]; static int cur;
+        gba_render(g, pb[cur], 240, 0);
+        if (frame > (u32)pr_lo && memcmp(pb[0], pb[1], sizeof(pb[0]))) pr_changes++;
+        pr_frames++; cur ^= 1;
     }
     if (key_script) {   // KEYS=frame:BTN[+BTN]:len,...  (hold from frame for len frames)
         static const char *names[10] = { "A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L" };
@@ -291,6 +315,8 @@ static void on_frame(void *ctx, u32 frame)
                CR(g->r, 60), CR(&g->cycles, 8), CR(g->ewram, GBA_EWRAM_SIZE), CR(g->iwram, GBA_IWRAM_SIZE),
                CR(g->io, sizeof(g->io)), CR(g->pal, sizeof(g->pal)), CR(g->vram, GBA_VRAM_SIZE), CR(g->oam, sizeof(g->oam)));
 #undef CR
+        printf("MH2C frame=%u cyc=%llu ins=%llu pend=%u ipend=%u pc=%08x vc=%u lc=%u\n", frame, (unsigned long long)g->cycles,
+               (unsigned long long)g->instructions, (unsigned)g->tick_pending, (unsigned)g->ins_pending, g->r[15], (unsigned)g->vcount, (unsigned)g->line_cycle);
     }
     if (linew_on) {                     // HBlank DMA into a display register, active at VBlank
         bool any = false;
@@ -364,9 +390,12 @@ static void on_insn(void *ctx, u32 pc, u32 op, u32 cpsr)
     probe_t *p = ctx;
     if (prof_hist && p->g->frames >= prof_from)
         prof_hist[((cpsr >> 5) & 1) << 24 | (pc >> 24 & 15) << 20 | (pc >> 6 & 0xFFFFF)]++;
+    static int wa = -2; static u32 wv;                  // WATCH=iwram offset: report each change of that word (pc = next instruction)
+    if (wa == -2) wa = getenv("WATCH") ? (int)(strtoul(getenv("WATCH"), NULL, 16) & 0x7FFC) : -1;
+    if (wa >= 0) { u32 v; memcpy(&v, p->g->iwram + wa, 4); if (v != wv) { printf("WATCH frame=%u pc=%08x cpsr=%08x %08x -> %08x\n", p->g->frames, pc, cpsr, wv, v); wv = v; } }
     if (p->g->frames == trace_frame && trace_left) {
         trace_left--;
-        printf("TR pc=%08x op=%08x cpsr=%08x r13=%08x r14=%08x r0=%08x cyc=%llu pfc=%u\n", pc, op, cpsr, p->g->r[13], p->g->r[14], p->g->r[0], (unsigned long long)(p->g->cycles + p->g->ins_pending), p->g->pf_c);
+        printf("TR pc=%08x op=%08x cpsr=%08x r13=%08x r14=%08x r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x cyc=%llu pfc=%u\n", pc, op, cpsr, p->g->r[13], p->g->r[14], p->g->r[0], p->g->r[1], p->g->r[2], p->g->r[3], p->g->r[4], (unsigned long long)(p->g->cycles + p->g->ins_pending), p->g->pf_c);
     }
 }
 
@@ -454,7 +483,12 @@ int main(int argc, char **argv)
         trace_left = getenv("TRACE_N") ? (u32)atoi(getenv("TRACE_N")) : 2000;
         g.on_insn = on_insn;
     }
+    if (getenv("WATCH")) g.on_insn = on_insn;
+    { extern u32 gba_hb_visonly; if (getenv("HBVISONLY")) gba_hb_visonly = 1; }
+    { extern u32 gba_spin_novbl2; if (getenv("SPINNOVBL2")) gba_spin_novbl2 = 1; }
+    { extern u32 gba_spin_io8; if (getenv("SPINIO8")) gba_spin_io8 = 1; }
     if (getenv("IOHIST")) { ioh_lo = (u32)atoi(getenv("IOHIST")); ioh_hi = (u32)atoi(strchr(getenv("IOHIST"), ',') + 1); }
+    if (getenv("SNDHASH")) g.on_sample = on_sample_h;
     if (getenv("PROFILE")) {
         prof_from = (u32)atoi(getenv("PROFILE"));
         prof_hist = calloc(2u << 24, 4);
@@ -480,13 +514,35 @@ int main(int argc, char **argv)
         if (getenv("EVNOCACHE")) gba_evcache_off = 1;    // next event always computed in full
         extern u32 gba_spin_notimer;
         if (getenv("NOTSKIP")) gba_spin_notimer = 1;     // timer delay loops: every pass
+        if (getenv("NOIRQHLE")) { extern u32 gba_noirqhle; gba_noirqhle = 1; }   // the interpreter runs the BIOS IRQ stub (old)
         if (getenv("NOVBLSKIP")) { extern u32 gba_spin_novbl; gba_spin_novbl = 1; }   // VBlank polling: general skip only
+        if (getenv("NOVCNTSKIP")) { extern u32 gba_spin_novcnt; gba_spin_novcnt = 1; }   // v137: VCOUNT compare loops: general skip only
+        if (getenv("NOSPINCLEAN")) { extern u32 gba_spin_noclean; gba_spin_noclean = 1; }   // v139: clean-pass rule off
         if (getenv("M4A")) { g.jit_arm = m4a_jit; g.xl_thr = 2; }
         if (getenv("EVCHECK")) gba_evcache_check = 1;    // cached next event compared with the full computation
     }
     if (getenv("TRACEW")) { tr_lo = (u32)atoi(getenv("TRACEW")); tr_hi = (u32)atoi(strchr(getenv("TRACEW"), ',') + 1); g.on_trace = on_trace; }
+    if (getenv("LOADSTATE")) {                       // LOADSTATE=path: continue from a savestate (gba_state.c)
+        FILE *sf = fopen(getenv("LOADSTATE"), "rb");
+        static u8 sbuf[GBA_STATE_MAX];
+        u32 sn = sf ? (u32)fread(sbuf, 1, sizeof(sbuf), sf) : 0;
+        if (sf) fclose(sf);
+        int r = gba_state_load(&g, sbuf, sn);
+        printf("LOADSTATE file=%s bytes=%u result=%d frame=%u\n", getenv("LOADSTATE"), sn, r, g.frames);
+        if (r) return 1;
+    }
     gba_run(&g, frames, 4000000000ull);
+    if (getenv("SAVESTATE")) {                       // SAVESTATE=path: the state at the end
+        static u8 sbuf[GBA_STATE_MAX];
+        u32 sn = gba_state_save(&g, sbuf, sizeof(sbuf));
+        FILE *sf = fopen(getenv("SAVESTATE"), "wb");
+        if (sf) { fwrite(sbuf, 1, sn, sf); fclose(sf); }
+        printf("SAVESTATE file=%s bytes=%u frame=%u\n", getenv("SAVESTATE"), sn, g.frames);
+    }
     { extern u32 gba_evcache_check, gba_evcache_bad, gba_evcache_early; if (gba_evcache_check) printf("EVCHECK bad=%u early=%u\n", gba_evcache_bad, gba_evcache_early); }
+    { extern u32 gba_vcnt_skips; printf("VCNT_SKIPS %u\n", gba_vcnt_skips); }
+    { extern u32 gba_probe_dma_depth, gba_probe_dma_depth_frame;   // > 2: DMA nesting (the DSi stack overflows near 60)
+      printf("DMADEPTH %u frame=%u%s\n", gba_probe_dma_depth, gba_probe_dma_depth_frame, gba_probe_dma_depth > 2 ? " WARN_NESTING" : ""); }
     printf("PROBE_END stop=%s pc=%08x opcode=%08x thumb=%d mode=%02x text=\"%s\" frames=%u "
            "instructions=%llu io_writes=%u dispcnt_changes=%u forced_blank_frames=%u "
            "first_display_frame=%u\n",
@@ -511,12 +567,14 @@ int main(int argc, char **argv)
 #endif
     for (int i = 0; i < 64 && ioh_hi; i++)
         if (gba_sck_n[i]) printf("SPINCK pc=%08x calls=%u per_frame=%u\n", gba_sck_pc[i], gba_sck_n[i], gba_sck_n[i] / (ioh_hi - ioh_lo));
+    printf("SVB notone=%u noC=%u noexit=%u exitnear=%u eventnear=%u skip=%u\n", gba_svb[0], gba_svb[1], gba_svb[2], gba_svb[3], gba_svb[4], gba_svb[5]);
     for (u32 o = 0; o < 0x400 && ioh_hi; o += 2)
         if (gba_iorh[o >> 1]) printf("IORHIST off=%03x reg=%s reads=%u per_frame=%u\n", o, io_name(o) ? io_name(o) : "?",
                                      gba_iorh[o >> 1], gba_iorh[o >> 1] / (ioh_hi - ioh_lo));
     for (u32 o = 0; o < 0x400 && ioh_hi; o += 2)
         if (ioh_n[o]) printf("IOHIST off=%03x reg=%s writes=%u per_frame=%u last_pc=%08x\n", o, io_name(o) ? io_name(o) : "?",
                              ioh_n[o], ioh_n[o] / (ioh_hi - ioh_lo), ioh_pc[o]);
+    if (getenv("SNDHASH")) printf("SNDHASH a=%08x/%u b=%08x/%u\n", snd_hash[0], snd_cnt[0], snd_hash[1], snd_cnt[1]);
     if (getenv("M4A")) printf("M4A_STATS runs=%llu instructions=%llu\n", m4a_runs, m4a_ins);
     dslow_report();
     if (getenv("SAVDUMP")) {                    // SAVDUMP=path: save memory at the end (test logs in SRAM)
@@ -524,6 +582,7 @@ int main(int argc, char **argv)
         if (sf) { fwrite(g.sram, 1, GBA_SRAM_SIZE, sf); fclose(sf); }
     }
         printf("STATE_HASH crc=%08lx cycles=%llu\n", (unsigned long)h, (unsigned long long)g.cycles);
+        if (pr_frames) printf("PICRATE frames=%u changes=%u rate=%.1f\n", pr_frames, pr_changes, pr_frames > 1 ? 59.7275 * pr_changes / (pr_frames - 1) : 0.0);
         if (fbh_n) printf("FB_HASH crc=%08lx renders=%u us_per_render=%llu\n", (unsigned long)fbh_crc, fbh_n, fbh_ns / fbh_n / 1000);
         fprintf(stderr, "SPIN_SKIPPED %llu\n", (unsigned long long)g.spin_skipped);
     }

@@ -23,6 +23,7 @@ static volatile bool exit_loop = false;
 static volatile bool boot_request = false;
 static volatile bool crash_request = false;
 static volatile bool wd7_reboot = false;
+static volatile bool hw_get, hw_set, rtc_set;     // DSi volume / backlight (I2C in the main loop)
 
 static void power_button_cb(void)
 {
@@ -61,7 +62,11 @@ static void vblank_handler(void)
     d->vbl = 2;
     // DSWiFi needs this each frame: it moves data between ARM7 and ARM9.
     // Without it a scan reports 0 networks (found by bisect, 2026-11-25).
-    Wifi_Update();
+    // Not while this IRQ interrupts an SD command (libnds runs the storage
+    // FIFO handler with IME on): DSi stop 2026-12-05, Mother 3 gba_scan:
+    // SD in = out + 1, V = 2 (Wifi_Update never returned). Next frame then.
+    if (d->sd_in == d->sd_out)
+        Wifi_Update();
     d->vbl = 3;
     odsi_mbox_t *m = ODSI_MBOX;
     m->arm7_heartbeat++;
@@ -126,6 +131,22 @@ static void odsi_fifo_cmd(u32 value)
                               SOUND_VOL(m->snd_vol[ch]) | SOUND_PAN(m->snd_pan[ch]);
         break;
     }
+    case ODSI_CMD_JINGLE: {                        // UI jingle: one 8-bit PCM sample, once
+        odsi_mbox_t *m = ODSI_MBOX;
+        if (!sound_on) { enableSound(); sound_on = true; }
+        master_volume();
+        SCHANNEL_CR(0) = 0;
+        SCHANNEL_SOURCE(0) = m->snd_src[0];
+        SCHANNEL_TIMER(0) = (u16)m->snd_timer;
+        SCHANNEL_REPEAT_POINT(0) = 0;
+        SCHANNEL_LENGTH(0) = m->snd_words;
+        SCHANNEL_CR(0) = SCHANNEL_ENABLE | SOUND_ONE_SHOT | SOUND_FORMAT_8BIT |
+                         SOUND_VOL(m->snd_vol[0]) | SOUND_PAN(m->snd_pan[0]);
+        break;
+    }
+    case ODSI_CMD_HW_GET: hw_get = true; break;
+    case ODSI_CMD_HW_SET: hw_set = true; break;
+    case ODSI_CMD_RTC_SET: rtc_set = true; break;
     case ODSI_CMD_SND_RATE:                        // playback speed follows the game speed
         SCHANNEL_TIMER(0) = (u16)ODSI_MBOX->snd_timer;
         SCHANNEL_TIMER(1) = (u16)ODSI_MBOX->snd_timer;
@@ -197,6 +218,11 @@ static void do_boot_handoff(void)
 
 int main(void)
 {
+    // v150f: WRAM-A slots 1-3 open for the ARM9 (MBK9 bits 1-3 = write protect of their MBK1 settings;
+    // MBK9 is R/W for the ARM7 only, GBATEK DSi New Shared WRAM). The ARM7 uses slot 0 only (.twl and
+    // .twl_bss end at 0x03009108); the ARM9 translation tier takes slots 1-3 (xlate.c tier_map_a;
+    // melonDS before this: mbk9=0000000f, wram_a=locked).
+    if (isDSiMode()) REG_MBK9 &= ~0xEu;
     readUserSettings();
     ledBlink(0);
     touchInit();
@@ -232,6 +258,38 @@ int main(void)
             do_boot_handoff();
         if (wd7_reboot)
             systemReboot();             // ARM7: I2C reset (DSi) / power control
+        if (rtc_set) {                     // internet clock (ARM9 clock.c): local time to the RTC
+            odsi_mbox_t *m = ODSI_MBOX;
+            rtc_set = false;
+            rtcTimeAndDate t = { m->rtc.year, m->rtc.month, m->rtc.day, m->rtc.wday, m->rtc.hour, m->rtc.min, m->rtc.sec };
+            int o = enterCriticalSection();     // the clock IRQ reads the RTC too
+            int r = rtcTimeAndDateSet(&t);
+            resyncClock();
+            leaveCriticalSection(o);
+            m->rtc.done = r == 0 ? 1 : 2;
+        }
+        if (hw_get && !isDSiMode()) {      // DS: only the battery-low bit (SPI, IRQs off: touch uses SPI too)
+            odsi_mbox_t *m = ODSI_MBOX;
+            hw_get = false;
+            int o = enterCriticalSection();
+            int low = readPowerManagement(PM_BATTERY_REG) & 1;
+            leaveCriticalSection(o);
+            m->hw.batt = (uint8_t)(0x40 | (low ? 1 : 15));
+            m->hw.valid = 1;
+        }
+        if ((hw_set || hw_get) && isDSiMode()) {
+            odsi_mbox_t *m = ODSI_MBOX;
+            if (hw_set) {
+                hw_set = false;
+                i2cWriteRegister(I2C_PM, I2CREGPM_VOL, m->hw.vol > 31 ? 31 : m->hw.vol);
+                i2cWriteRegister(I2C_PM, I2CREGPM_BACKLIGHT, m->hw.bright > 4 ? 4 : m->hw.bright);
+            }
+            hw_get = false;
+            m->hw.vol = i2cReadRegister(I2C_PM, I2CREGPM_VOL);
+            m->hw.bright = i2cReadRegister(I2C_PM, I2CREGPM_BACKLIGHT);
+            m->hw.batt = (uint8_t)(0x40 | (i2cReadRegister(I2C_PM, I2CREGPM_BATTERY) & 0x8F));
+            m->hw.valid = 1;
+        }
         if (crash_request) {
             crash_request = false;
             // Execute an undefined ARM instruction to test the handler.

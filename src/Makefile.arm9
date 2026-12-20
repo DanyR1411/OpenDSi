@@ -133,6 +133,8 @@ ifeq ($(XLPROF),1)
 DEFINES		+= -DXL_PROF
 endif
 
+# XDEF: extra defines for A/B release builds (XDEF="-DODSI_RNOSEQ").
+DEFINES		+= $(XDEF)
 # After the DEFINES above (m4a_core2.s tests ODSI_DEV: its section).
 ASFLAGS		:= -x assembler-with-cpp $(INCLUDEFLAGS) $(DEFINES) \
 		   $(ARCH) -ffunction-sections -fdata-sections \
@@ -187,7 +189,7 @@ DEPS		:= $(OBJS:.o=.d)
 
 all: $(ELF)
 
-$(ELF): $(OBJS)
+$(ELF): $(OBJS) arm9/ld/odsi_arm9.ld
 	@echo "  LD.9    $@"
 	$(V)$(LD) -o $@ $(OBJS) $(LDFLAGS)
 

@@ -15,28 +15,53 @@ static void lnlog_hbpal(gba_t *g, bool pre);
 #define GBA_SMALL
 #endif
 
-u32 gba_evcache_wide;                   // A/B: every I/O write clears the next-event cache (old)
+u32 gba_evdma_old;                      // A/B EVDMAOLD: DMA addresses / counts, SOUNDCNT_L, bias clear the cache (before v151r)
+u32 gba_evcache_wide GBA_DTCMB;                   // A/B: every I/O write clears the next-event cache (old)
 
 // The large memories are allocated once and reused for every run: repeated
 // large malloc/free fragmented the DSi heap (measured: out_of_memory on the
 // third run in one session).
 static u8 *pool_ram, *pool_vram, *pool_sram, *pool_bios, *pool_scratch;
-u8 *gba_rdirty;                         // written-page marks (gba.h), just before EWRAM
+// v148n: every pool 4 KB aligned + a fixed offset (autorun HEAPOFF 4th/5th field):
+// their D-cache sets no longer follow the heap blocks before them (v148m: a 96 KB
+// malloc before the run changed exact mode by +7 %).
+u32 gba_pool_off[2];                    // RAM pool (multiple of 256), VRAM pool (multiple of 32)
+static u8 *pool_at(u32 size, u32 off) { u8 *p = aligned_alloc(4096, (size + 8191) & ~4095u); return p ? p + off : NULL; }   // size: a multiple of the alignment (C11; macOS checks it)
+u8 *gba_rdirty GBA_DTCMB, *gba_rdirty_iw GBA_DTCMB;   // written-page marks (gba.h)
+#if defined(ARM9) && defined(__NDS__) && !defined(ODSI_IWMAIN)
+// v151a: GBA IWRAM in DSi NWRAM (cached; a D-cache line fill costs ~25 cycles
+// there, ~80 from main RAM; a9sim 2026-12-13: IWRAM data took 2.4 % of est in
+// main-RAM D-fills). .nwbss: zeroed by nwcode_init, before the first ROM.
+static u8 iwram_nw[GBA_IWRAM_SIZE] GBA_NWB __attribute__((aligned(256)));
+static u8 *pool_marks;
+#define IW_NWRAM 1
+#endif
 
 bool gba_mem_alloc(gba_t *g)
 {
     // Marks, EWRAM, IWRAM in one block: page index = (host - EWRAM) >> 8
-    // (translated stores compute it from the host address).
-    if (!pool_ram) pool_ram = aligned_alloc(256, 2048 + GBA_EWRAM_SIZE + GBA_IWRAM_SIZE);
-    if (!pool_vram)  pool_vram  = aligned_alloc(32, GBA_VRAM_SIZE);
-    if (!pool_sram)  pool_sram  = aligned_alloc(32, GBA_SRAM_SIZE);
-    if (!pool_bios)  pool_bios  = aligned_alloc(32, GBA_BIOS_SIZE);
-    if (!pool_scratch) pool_scratch = aligned_alloc(32, GBA_SCRATCH_SIZE);
+    // (translated stores compute it from the host address). v151a (IW_NWRAM):
+    // IWRAM in NWRAM; the marks get their own block that spans
+    // gba_rdirty .. gba_rdirty_iw + 128 (the bytes between are unused).
+    if (!pool_ram) pool_ram = pool_at(2048 + GBA_EWRAM_SIZE + GBA_IWRAM_SIZE, gba_pool_off[0] & 0xF00);
+    if (!pool_vram)  pool_vram  = pool_at(GBA_VRAM_SIZE, gba_pool_off[1] & 0xFE0);
+    if (!pool_sram)  pool_sram  = pool_at(GBA_SRAM_SIZE, 0);
+    if (!pool_bios)  pool_bios  = pool_at(GBA_BIOS_SIZE, 0);
+    if (!pool_scratch) pool_scratch = pool_at(GBA_SCRATCH_SIZE, 0);
     if (!pool_ram || !pool_vram || !pool_sram || !pool_bios || !pool_scratch)
         return false;
-    gba_rdirty = pool_ram + 2048 - GBA_RPAGES;
-    memset(gba_rdirty, 0, GBA_RPAGES);
     g->ewram = pool_ram + 2048; g->iwram = g->ewram + GBA_EWRAM_SIZE; g->vram = pool_vram;
+    gba_rdirty = pool_ram + 2048 - GBA_RPAGES;
+#ifdef IW_NWRAM
+    {
+        u32 d = (u32)(iwram_nw - g->ewram) >> 8;           // NWRAM (0x037...) is above main RAM
+        if (!pool_marks) pool_marks = pool_at((d + 128 + 4095) & ~4095u, 0);
+        if (pool_marks) { g->iwram = iwram_nw; gba_rdirty = pool_marks; }
+    }
+#endif
+    gba_rdirty_iw = gba_rdirty + ((u32)(g->iwram - g->ewram) >> 8);
+    memset(gba_rdirty, 0, GBA_EWRAM_SIZE >> 8);
+    memset(gba_rdirty_iw, 0, GBA_IWRAM_SIZE >> 8);
     g->sram = pool_sram; g->bios = pool_bios; g->scratch = pool_scratch;
     memset(g->ewram, 0, GBA_EWRAM_SIZE);
     memset(g->iwram, 0, GBA_IWRAM_SIZE);
@@ -69,7 +94,7 @@ static void psg_restart(gba_t *g, u32 off, u32 v, int size)
     if (size == 1 ? (off & 1) && (v & 0x80) : (v & 0x8000) != 0) g->psg_trig[ch]++;
 }
 
-GBA_NW GBA_ARMFN __attribute__((noinline)) static void io_notify(gba_t *g, u32 a, u32 v, int size)
+GBA_NWS(io_notify) GBA_ARMFN __attribute__((noinline)) static void io_notify(gba_t *g, u32 a, u32 v, int size)
 {
     u32 off = a & 0x3FF;
     if (off >= 0x64 && off <= 0x7D) psg_restart(g, off, v, size);
@@ -78,14 +103,21 @@ GBA_NW GBA_ARMFN __attribute__((noinline)) static void io_notify(gba_t *g, u32 a
 }
 
 // ------------------------------------------------------------------ DMA --
-static const u32 dma_count_mask[4] = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
+static u32 dma_hb_held GBA_DTCMB, dma_active GBA_DTCMB;      // v149b: held HBlank DMA starts; running channels (see dma_trigger)
+static void dma_trigger(gba_t *g, int timing);
+static void dma_held_run(gba_t *g);
+static const u32 dma_count_mask[4] GBA_NWR = { 0x3FFF, 0x3FFF, 0x3FFF, 0xFFFF };
 // Last value each channel moved: what it reads where there is no memory.
 // Outside gba_t (DTCM is full; one GBA at a time). Cleared by gba_reset.
 static u32 dma_latch[4];
 void gba_dma_reset(void) { memset(dma_latch, 0, sizeof(dma_latch)); }
+// Savestate (gba_state.c): this file's state outside gba_t.
+GBA_NWTAIL void *gba_dma_state(u32 *n) { *n = sizeof(dma_latch); return dma_latch; }
 
 static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl);
-u32 gba_dma_slow;                       // A/B: 1 = no contiguous DMA path (per-halfword loop)
+static bool dma_disp(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl);
+u32 gba_dmadisp_off GBA_DTCMB;                    // A/B (autorun V144OFF): DMA into display registers unit by unit (before v144)
+u32 gba_dma_slow GBA_DTCMB;                       // A/B: 1 = no contiguous DMA path (per-halfword loop)
 // DMA duration (GBATEK DMA Transfers): 2N + 2(n-1)S + xI with each side's
 // wait states, xI = 2 (4 if both are Game Pak); a Game Pak read that crosses
 // a 128 KB boundary is N again. The CPU stands still: the time is ticked, its
@@ -108,10 +140,17 @@ GBA_HOTREL static void dma_time(gba_t *g, u32 s, u32 d, u32 count, bool word, in
     g->tick_pending += c;
 }
 
-u32 gba_ev_nosplit;                     // A/B: next-event cache without the HBlank split (old)
+u32 gba_ev_nosplit GBA_DTCMB;                     // A/B: next-event cache without the HBlank split (old)
+#ifdef GBA_PROBE
+u32 gba_probe_dma_depth, gba_probe_dma_depth_frame;   // Mac probe only: deepest DMA nesting and its frame
+#endif
 GBA_HOT static void dma_run(gba_t *g, int n)
 {
     g->in_dma++;
+    dma_active |= 1u << n;
+#ifdef GBA_PROBE
+    if (g->in_dma > gba_probe_dma_depth) { gba_probe_dma_depth = g->in_dma; gba_probe_dma_depth_frame = g->frames; }
+#endif
     u16 cnt = IO16(g, 0xBA + 12 * n);
     bool word = cnt & (1 << 10);
     int dctl = (cnt >> 5) & 3, sctl = (cnt >> 7) & 3;
@@ -156,7 +195,7 @@ GBA_HOT static void dma_run(gba_t *g, int n)
         g->dma_cnt[n] = IO16(g, 0xB8 + 12 * n) & dma_count_mask[n];
         if (dctl == 3 && !fifo) {
             u32 dad = *(const u32a *)&g->io[0xB4 + 12 * n];
-            g->dma_dst[n] = dad;
+            g->dma_dst[n] = dad & (n == 3 ? 0x0FFFFFFF : 0x07FFFFFF);   // v123: masked as at the enable edge
         }
     } else {
         IO16(g, 0xBA + 12 * n) &= 0x7FFF;                   // disable
@@ -164,17 +203,45 @@ GBA_HOT static void dma_run(gba_t *g, int n)
     // Next event: DMA state changed. A repeating VBlank/HBlank DMA (not a
     // sound FIFO) keeps its configuration: the next event does not move
     // (its I/O writes invalidate through io_write16 as usual).
-    if (fifo || !((cnt & (1 << 9)) && (timing == 1 || timing == 2)) || gba_ev_nosplit)
+    // v151v: immediate and VBlank DMA are no input of event_dist_full (it reads enabled
+    // HBlank and FIFO channels only; line 160 is an event anyway): their end keeps it too
+    // (Jimmy Neutron: ~65 DMA3 per frame, each a full recompute).
+    if (gba_evdma_old ? (fifo || !((cnt & (1 << 9)) && (timing == 1 || timing == 2)))
+                      : (timing == 3 || (timing == 2 && !(cnt & (1 << 9)))) || gba_ev_nosplit)
         g->ev_ok = 0;
     g->in_dma--;
+    dma_active &= ~(1u << n);
+    if (__builtin_expect(dma_hb_held != 0, 0)) dma_held_run(g);   // v149c: held HBlank starts (rare; main RAM)
 }
 
-static void dma_trigger(gba_t *g, int timing)
+// v149c: held HBlank DMA starts whose channels are now free (no running channel of the
+// same or a higher priority). Cold: only after a DMA that an HBlank came during.
+GBA_COLD __attribute__((noinline)) static void dma_held_run(gba_t *g)
 {
+    if (dma_active & ((dma_hb_held & -dma_hb_held) * 2 - 1)) return;
+    u32 h = dma_hb_held; dma_hb_held = 0;
+    for (int k = 0; k < 4; k++) {
+        if (!(h & (1u << k))) continue;
+        u16 c = IO16(g, 0xBA + 12 * k);
+        if ((c & 0x8000) && ((c >> 12) & 3) == 2) {
+            if (dma_active & ((2u << k) - 1)) dma_hb_held |= 1u << k;
+            else dma_run(g, k);
+        }
+    }
+}
+
+GBA_HOTREL static void dma_trigger(gba_t *g, int timing)   // v149c: not inlined; v151n: release ITCM (a9lib 1.1 % est in main RAM)
+{
+    // v149b: during a running DMA (its time ticks inside it) a channel starts at once only
+    // if it has a higher priority (lower number) than every running channel; a running or
+    // lower-priority channel is held and starts when the running DMAs end (hardware: a DMA
+    // is interrupted only by a higher-priority one). PocketNES with HBlank DMA in VBlank
+    // lines: 66 nested levels before (DSi stack overflow); now at most 4.
     for (int n = 0; n < 4; n++) {
         u16 cnt = IO16(g, 0xBA + 12 * n);
-        if ((cnt & 0x8000) && ((cnt >> 12) & 3) == timing)
-            dma_run(g, n);
+        if (!(cnt & 0x8000) || ((cnt >> 12) & 3) != timing) continue;
+        if (dma_active && (dma_active & ((2u << n) - 1))) { if (timing == 2) dma_hb_held |= 1u << n; continue; }
+        dma_run(g, n);
     }
 }
 
@@ -242,7 +309,7 @@ static void snd_timer(gba_t *g, int t, u32 ovf)
 }
 
 // --------------------------------------------------------------- timers --
-static const int tm_shift[4] = { 0, 6, 8, 10 };
+static const int tm_shift[4] GBA_NWR = { 0, 6, 8, 10 };   // v150g: NWRAM
 
 // tm_counter = 16-bit counter value; tm_last = prescaler remainder (cycles).
 static void timers_tick(gba_t *g, u32 cyc)
@@ -281,8 +348,10 @@ static void timers_tick(gba_t *g, u32 cyc)
 // ------------------------------------------------------------- video ----
 // One timer by cyc cycles, as timers_tick does for it (translated code stops
 // a timer before the cycles up to the stop are ticked). Only for a timer
-// without IRQ whose overflows nothing counts (no cascade, not a sound timer).
-GBA_NW __attribute__((noinline)) void gba_timer_advance(gba_t *g, int n, u32 cyc)
+// whose overflows nothing counts (no cascade, not a sound timer). v152a (review
+// E2): an IRQ timer's overflow sets IF as timers_tick does (a lazy one, v151g:
+// IRQ on, IE bit off, is no event, so it can lie in these cycles).
+GBA_NWS(gba_timer_advance) __attribute__((noinline)) void gba_timer_advance(gba_t *g, int n, u32 cyc)
 {
     u16 ctl = IO16(g, 0x102 + 4 * n);
     if (!(ctl & 0x80)) return;
@@ -295,8 +364,11 @@ GBA_NW __attribute__((noinline)) void gba_timer_advance(gba_t *g, int n, u32 cyc
     while (c > 0xFFFF) { c -= period; ov++; }
     g->tm_counter[n] = c;
     if (ov) g->epoch++;
+    if (ov && (ctl & 0x40)) irq_raise(g, 3 + n);
 }
 
+
+u32 gba_hb_visonly GBA_DTCMB;                      // A/B (probe env HBVISONLY): HBlank DMA in lines 0-159 only (before v149b)
 GBA_HOT void gba_tick(gba_t *g, u32 cyc)
 {
     timers_tick(g, cyc);
@@ -314,7 +386,11 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
                 if (gba_hbpal && gba_lnlog) lnlog_hbpal(g, true);    // per-line backdrop (frontend)
                 dma_trigger(g, 2);
                 if (gba_hbpal && gba_lnlog) lnlog_hbpal(g, false);
-            }
+            } else if (!gba_hb_visonly) dma_trigger(g, 2);
+            // v149b: HBlank DMA in VBlank lines too (GBATEK: "The H-Blank conditions are generated
+            // once per scanline, including for the 'hidden' scanlines during V-Blank"; only the NDS9
+            // table says "paused during V-Blank"). Iridion 3D waits in its IRQ handler for an HBlank
+            // DMA3 started in VBlank (black screen before); 1942 (PocketNES) reaches gameplay.
         }
         if (g->line_cycle < CYC_LINE)
             break;
@@ -352,8 +428,9 @@ GBA_HOT void gba_tick(gba_t *g, u32 cyc)
 // after each instruction (checked: state hash, tools/gbaprobe/check.sh).
 // Distance to the next change the CPU could observe by reading I/O (HBlank,
 // line end, any timer overflow). Used by the spin skip: a polling loop must
-// not jump over such a change.
-GBA_HOTREL u32 gba_obs_dist(gba_t *g)
+// not jump over such a change. v135: NWRAM (library samples: mean 0.04 %): its ITCM
+// space goes to gba_set_mode.
+GBA_NWS(gba_obs_dist) GBA_ARMFN __attribute__((noinline)) u32 gba_obs_dist(gba_t *g)
 {
     u16 stat = IO16(g, 0x004);
     u32 d;
@@ -364,8 +441,10 @@ GBA_HOTREL u32 gba_obs_dist(gba_t *g)
         u16 ctl = IO16(g, 0x102 + 4 * n);
         if (!(ctl & 0x80) || (n > 0 && (ctl & 4)))
             continue;
-        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n];
-        if (t < d) d = (u32)t;
+        // v152a (review E4): a prescaler change while running keeps tm_last (old divider): it can
+        // exceed the time to the overflow (whole ticks pending until timers_tick): t < 0, due now.
+        s64 t = (s64)((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n];
+        if (t < (s64)d) d = t > 0 ? (u32)t : 0;
     }
     return d ? d : 1;
 }
@@ -373,7 +452,7 @@ GBA_HOTREL u32 gba_obs_dist(gba_t *g)
 // Cycles after the last sync until the DISPSTAT VBlank flag becomes 'set'
 // (set at the start of line 160, clear at the start of line 227); 0: it
 // already has that value.
-GBA_NW u32 gba_vbl_dist(gba_t *g, bool set)
+GBA_NWS(gba_vbl_dist) u32 gba_vbl_dist(gba_t *g, bool set)
 {
     u32 v = g->vcount, lc = g->line_cycle;
     bool now = IO16(g, 0x004) & 1;
@@ -382,6 +461,35 @@ GBA_NW u32 gba_vbl_dist(gba_t *g, bool set)
     u32 n = target + LINES - v - 1;                         // line ends after the current one, mod LINES
     if (n >= LINES) n -= LINES;
     return (CYC_LINE - lc) + n * CYC_LINE;
+}
+
+// v137: VCOUNT compare loop (cmp rd, #k; b<c> back): does it go on with VCOUNT = v?
+// The flags of cmp v, #k (v < 228, k < 256: no overflow).
+static inline bool vcnt_loops(u32 v, u32 k, u32 c)
+{
+    bool z = v == k, cf = v >= k, n = v < k;              // N: v - k < 0 (both small)
+    switch (c) {
+    case 0x0: return z;            case 0x1: return !z;
+    case 0x2: return cf;           case 0x3: return !cf;
+    case 0x4: return n;            case 0x5: return !n;
+    case 0x8: return cf && !z;     case 0x9: return !cf || z;
+    case 0xA: return !n;           case 0xB: return n;     // GE / LT (V = 0)
+    case 0xC: return !z && !n;     case 0xD: return z || n;
+    default: return false;                                  // VS / VC: not a VCOUNT wait form
+    }
+}
+// Cycles (after the last sync) to the first line end after which the loop
+// stops (VCOUNT gives a false condition). 0: it stops at the current value;
+// 0xFFFFFFFF: never (the condition holds for all lines).
+GBA_NWS(gba_vcnt_dist) u32 gba_vcnt_dist(gba_t *g, u32 k, u32 c)
+{
+    u32 v = g->vcount;
+    if (!vcnt_loops(v, k, c)) return 0;
+    for (u32 n = 1; n < LINES; n++) {
+        if (++v >= LINES) v = 0;
+        if (!vcnt_loops(v, k, c)) return (CYC_LINE - g->line_cycle) + (n - 1) * CYC_LINE;
+    }
+    return 0xFFFFFFFFu;
 }
 
 // Cycles to the next line end, or to the next HBlank start too. A loop that
@@ -400,30 +508,49 @@ GBA_HOT u32 gba_line_dist(gba_t *g, bool hblank)
 // bytes or less starts its sound DMA (memory reads, bus cycles): an event at
 // that exact overflow (gba_event_dist). A FIFO on a cascaded timer: every
 // overflow of the timers is an event (rare, conservative).
-u32 gba_snd_lazy;                       // A/B (reference check only): 1 = sound refill overflows are not events (old)
-u32 gba_sync_all;                       // test: every HBlank start and line end is an event (results must not change)
-u32 gba_hb_lineend;                     // A/B: 1 = HBlank DMA/IRQ scenes also stop at every line end (old)
+u32 gba_snd_lazy GBA_DTCMB;                       // A/B (reference check only): 1 = sound refill overflows are not events (old)
+u32 gba_sync_all GBA_DTCMB;                       // test: every HBlank start and line end is an event (results must not change)
+u32 gba_hb_lineend GBA_DTCMB;                     // A/B: 1 = HBlank DMA/IRQ scenes also stop at every line end (old)
 u32 gba_hb_allines;                     // A/B: 1 = HBlank DMA only scenes stop at every HBlank (blanking lines too)
 // The HBlank part of the next event (next HBlank start that does something),
 // from DISPSTAT / VCOUNT / line position only: the rest of the next event
 // (line ends, sound, timers) does not move when an HBlank event passes, so
 // gba_event_dist recomputes only this part after one (ev_split).
-static u64 ev_oabs;                     // absolute time of the next event other than HBlank
-static u8 ev_split, ev_hb;              // ev_oabs valid (with ev_ok); HBlank part active
-GBA_HOTD static inline u32 hb_dist(const gba_t *g, u16 stat)
+static u64 ev_oabs GBA_DTCMB;           // v150h: DTCM                     // absolute time of the next event other than HBlank
+static u8 ev_split GBA_DTCMB, ev_hb GBA_DTCMB;   // v150g: DTCM;              // ev_oabs valid (with ev_ok); HBlank part active
+GBA_HOTD static inline u32 hb_dist(gba_t *g, u16 stat)
 {
     if ((stat & 2) && (gba_hb_lineend || gba_sync_all)) return CYC_LINE - g->line_cycle;
     if ((stat & 0x10) || gba_hb_lineend || gba_sync_all || gba_hb_allines)    // HBlank IRQ (or A/B): every line
         return (stat & 2) ? CYC_LINE - g->line_cycle + CYC_HDRAW : CYC_HDRAW - g->line_cycle;
     u32 next = (stat & 2) ? g->vcount + 1 : g->vcount;     // HBlank DMA only: it runs on lines 0..159
     if (next < 160) return (stat & 2) ? CYC_LINE - g->line_cycle + CYC_HDRAW : CYC_HDRAW - g->line_cycle;
+    g->hbl_lazy = 1;            // v152d (review E3): the HBlank starts before line 0 run the DMA at the next sync
     return CYC_LINE - g->line_cycle + CYC_LINE * (LINES - 1 - g->vcount) + CYC_HDRAW;   // line 0
 }
 
+u32 gba_casc_old;                       // A/B CASCOLD: every overflow of a timer that feeds a cascaded IRQ timer is an event (before v151i)
+u32 gba_tmie_old;                       // A/B TMIEOLD: timer IRQ overflows are events without their IE bit (before v151g)
+// v151g: timers with their IRQ on but its IE bit off (g->irq_lazy), with v as the
+// new value of register off (0: none). Set at IE and timer-control writes (C paths)
+// and at state load, not per event (3 Games: 9.5 M est per window per event).
+// Native IE stores bail to C while irq_lazy != 0; with irq_lazy == 0 a native IE
+// store that clears a timer bit leaves the mask stale at 0: those overflows stay
+// events (more events, still exact). NWRAM: ITCM is full.
+GBA_NWS(gba_tm_lazy) void gba_tm_lazy(gba_t *g, u32 off, u32 v)
+{
+    u32 ie = gba_tmie_old ? 0xFFFF : off == 0x200 ? v : IO16(g, 0x200), lazy = 0;
+    for (u32 n = 0; n < 4; n++) {
+        u32 c = off == 0x102 + 4 * n ? v : IO16(g, 0x102 + 4 * n);
+        if ((c & 0xC0) == 0xC0 && !(ie & (8u << n))) lazy |= 1u << n;
+    }
+    if (lazy != g->irq_lazy) { g->irq_lazy = (u8)lazy; g->ev_ok = 0; }
+}
 GBA_HOTREL GBA_SMALL static u32 event_dist_full(gba_t *g, u32 *other)   // ~60 calls per frame: ITCM in release
 {
     u16 stat = IO16(g, 0x004);
     *other = 0;                                         // 0: no split (the caller recomputes in full)
+    u32 lazy = g->irq_lazy;                             // v151g
     if (!(stat & 2) && g->line_cycle >= CYC_HDRAW)
         return 1;                                       // HBlank start is due
     // HBlank is an event only when it has an effect the CPU can see without
@@ -473,25 +600,43 @@ GBA_HOTREL GBA_SMALL static u32 event_dist_full(gba_t *g, u32 *other)   // ~60 c
         }
     }
     // Timer overflow is an event only with its IRQ on, or when the next
-    // timer counts its overflows (cascade).
+    // timer counts its overflows (cascade). v151g: an IRQ also needs its IE
+    // bit (else the CPU never takes it; IF is set at the next tick: irq_lazy,
+    // IF reads sync or leave native code; IE stores that change a timer bit
+    // recompute this). Iridion, Tang Tang, CT Special Forces: timer 0 with
+    // its IRQ on but not in IE: hundreds of events per frame in idle waits.
     for (int n = 0; n < 4; n++) {
         u16 ctl = IO16(g, 0x102 + 4 * n);
+        if (lazy & (1u << n)) ctl &= ~0x40;             // v151g: as a timer without IRQ (sound refills stay events)
         if (!(ctl & 0x80) || (n > 0 && (ctl & 4)))
             continue;
+        // v152a (review E4): a prescaler change while running keeps tm_last (old divider): whole
+        // ticks of the new one can be pending until timers_tick (the sums below would wrap): an
+        // event now (its tick normalizes tm_last; rare, 8 bytes of ITCM).
+        if (g->tm_last[n] >> tm_shift[ctl & 3]) return 1;
         if (n < 2 && snd_k[n] && !(ctl & 0x40)) {       // sound refill overflow (k-th from now)
             u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n]
                   + (u64)(snd_k[n] - 1) * ((u64)(0x10000u - g->tm_reload[n]) << tm_shift[ctl & 3]);
             if (t < d) d = (u32)t;
         }
         bool need = (ctl & 0x40) || snd_all;
+        u32 jth = 1;                                    // v151i: the event is this timer's jth overflow
         for (int m = n + 1; m < 4 && !need; m++) {
             u16 c2 = IO16(g, 0x102 + 4 * m);
             if (!((c2 & 0x80) && (c2 & 4))) break;      // chain ends
-            need = c2 & 0x40;                           // a cascaded timer IRQ
+            need = (c2 & 0x40) && !(lazy & (1u << m));  // a cascaded timer IRQ (v151g: not lazy)
+            // v151i: timer n+1 counts these overflows and has the IRQ: only its
+            // own overflow is an event (the (0x10000 - counter)-th one of timer
+            // n; timers_tick adds cascade counts over any tick, and counter reads
+            // sync). Not for a sound timer or a longer chain (as before).
+            if (need && m == n + 1 && !gba_casc_old && !(m < 2 && snd_k[m]) &&
+                !(m < 3 && (IO16(g, 0x102 + 4 * (m + 1)) & 0x84) == 0x84))
+                jth = 0x10000u - g->tm_counter[m];
             if (!need && m == n + 1) need = true;       // keep cascade counts exact
         }
         if (!need) continue;
-        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n];
+        u64 t = ((u64)(0x10000u - g->tm_counter[n]) << tm_shift[ctl & 3]) - g->tm_last[n] + g->tm_delay[n]
+              + (u64)(jth - 1) * ((u64)(0x10000u - g->tm_reload[n]) << tm_shift[ctl & 3]);
         if (t < d) d = (u32)t;
     }
     d = d ? d : 1;
@@ -503,7 +648,7 @@ GBA_HOTREL GBA_SMALL static u32 event_dist_full(gba_t *g, u32 *other)   // ~60 c
 // inputs are I/O configuration (DISPSTAT, DMA, timers, sound; changed only by
 // I/O writes and DMA ends, which clear ev_ok) and counters that advance with
 // time. Recomputed when invalid or when the event has come.
-u32 gba_evcache_off, gba_evcache_check, gba_evcache_bad, gba_evcache_early;     // A/B; test: compare with the full computation
+u32 gba_evcache_off GBA_DTCMB, gba_evcache_check GBA_DTCMB, gba_evcache_bad, gba_evcache_early;   // v150g: hot flags in DTCM     // A/B; test: compare with the full computation
 GBA_HOT u32 gba_event_dist(gba_t *g)
 {
     u64 t = g->cycles - g->tick_pending;
@@ -540,6 +685,27 @@ GBA_HOT u32 gba_event_dist(gba_t *g)
     g->ev_ok = !g->in_dma;
     ev_split = o != 0;
     ev_oabs = t + o;
+    return d;
+}
+
+// v151t: the next-event distance (from the last sync, full computation) as it
+// would be after CNT_H of DMA channel n := v at its enable edge (destination
+// latched as dma_control_write does), the state left as it is. Native code
+// (xlate.c) stores a non-immediate DMA enable only when this is not earlier
+// than g->next_event (its budget was set from that).
+__attribute__((noinline, cold)) u32 gba_ev_probe_dmac(gba_t *g, int n, u16 v)
+{
+    u16 *c = &IO16(g, 0xBA + 12 * n), c0 = *c;
+    u32 d0 = g->dma_dst[n], o;
+    u8 hb0 = ev_hb, hl0 = g->hbl_lazy;
+    u32 al0 = gba_hb_allines;
+    // HBlank DMA runs in VBlank lines too (gba_tick, v149b), where hb_dist does not make
+    // its HBlank an event: the ticks native code has not done yet could run it there.
+    if (((v >> 12) & 3) == 2) gba_hb_allines = 1;
+    *c = v;
+    g->dma_dst[n] = *(const u32a *)&g->io[0xB4 + 12 * n] & (n == 3 ? 0x0FFFFFFF : 0x07FFFFFF);
+    u32 d = event_dist_full(g, &o);
+    *c = c0; g->dma_dst[n] = d0; ev_hb = hb0; gba_hb_allines = al0; g->hbl_lazy = hl0;
     return d;
 }
 
@@ -581,7 +747,7 @@ GBA_HOT bool gba_irq_pending(gba_t *g)
 }
 
 // ------------------------------------------------------------ I/O regs --
-GBA_NW static u16 io_read16(gba_t *g, u32 off)
+GBA_NWS(io_read16) static u16 io_read16(gba_t *g, u32 off)
 {
     off &= 0x3FE;
     g->io_mask |= off == 0x004 ? 1 : off == 0x006 ? 2 : 4;
@@ -602,14 +768,22 @@ GBA_NW static u16 io_read16(gba_t *g, u32 off)
 // instruction doing the read (g->bus_pc): ARM [pc+8]; Thumb [pc+4] in both
 // halves, in BIOS/OAM [pc+4]:[pc+6] (aligned) or [pc+2]:[pc+4], in IWRAM
 // [pc+4]:[pc+2] or [pc+2]:[pc+4] (OldHI/OldLO = [pc+2], the usual case).
+// Only memory that holds data: a pc in unmapped or I/O space would read open
+// bus again (unmapped16 -> open_bus -> code16 ...: endless recursion, the DSi
+// ARM9 hang of Froggers Adventures).
 static u16 code16(gba_t *g, u32 a)
 {
-    if ((a >> 24) == 0) return a < GBA_BIOS_SIZE ? (u16)(g->bios[a & ~1u] | g->bios[(a & ~1u) + 1] << 8) : 0;
+    u32 r = a >> 24;
+    if (r == 0) return a < GBA_BIOS_SIZE ? (u16)(g->bios[a & ~1u] | g->bios[(a & ~1u) + 1] << 8) : 0;
+    if (r == 1 || r == 4 || r >= 0x0E) return 0;
     return gba_read16(g, a);
 }
 
-GBA_NW __attribute__((noinline)) static u32 open_bus(gba_t *g)
+u32 (*gba_bus_resolve)(const u32 *site);
+
+GBA_NWS(open_bus) __attribute__((noinline)) static u32 open_bus(gba_t *g)
 {
+    gba_bus_fix(g);
     u32 pc = g->bus_pc;
     if (!(g->cpsr & 0x20)) return code16(g, pc + 8) | (u32)code16(g, pc + 10) << 16;
     u32 r = pc >> 24, lo, hi;
@@ -623,7 +797,7 @@ GBA_NW __attribute__((noinline)) static u32 open_bus(gba_t *g)
     return lo | hi << 16;
 }
 
-GBA_NW __attribute__((noinline)) static u16 open_bus16(gba_t *g, u32 a)
+GBA_NWS(open_bus16) __attribute__((noinline)) static u16 open_bus16(gba_t *g, u32 a)
 {
     u32 v = open_bus(g);
     return (u16)((a & 2) ? v >> 16 : v);
@@ -631,7 +805,7 @@ GBA_NW __attribute__((noinline)) static u16 open_bus16(gba_t *g, u32 a)
 
 // No memory at a: unused areas read open bus; the BIOS area past our 512-byte
 // BIOS reads 0 as before (the real BIOS has data there).
-GBA_NW __attribute__((noinline)) static u16 unmapped16(gba_t *g, u32 a)
+GBA_NWS(unmapped16) __attribute__((noinline)) static u16 unmapped16(gba_t *g, u32 a)
 {
     if ((a >> 24) == 0 && a < 0x4000) return 0;
     return open_bus16(g, a);
@@ -653,7 +827,7 @@ static bool io_open(u32 off)
 #ifdef GBA_IORHIST
 u32 gba_iorh[0x200], gba_iorh_on;               // Mac probe: CPU I/O reads per halfword register
 #endif
-GBA_NW GBA_ARMFN __attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 off)
+GBA_NWS(io_read_cpu) GBA_ARMFN __attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 off)
 {
 #ifdef GBA_IORHIST
     if (gba_iorh_on) gba_iorh[(off & 0x3FE) >> 1]++;
@@ -686,12 +860,12 @@ GBA_NW GBA_ARMFN __attribute__((noinline)) static u16 io_read_cpu(gba_t *g, u32 
     }
 }
 
-u32 *gba_lnlog, gba_lnlog_n, gba_lnlog_max;   // per-line display effects (gba.h)
+u32 *gba_lnlog GBA_DTCMB, gba_lnlog_n GBA_DTCMB, gba_lnlog_max GBA_DTCMB;   // v150h: DTCM   // per-line display effects (gba.h)
 // Backdrop color (palette entry 0) changed by an HBlank DMA: logged as
 // offset 0x58 (after the display registers) when it differs after the
 // line's DMAs. pre: remember the value; post: log a change.
-u32 gba_hbpal;
-GBA_NW __attribute__((noinline)) static void lnlog_hbpal(gba_t *g, bool pre)
+u32 gba_hbpal GBA_DTCMB;
+GBA_NWS(lnlog_hbpal) __attribute__((noinline)) static void lnlog_hbpal(gba_t *g, bool pre)
 {
     static u16 before;
     u16 v = *(const u16a *)&g->pal[0];
@@ -704,7 +878,7 @@ GBA_NW __attribute__((noinline)) static void lnlog_hbpal(gba_t *g, bool pre)
 }
 // The same log for DMA into display registers (gba_write16/32 fast path:
 // HBlank DMA), before the write: n halfwords from off.
-GBA_NW __attribute__((noinline)) static void lnlog_dma(gba_t *g, u32 off, u32 v, int n)
+GBA_NWS(lnlog_dma) __attribute__((noinline)) static void lnlog_dma(gba_t *g, u32 off, u32 v, int n)
 {
     for (int i = 0; i < n; i++, off += 2, v >>= 16)
         if (off >= 0x10 && off < 0x58 && g->vcount < 160 && gba_lnlog_n + 2 <= gba_lnlog_max) {
@@ -713,21 +887,31 @@ GBA_NW __attribute__((noinline)) static void lnlog_dma(gba_t *g, u32 off, u32 v,
             gba_lnlog_n += 2;
         }
 }
-GBA_NW GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
+GBA_NWS(io_write16) GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
 {
     // Next event: recompute when an input changes (DISPSTAT, sound, FIFO
     // A/B, DMA, timers). Other registers do not move it (EVCHECK test).
-    if (off == 0x04 || (off >= 0x80 && off < 0x90) || (off >= 0xA0 && off < 0xA8) ||
-        (off >= 0xB0 && off < 0xE0) || (off >= 0x100 && off < 0x110) || gba_evcache_wide) {
+    // v151r: of DMA only the controls (0xBA + 12 n; event_dist_full reads dma_dst as latched at the
+    // enable edge, not SAD / DAD / count), of sound only SOUNDCNT_H / X (0x82, 0x84; not 0x80 PSG
+    // volume, 0x88 bias): HBlank code rewrites DMA addresses (DBZ Taiketsu 524 recomputes per frame).
+    u32 ob = off & 0x3FE;
+    bool dmac = ob >= 0xB0 && ob < 0xE0 && (gba_evdma_old || (ob - 0xBA) % 12 == 0);
+    // v151v: a control that is not (and was not) an enabled HBlank / FIFO channel: no input
+    if (dmac && !gba_evdma_old && !(((IO16(g, ob) | v) & 0x8000) && (((IO16(g, ob) >> 12) & 3) >= 2 || ((v >> 12) & 3) >= 2))) dmac = false;
+    bool sndc = ob >= 0x80 && ob < 0x90 && (gba_evdma_old || ob == 0x82 || ob == 0x84);
+    if (off == 0x04 || sndc || (off >= 0xA0 && off < 0xA8) ||
+        dmac || (off >= 0x100 && off < 0x110) || gba_evcache_wide) {
         // TM2/TM3: the next event uses their counters and controls, not the
         // reload, and skips stopped ones (a stopped timer also ends a cascade
         // chain): a reload write, or a control write that leaves the timer
         // stopped, cannot move it (Flash save loops: 3 of 5 timer writes).
+        // v152a (review E1): except a TM2 reload while TM3 counts it (below).
         u32 o = off & 0x3FE;
         bool keep = !gba_evcache_wide && (o == 0x108 || o == 0x10C ||
                     ((o == 0x10A || o == 0x10E) && !((IO16(g, o) | v) & 0x80)));
         if (!keep) g->ev_ok = 0;
     }
+    { u32 o = off & 0x3FE; if (o == 0x200 || (o >= 0x102 && o <= 0x10E && (o & 3) == 2)) gba_tm_lazy(g, o, v); }   // v151g
     off &= 0x3FE;
     if (off >= 0x400)
         return;
@@ -774,6 +958,10 @@ GBA_NW GBA_ARMFN static void io_write16(gba_t *g, u32 off, u16 v)
         int n = (off - 0x100) >> 2;
         if (!(off & 2)) {
             g->tm_reload[n] = v;
+            // v152a (review E1): TM2 and TM3 running, TM3 counting TM2: the next event can be
+            // TM2's jth overflow (v151i); the periods after the first use this reload.
+            // (Here, not in the keep test above: io_write16's hot top keeps its code.)
+            if (off == 0x108 && (IO16(g, 0x10A) & IO16(g, 0x10E) & 0x80) && (IO16(g, 0x10E) & 4)) g->ev_ok = 0;
             return;
         }
         if ((v & 0x80) && !(old & 0x80)) {                          // start: load, prescaler from 0
@@ -801,7 +989,7 @@ static u8 flash_read(gba_t *g, u32 a)
     return g->sram[(g->flash_bank << 16) | a];
 }
 
-GBA_NW static void flash_write(gba_t *g, u32 a, u8 v)
+GBA_NWS(flash_write) static void flash_write(gba_t *g, u32 a, u8 v)
 {
     g->epoch++;
     a &= 0xFFFF;
@@ -851,12 +1039,24 @@ static u8 save_read8(gba_t *g, u32 a)
     }
 }
 
-GBA_NW GBA_ARMFN static void save_write8(gba_t *g, u32 a, u8 v)
+// An "EEPROM" game (header tag) that sends an EEPROM command by DMA3 to
+// 0x0E000000 (16-bit units, command length 9/17/73/81) is an SRAM-patched
+// dump (e.g. Denki Blocks [E]): SRAM from now on. Not: CPU stores (SRAM
+// probes), stray DMAs over the region (Super Monkey Ball Jr: 0x0FFFFFFC).
+GBA_COLD static void save_eeprom_dma(gba_t *g, u32 a, u8 v)
+{
+    if (a != 0x0E000000 || (IO16(g, 0xDE) & 0x400)) return;
+    u16 c = IO16(g, 0xDC);
+    if (c == 9 || c == 17 || c == 73 || c == 81) { g->save_type = GBA_SAVE_SRAM; g->epoch++; g->sram[0] = v; }
+}
+
+GBA_NWS(save_write8) GBA_ARMFN static void save_write8(gba_t *g, u32 a, u8 v)
 {
     g->save_dirty = 1;
     switch (g->save_type) {
     case GBA_SAVE_SRAM: g->epoch++; g->sram[a & 0x7FFF] = v; return;
     case GBA_SAVE_FLASH64: case GBA_SAVE_FLASH128: flash_write(g, a, v); return;
+    case GBA_SAVE_EEPROM: if (g->in_dma) save_eeprom_dma(g, a, v); return;
     default: return;
     }
 }
@@ -939,9 +1139,17 @@ static u8 *plain_span(gba_t *g, u32 a, u32 bytes, bool rom, u32 *vo)
     }
 }
 
-GBA_NW static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl)
+GBA_NWS(dma_fast) static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl)
 {
     if (g->save_type == GBA_SAVE_EEPROM && ((*ps >> 24) == 0x0D || (*pd >> 24) == 0x0D)) return false;   // serial chip
+    if ((*pd >> 24) == 0x04) {                                    // v144: display registers (DMA only, not BIOS copies)
+#ifdef __NDS__
+        // Layout pin: 64 bytes keep the NWRAM code after dma_fast at its v143
+        // addresses (I-cache sets; 1942 -3 % from a one-line shift). 16 cycles per such DMA.
+        asm volatile(".rept 16\n\tnop\n\t.endr");
+#endif
+        return g->in_dma && !gba_dmadisp_off && dma_disp(g, ps, pd, count, word, sctl, dctl);
+    }
     int step = word ? 4 : 2;
     s32 ds = sctl == 0 ? step : sctl == 1 ? -step : 0;
     s32 dd = (dctl == 0 || dctl == 3) ? step : dctl == 1 ? -step : 0;
@@ -1024,6 +1232,48 @@ GBA_NW static bool dma_fast(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, in
     return true;
 }
 
+// v144: DMA from EWRAM / IWRAM into display registers (HBlank DMA: scroll,
+// affine, windows, blending on every line). The per-unit loop did
+// gba_read + gba_write + lnlog_dma calls per unit (Beckham: dma_run,
+// gba_read16, gba_write16, lnlog_dma 16 % of DSi time). Same effects as
+// gba_write16/32 for these registers (see there): value, epoch, mem_writes,
+// line log (dma_run sets the latch from the last unit, as for every bulk
+// copy). Called from dma_fast (dma_run in ITCM unchanged). false: other
+// cases (the per-unit loop).
+GBA_NWTAIL __attribute__((noinline)) static bool dma_disp(gba_t *g, u32 *ps, u32 *pd, u32 count, bool word, int sctl, int dctl)
+{
+    u32 s = *ps, d = *pd, sr = s >> 24, step = word ? 4 : 2;
+    if ((sr != 2 && sr != 3) || (sctl != 0 && sctl != 2) || dctl == 1 || !count) return false;
+    s32 dd = dctl == 2 ? 0 : (s32)step, ds = sctl == 2 ? 0 : (s32)step;
+    u32 d_end = d + (u32)dd * (count - 1), s_end = s + (u32)ds * (count - 1);
+    u32 lim = word ? 0x54 : 0x56, m = word ? 0x3FC : 0x3FE;
+    if ((d_end >> 24) != 0x04 || (d & 0x00FFFFFF) >= 0x400 || (d_end & 0x00FFFFFF) >= 0x400 ||
+        (d & m) < 0x08 || (d_end & m) >= lim || (s_end >> 24) != sr) return false;
+    const u8 *base = sr == 2 ? g->ewram : g->iwram;
+    u32 smask = sr == 2 ? 0x3FFFF : 0x7FFF;
+    u32 *lg = gba_lnlog, ln = gba_lnlog_n, lmax = gba_lnlog_max;
+    bool log = lg && g->vcount < 160;
+    u32 vc = (u32)g->vcount << 24;
+    for (u32 i = 0; i < count; i++, s += (u32)ds, d += (u32)dd) {
+        u32 off = d & m, v;
+        if (word) v = *(const u32a *)&base[(s & ~3u) & smask];
+        else v = *(const u16a *)&base[(s & ~1u) & smask];
+        g->mem_writes++;
+        for (u32 h = 0; h < (word ? 2u : 1u); h++, off += 2, v >>= 16) {
+            if (log && off >= 0x10 && off < 0x58 && ln + 2 <= lmax) {
+                lg[ln] = vc | off << 16 | (v & 0xFFFF);
+                lg[ln + 1] = IO16(g, off);
+                ln += 2;
+            }
+            IO16(g, off) = (u16)v;
+            g->epoch++;
+        }
+    }
+    gba_lnlog_n = ln;
+    *ps = s; *pd = d;
+    return true;
+}
+
 // Bulk copy/fill for the BIOS (CpuSet/CpuFastSet), ascending: false if a
 // region is not plain (the caller uses the bus then).
 bool gba_copy_plain(gba_t *g, u32 s, u32 d, u32 count, bool word, bool fixed_src)
@@ -1080,44 +1330,58 @@ GBA_HOT u8 gba_read8(gba_t *g, u32 a)
 // 1 (ready). A command is complete when the game reads: its length gives the
 // address width (6: 512 B, 14: 8 KB). Data in g->sram. Writes finish at once.
 // All of it runs from main RAM (rare; ITCM is full).
-static struct { u8 n, rpos, reading; u16 raddr; u16 bytes; u8 in[96]; } ee;
+static struct { u8 n, rpos, reading; u16 raddr; u8 in[112]; } ee;   // in: up to two commands (write + read request: 98 bits)
 
 void gba_eeprom_reset(void) { memset(&ee, 0, sizeof(ee)); }
-
-u32 gba_eeprom_save_bytes(const gba_t *g)
-{
-    if (g->save_type != GBA_SAVE_EEPROM) return 0;
-    if (ee.bytes == 512 || ee.bytes == 8192) return ee.bytes;
-    return g->rom_size > 0x1000000 ? 8192 : 512;
-}
+GBA_NWTAIL void *gba_eeprom_state(u32 *n) { *n = sizeof(ee); return &ee; }
 
 static bool ee_at(const gba_t *g, u32 a)
 {
     return g->save_type == GBA_SAVE_EEPROM && (a >> 24) == 0x0D && (g->rom_size <= 0x1000000 || a >= 0x0DFFFF00);
 }
 
+// Length of the command at bit p for address width w (0: not one).
+static u32 ee_len(u32 p, u32 n, u32 w)
+{
+    if (n - p < 2) return 0;
+    u32 cmd = ee.in[p] << 1 | ee.in[p + 1], l = cmd == 3 ? w + 3 : cmd == 2 ? w + 67 : 0;
+    return l && l <= n - p ? l : 0;
+}
+// Can bits p..n be split into whole commands of width w? (a read request only last)
+static bool ee_split(u32 p, u32 n, u32 w)
+{
+    while (p < n) {
+        u32 l = ee_len(p, n, w);
+        if (!l || (ee.in[p] && ee.in[p + 1] && p + l != n)) return false;
+        p += l;
+    }
+    return true;
+}
+// Runs the bits written since the last read. Usually one command; a game
+// that polls "ready" elsewhere (Denki Blocks: at 0x0E000000) sends a write
+// and then a read request before it reads: both run, in order.
 __attribute__((noinline)) static void ee_command(gba_t *g)
 {
     u32 n = ee.n;
     ee.n = 0;
-    if (n < 2) return;
-    u32 cmd = ee.in[0] << 1 | ee.in[1];
-    u32 abits = cmd == 3 ? n - 3 : cmd == 2 ? n - 67 : 0;
-    if (abits != 6 && abits != 14) return;          // not a command
-    ee.bytes = abits == 14 ? 8192 : 512;
-    u32 addr = 0;
-    for (u32 i = 0; i < abits; i++) addr = addr << 1 | ee.in[2 + i];
-    addr &= abits == 14 ? 0x3FF : 0x3F;
-    if (cmd == 3) {                                 // read request
-        ee.raddr = (u16)addr; ee.reading = 1; ee.rpos = 0;
-        return;
+    u32 w = ee_split(0, n, 6) ? 6 : ee_split(0, n, 14) ? 14 : 0;
+    if (!w) return;                                 // not a command
+    for (u32 p = 0, l; p < n; p += l) {
+        l = ee_len(p, n, w);
+        u32 addr = 0;
+        for (u32 i = 0; i < w; i++) addr = addr << 1 | ee.in[p + 2 + i];
+        addr &= 0x3FF;
+        if (ee.in[p + 1]) {                         // "11": read request
+            ee.raddr = (u16)addr; ee.reading = 1; ee.rpos = 0;
+            continue;
+        }
+        for (u32 b = 0; b < 8; b++) {               // "10": write
+            u8 v = 0;
+            for (u32 i = 0; i < 8; i++) v = (u8)(v << 1 | ee.in[p + 2 + w + 8 * b + i]);
+            g->sram[(addr * 8 + b) & 0x1FFF] = v;
+        }
+        g->save_dirty = 1;
     }
-    for (u32 b = 0; b < 8; b++) {                   // write
-        u8 v = 0;
-        for (u32 i = 0; i < 8; i++) v = (u8)(v << 1 | ee.in[2 + abits + 8 * b + i]);
-        g->sram[(addr * 8 + b) & (ee.bytes - 1)] = v;
-    }
-    g->save_dirty = 1;
 }
 
 __attribute__((noinline)) static void ee_write_bit(u32 bit)
@@ -1135,8 +1399,7 @@ __attribute__((noinline)) static u16 ee_read_bit(gba_t *g)
     if (ee.rpos >= 68) ee.reading = 0;
     if (p < 4) return 0;
     u32 k = p - 4;
-    u32 bytes = ee.bytes ? ee.bytes : 8192;
-    return (g->sram[(ee.raddr * 8 + k / 8) & (bytes - 1)] >> (7 - (k & 7))) & 1;
+    return (g->sram[(ee.raddr * 8 + k / 8) & 0x1FFF] >> (7 - (k & 7))) & 1;
 }
 
 // 0x0D region of an EEPROM game: the chip, else ROM data (over 16 MB).
@@ -1153,6 +1416,19 @@ __attribute__((noinline)) static void cart_write16(gba_t *g, u32 a, u16 v)
 {
     if (ee_at(g, a)) ee_write_bit(v);
     else if (g->rtc) gba_rtc_write(g, a, v);
+}
+
+// v148v: a CPU I/O load without gba_sync / brk (translated code, xl_io_do): only for
+// registers that change at events alone (IE, IF, IME, DMA control), with no event due
+// in the cycles not yet ticked (the caller checks). Same value and io_reads count as
+// gba_read8/16/32.
+GBA_NWS(gba_io_read_ns) u32 gba_io_read_ns(gba_t *g, u32 a, u32 size)
+{
+    a &= 0x3FF;
+    if (size == 4) { a &= ~3u; g->io_reads += 2; return io_read_cpu(g, a) | (u32)io_read_cpu(g, a + 2) << 16; }
+    g->io_reads++;
+    u16 v = io_read_cpu(g, a & ~1u);
+    return size == 2 ? v : (a & 1) ? v >> 8 : v & 0xFF;
 }
 
 GBA_HOT u16 gba_read16(gba_t *g, u32 a)
@@ -1194,7 +1470,7 @@ GBA_HOTD u32 gba_read32(gba_t *g, u32 a)   // release ITCM; DEV main RAM (DEV IT
     return gba_read16(g, a) | (u32)gba_read16(g, a + 2) << 16;
 }
 
-GBA_NW GBA_WARM void gba_write8(gba_t *g, u32 a, u8 v)   // main RAM: RAM byte writes are inline (wr8, stubs)
+GBA_NWS(gba_write8) GBA_WARM void gba_write8(gba_t *g, u32 a, u8 v)   // main RAM: RAM byte writes are inline (wr8, stubs)
 {
     BUSCNT(1, a);
     g->mem_writes++;
@@ -1217,7 +1493,13 @@ GBA_NW GBA_WARM void gba_write8(gba_t *g, u32 a, u8 v)   // main RAM: RAM byte w
             g->io[off] &= ~v;
             return;
         }
-        u16 cur = io_read16(g, off & ~1u);
+        if (off == 0x300) {                                 // v123: POSTFLG byte (not HALTCNT: no halt)
+            g->io[0x300] = v;
+            io_notify(g, a, v, 1);
+            return;
+        }
+        // v123: timer reload bytes merge with the reload, not the running counter.
+        u16 cur = (off >= 0x100 && off < 0x110 && !(off & 2)) ? (u16)g->tm_reload[(off - 0x100) >> 2] : io_read16(g, off & ~1u);
         u16 nv = (off & 1) ? (cur & 0x00FF) | (v << 8) : (cur & 0xFF00) | v;
         io_write16(g, off & ~1u, nv);
         io_notify(g, a, v, 1);

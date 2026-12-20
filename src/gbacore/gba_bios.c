@@ -72,8 +72,15 @@ static void out_byte(out_t *o, u8 b)
     o->have = 0;
 }
 
+// Long BIOS calls (a 24-bit size: up to 16 MB of output, e.g. Froggers
+// Adventures' LZ77 from address 0, 14.9 MB): the frontend's progress hook
+// (DSi: the watchdog beat), called every 16 K steps. Not part of the state.
+void (*gba_long_beat)(void);
+#define LONG_BEAT(t) do { if (gba_long_beat && !(++(t) & 0x3FFF)) gba_long_beat(); } while (0)
+
 static void lz77(gba_t *g, u32 src, u32 dst, bool vram)
 {
+    u32 beat = 0;
     u32 hdr = gba_read32(g, src);
     u32 size = hdr >> 8, done = 0;
     src += 4;
@@ -83,6 +90,7 @@ static void lz77(gba_t *g, u32 src, u32 dst, bool vram)
     // of static memory); it lives in the shared GBA scratch buffer.
     u8 *win = g->scratch;
     while (done < size) {
+        LONG_BEAT(beat);
         u8 flags = gba_read8(g, src++);
         for (int i = 0; i < 8 && done < size; i++, flags <<= 1) {
             if (flags & 0x80) {
@@ -111,8 +119,9 @@ static void diff_unfilter(gba_t *g, u32 src, u32 dst, int unit, bool vram)
     u32 size = gba_read32(g, src) >> 8;
     src += 4;
     out_t o = { g, dst, vram, 0, 0 };
-    u32 prev = 0;
+    u32 prev = 0, beat = 0;
     for (u32 i = 0; i < size; i += (u32)unit) {
+        LONG_BEAT(beat);
         if (unit == 1) {
             prev = (prev + gba_read8(g, src++)) & 0xFF;
             out_byte(&o, (u8)prev);
@@ -131,7 +140,9 @@ static void rle(gba_t *g, u32 src, u32 dst, bool vram)
     u32 size = hdr >> 8, done = 0;
     src += 4;
     out_t o = { g, dst, vram, 0, 0 };
+    u32 beat = 0;
     while (done < size) {
+        LONG_BEAT(beat);
         u8 f = gba_read8(g, src++);
         if (f & 0x80) {
             u32 len = (f & 0x7F) + 3;
@@ -148,13 +159,16 @@ static void huff(gba_t *g, u32 src, u32 dst)
 {
     u32 hdr = gba_read32(g, src);
     int bits = hdr & 15;
+    if (bits != 1 && bits != 2 && bits != 4 && bits != 8) return;   // v123: other widths never end the loop
     u32 size = hdr >> 8;
     u32 tree = src + 4;
     u32 tree_size = (gba_read8(g, tree) + 1) * 2;
     u32 data = tree + tree_size;
     u32 out = 0, outbits = 0, written = 0;
     u32 node = tree + 1;
+    u32 beat = 0;
     while (written < size) {
+        LONG_BEAT(beat);
         u32 word = gba_read32(g, data);
         data += 4;
         for (int b = 31; b >= 0 && written < size; b--) {
@@ -180,6 +194,7 @@ static void bit_unpack(gba_t *g, u32 src, u32 dst, u32 info)
 {
     u32 len = gba_read16(g, info);
     int sw = gba_read8(g, info + 2), dw = gba_read8(g, info + 3);
+    if (!sw || sw > 8 || (sw & (sw - 1)) || !dw || dw > 32 || (dw & (dw - 1))) return;   // v123: invalid widths (sw 0: endless)
     u32 off = gba_read32(g, info + 4);
     bool zero_too = off >> 31;
     off &= 0x7FFFFFFF;
@@ -247,6 +262,7 @@ static s32 bios_atan_r(s32 i, s32 *r1, s32 *r3)
     return mul32(i, b) >> 16;
 }
 static s32 atan_r1, atan_r3;             // registers the last bios_atan left
+GBA_NWTAIL void *gba_atan_state(u32 i, u32 *n) { *n = 4; return i ? (void *)&atan_r3 : (void *)&atan_r1; }   // savestate (gba_state.c)
 static s32 bios_atan(s32 i) { return bios_atan_r(i, &atan_r1, &atan_r3); }
 static s32 div32(s32 n, s32 d) { return (n == (s32)0x80000000 && d == -1) ? n : n / d; }
 
@@ -290,6 +306,29 @@ bool gba_hle_swi(gba_t *g, u32 n)
         if (f & 0x04) memset(g->pal, 0, sizeof(g->pal));
         if (f & 0x08) { memset(g->vram, 0, GBA_VRAM_SIZE); g->vram_dirty[0] = g->vram_dirty[1] = g->vram_dirty[2] = ~0u; }
         if (f & 0x10) memset(g->oam, 0, sizeof(g->oam));
+        // GBATEK: the call always sets DISPCNT=0080h (forced blank). Bits 5-7
+        // reset the SIO, sound and all other I/O registers (Double Dragon
+        // Advance: IE and the DMA1 sound IRQ from the intro must not stay on).
+        gba_write16(g, 0x04000000, 0x0080);
+        if (f & 0x20) {
+            for (u32 o = 0x120; o < 0x12C; o += 2) gba_write16(g, 0x04000000 + o, 0);
+            gba_write16(g, 0x04000134, 0x8000);             // RCNT: general purpose mode
+        }
+        if (f & 0x40) {
+            for (u32 o = 0x60; o < 0x84; o += 2) gba_write16(g, 0x04000000 + o, 0);
+            gba_write16(g, 0x04000084, 0);                  // master off
+        }
+        if (f & 0x80) {
+            for (u32 o = 0x02; o < 0x58; o += 2)
+                gba_write16(g, 0x04000000 + o, (o == 0x20 || o == 0x26 || o == 0x30 || o == 0x36) ? 0x100 : 0);
+            for (u32 o = 0xB0; o < 0xE0; o += 2) gba_write16(g, 0x04000000 + o, 0);
+            for (u32 o = 0x100; o < 0x110; o += 2) gba_write16(g, 0x04000000 + o, 0);
+            gba_write16(g, 0x04000132, 0);                  // KEYCNT
+            gba_write16(g, 0x04000200, 0);                  // IE
+            gba_write16(g, 0x04000202, 0xFFFF);             // IF: acknowledge all
+            gba_write16(g, 0x04000204, 0);                  // WAITCNT
+            gba_write16(g, 0x04000208, 0);                  // IME
+        }
         return true;
     }
     case 0x02: case 0x03:                                   // Halt, Stop

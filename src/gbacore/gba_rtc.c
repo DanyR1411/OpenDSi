@@ -67,7 +67,10 @@ static u64 from_regs(const gba_rtc_t *c, const u8 *in)
     for (u32 k = 1; k < m; k++) days += month_days(y, k);
     days += d - 1;
     u32 hh = unbcd(in[4] & 0x3F);
-    if (!(c->status & 0x40) && (in[4] & 0x80)) hh += 12;
+    if (!(c->status & 0x40)) {
+        if (hh == 12) hh = 0;
+        if (in[4] & 0x80) hh += 12;
+    }
     return days * 86400 + hh * 3600 + unbcd(in[5] & 0x7F) * 60 + unbcd(in[6] & 0x7F);
 }
 
@@ -195,9 +198,7 @@ void gba_rtc_reset(gba_t *g)
     void *ctx = c->ctx;
     memset(c, 0, sizeof(*c));
     c->now = now; c->ctx = ctx;
-    c->status = 0x00;                            // 12-hour mode, power never lost
-                                                 // Emerald validates bit 6 as 12/24h
-                                                 // and expects 12h on a fresh cart.
+    c->status = 0x40;                            // 24-hour mode, power never lost
     const u8 *p = gba_rom_page0(g);              // (no patch yet: have_orig is false)
     memcpy(c->orig, p + 0xC4, 6);
     c->have_orig = true;

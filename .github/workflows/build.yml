@@ -22,17 +22,20 @@ jobs:
         uses: actions/checkout@v4
 
       # No se asume ninguna ruta: se usan las variables que ya trae la imagen
-      # y, si faltan, se buscan ndstool y arm-none-eabi-gcc en el disco.
+      # y, si faltan, se buscan ndstool y arm-none-eabi-gcc en /opt y /usr.
       - name: Detectar toolchain
         run: |
           echo "Entorno de la imagen: BLOCKSDS='$BLOCKSDS' WONDERFUL_TOOLCHAIN='$WONDERFUL_TOOLCHAIN'"
-          ls -la /opt || true
 
-          NDSTOOL="$(find / -type f -name ndstool -perm -u+x 2>/dev/null | head -1)"
-          GCC="$(find / -type f -name arm-none-eabi-gcc 2>/dev/null | head -1)"
+          NDSTOOL="${BLOCKSDS:+$BLOCKSDS/tools/ndstool/ndstool}"
+          [ -x "$NDSTOOL" ] || NDSTOOL="$(find /opt /usr -type f -name ndstool -perm -u+x 2>/dev/null | head -1)"
+
+          GCC="${WONDERFUL_TOOLCHAIN:+$WONDERFUL_TOOLCHAIN/toolchain/gcc-arm-none-eabi/bin/arm-none-eabi-gcc}"
+          [ -x "$GCC" ] || GCC="$(find /opt /usr -type f -name arm-none-eabi-gcc -perm -u+x 2>/dev/null | head -1)"
+
           echo "ndstool encontrado: ${NDSTOOL:-NINGUNO}"
           echo "arm-none-eabi-gcc encontrado: ${GCC:-NINGUNO}"
-          [ -n "$NDSTOOL" ] && [ -n "$GCC" ] || { echo "::error::El contenedor no trae el toolchain"; exit 1; }
+          [ -x "$NDSTOOL" ] && [ -x "$GCC" ] || { echo "::error::El contenedor no trae el toolchain"; exit 1; }
 
           # .../core/tools/ndstool/ndstool -> .../core
           BLOCKSDS_DIR="$(dirname "$(dirname "$(dirname "$NDSTOOL")")")"
@@ -47,6 +50,8 @@ jobs:
           echo "BLOCKSDS=$BLOCKSDS_DIR" >> "$GITHUB_ENV"
           echo "BLOCKSDSEXT=$(dirname "$BLOCKSDS_DIR")/external" >> "$GITHUB_ENV"
           echo "WONDERFUL_TOOLCHAIN=$WONDERFUL_DIR" >> "$GITHUB_ENV"
+          echo "$WONDERFUL_DIR/bin" >> "$GITHUB_PATH"
+          echo "$WONDERFUL_DIR/toolchain/gcc-arm-none-eabi/bin" >> "$GITHUB_PATH"
           "$GCC" --version | head -1
 
       # Opcional: DSWiFi solo IPv4 (-14 KB). Si falla, Makefile.arm9 usa la

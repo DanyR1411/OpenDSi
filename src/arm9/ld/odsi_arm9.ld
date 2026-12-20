@@ -33,6 +33,10 @@ ASSERT((__svc_stack_size & 3) == 0, "__svc_stack_size must be a multiple of 4");
 PROVIDE(__irq_stack_size = 0x100);
 ASSERT((__irq_stack_size & 3) == 0, "__irq_stack_size must be a multiple of 4");
 
+/* ARM user IRQ stack size. Used in user IRQ Handlers. */
+PROVIDE(__irq_user_stack_size = 2048);
+ASSERT((__irq_user_stack_size & 3) == 0, "__irq_user_stack_size must be a multiple of 4");
+
 /* ARM user stack size. Used only for stack smash validation at link time. */
 PROVIDE(__usr_stack_size = 0);
 ASSERT((__usr_stack_size & 3) == 0, "__usr_stack_size must be a multiple of 4");
@@ -47,10 +51,11 @@ __irq_vector	=	__dtcm_top - 0x04;
 
 __sp_svc	=	__dtcm_top - __dtcm_reserved_size; /* Top of SVC mode stack. */
 __sp_irq	=	__sp_svc - __svc_stack_size; /* Top of IRQ mode stack. */
-__sp_usr	=	__sp_irq - __irq_stack_size - __dtcm_data_size; /* Top of user stack. */
+__sp_irq_user	=	__sp_irq - __irq_stack_size; /* Top of user handling IRQ stack. */
+__sp_usr	=	__sp_irq_user - __irq_user_stack_size - __dtcm_data_size; /* Top of user stack. */
 
 __dtcm_data_start = __dtcm_data_size > 0 ? __sp_usr : ORIGIN(dtcm); /* Start of DTCM data section. */
-__dtcm_data_top = __dtcm_data_size > 0 ? __sp_irq - __irq_stack_size : __sp_usr - __usr_stack_size; /* Top of DTCM data section. */
+__dtcm_data_top = __dtcm_data_size > 0 ? __sp_irq_user - __irq_user_stack_size : __sp_usr - __usr_stack_size; /* Top of DTCM data section. */
 
 __dldi_log2_size = LOG2CEIL(__dldi_size + 1) - 1;
 
@@ -549,10 +554,24 @@ SECTIONS
         . = . + __tdata_size + __tbss_size;
         . = ALIGN(4);
          __tls_end = ABSOLUTE(.);
-        __end__ = ABSOLUTE(.);
     } >ewram :NONE
 
     __tls_size = __tls_end - __tls_start ;
+
+    .tls_extra_threads ALIGN(4) (NOLOAD) :
+    {
+        __tls_sleep_start = ABSOLUTE(.);
+        . = . + __tls_size;
+        __tls_sleep_end = ABSOLUTE(.);
+        . = ALIGN(4);
+
+        __tls_fifo_start = ABSOLUTE(.);
+        . = . + __tls_size;
+        __tls_fifo_end = ABSOLUTE(.);
+        . = ALIGN(4);
+
+        __end__ = ABSOLUTE(.);
+    } >ewram :NONE
 
     .twl __end__ : AT(MAX(0x2400000,__end__))
     {
